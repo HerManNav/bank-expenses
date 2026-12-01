@@ -1,8 +1,9 @@
-"""Create a data key or a certificate and send the private material to Wrangler over stdin."""
+"""Provision BankExpenses keys directly in the Worker."""
 
 import argparse
 import base64
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 from pathlib import Path
 import secrets
@@ -46,14 +47,43 @@ def create_certificate():
     print(f"Upload this public certificate in Enable Banking: {path}")
 
 
+def create_owner_setup():
+    path = ROOT / ".bankexpenses-setup.dpapi"
+    if path.exists():
+        raise SystemExit("A protected setup code already exists. Open the Windows launcher to use it.")
+    powershell = shutil.which("powershell.exe")
+    if not powershell:
+        raise SystemExit("Run owner setup in your own Windows user account.")
+    code = secrets.token_urlsafe(32)
+    encrypted = subprocess.check_output(
+        [powershell, "-NoProfile", "-NonInteractive", "-Command",
+         "$ErrorActionPreference = 'Stop'; "
+         "$null = [Reflection.Assembly]::Load('System.Security, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a'); "
+         "$bytes = [Text.Encoding]::ASCII.GetBytes([Console]::In.ReadLine()); "
+         "$wrapped = [Security.Cryptography.ProtectedData]::Protect($bytes, $null, 'CurrentUser'); "
+         "[Console]::WriteLine([Convert]::ToBase64String($wrapped))"],
+        input=code + "\n", text=True,
+    ).strip()
+    if not base64.b64decode(encrypted, validate=True):
+        raise SystemExit("Windows could not protect the setup code.")
+    expires = datetime.now(timezone.utc) + timedelta(days=2)
+    hashed = hashlib.sha256(code.encode("ascii")).hexdigest()
+    wrangler_secret("OWNER_SETUP", f"{hashed}.{int(expires.timestamp() * 1000)}".encode("ascii"))
+    path.write_text(encrypted, encoding="ascii")
+    print("Open BankExpenses.cmd to retrieve the one-time setup code. It expires in 48 hours.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("key", choices=("bank", "data"))
+    parser.add_argument("key", choices=("bank", "data", "auth", "owner"))
     args = parser.parse_args()
     if args.key == "bank":
         create_certificate()
+    elif args.key == "owner":
+        create_owner_setup()
     else:
-        wrangler_secret("DATA_KEY", base64.b64encode(secrets.token_bytes(32)))
+        name = "DATA_KEY" if args.key == "data" else "AUTH_KEY"
+        wrangler_secret(name, base64.b64encode(secrets.token_bytes(32)))
 
 
 if __name__ == "__main__":

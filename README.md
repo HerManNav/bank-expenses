@@ -10,34 +10,35 @@ BankExpenses is a private web app for one personal EUR account at ING Spain. The
    npm ci
    npm test
    npx wrangler login
-   npx wrangler d1 create bank-expenses
+   npx wrangler d1 create bank-expenses --jurisdiction eu
    ```
 
-2. Replace the placeholder `database_id` in `wrangler.jsonc` with the returned ID. Apply the migration and deploy. Cloudflare’s first deployment gives you a `workers.dev` URL. The Worker returns `403` until the sign-in and origin settings below match.
+2. Set `database_id` in `wrangler.jsonc` to the returned ID. Apply the migrations and deploy. Cloudflare’s first deployment gives you a `workers.dev` URL.
 
    ```sh
    npx wrangler d1 migrations apply bank-expenses --remote
-   npx wrangler deploy
+   npx wrangler deploy --keep-vars
    ```
 
-3. In **Workers & Pages → bank-expenses → Access**, protect **All traffic**. In the linked Access application, allow only your own email address. Remove any broad or bypass policy. Copy its **Application Audience (AUD) Tag**. The app checks the Access identity independently on every page and API request. [Cloudflare setup](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)
+3. Add `APP_ORIGIN` in the Worker’s **Settings → Variables and Secrets**. Set it to the exact public HTTPS origin of your Worker without a trailing slash. The Worker handles owner sign-in using a WebAuthn passkey, with no separate Cloudflare Zero Trust subscription.
 
-4. Add these runtime values in the Worker’s **Settings → Variables and Secrets**. Keep the email and private keys out of GitHub.
+4. Run these once from your Windows account. The tools send the keys directly to Wrangler. The one-time setup code is protected by Windows on this PC and expires after 48 hours.
 
-   | Name | Value |
-   | --- | --- |
-   | `APP_ORIGIN` | Exact public HTTPS origin of your Worker without a trailing slash |
-   | `ACCESS_AUDIENCE` | Access application’s AUD tag |
-   | `ACCESS_EMAIL` | Your allowed email address |
-   | `DATA_KEY` | Base64-encoded random 32-byte encryption key stored as a Worker secret |
+   ```powershell
+   python tools/setup_keys.py data
+   python tools/setup_keys.py auth
+   python tools/setup_keys.py owner
+   ```
 
-   To create `DATA_KEY` without printing it or writing it to a file, run `python tools/setup_keys.py data` in a Python environment that can run the standard library. The helper refuses to replace an existing key. Maintain a secure backup if you provision the key yourself. Changing or losing this key makes the stored archive unreadable.
+   Changing or losing `DATA_KEY` makes the stored archive unreadable. Keep keys out of GitHub.
 
-5. Before connecting ING, verify that a signed-out browser gets an Access sign-in prompt and that your allowed email opens BankExpenses. To automate subsequent deploys, connect the private repository under **Settings → Build** using **Workers Builds**. Give the GitHub App access to this repository only. Use `npx wrangler deploy` as the deploy command and disable preview builds. Runtime secrets stay in the Worker. [Workers Builds configuration](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)
+5. Open the Windows launcher and enter **C** in its prompt to copy your setup code. Paste it into the BankExpenses page and choose **Create my passkey**. Save the passkey with a provider you can recover, such as a synced passkey manager. Sign out and confirm that signing in with your passkey reopens the dashboard. Remove the local `.bankexpenses-setup.dpapi` file after enrollment. If the code expires before enrollment, delete the `OWNER_SETUP` Worker secret and the local protected file, then rerun the owner setup command.
+
+   To automate subsequent deploys, connect the private repository under **Settings → Build** using **Workers Builds**. Allow only this repository and use `npx wrangler deploy --keep-vars` with preview builds disabled. [Workers Builds configuration](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)
 
 ## Open BankExpenses on Windows
 
-Double-click `Open BankExpenses.cmd`. On first launch, paste the deployed Worker URL, starting with `https://`. The launcher opens your default browser and saves the URL in the Git-ignored `.bankexpenses-url` file. To point the launcher at a different deployment, replace that file’s URL. Sign in through Cloudflare Access when prompted.
+Double-click `Open BankExpenses.cmd`. If prompted, paste the deployed Worker URL, starting with `https://`. The launcher opens your default browser and saves the URL in the Git-ignored `.bankexpenses-url` file. Sign in with your passkey.
 
 ## Connect ING
 
@@ -64,4 +65,4 @@ Double-click `Open BankExpenses.cmd`. On first launch, paste the deployed Worker
 
 ## Local checks
 
-Run `npm test`. The tests use synthetic bank responses and SQLite to exercise transaction import, locking, encryption, route authorization, the Madrid schedule, and the Excel export without bank credentials. A live rollout still requires verifying your Access policy, ING approval and first scheduled run inside your Cloudflare account.
+Run `npm test`. The tests use synthetic bank responses and SQLite to exercise transaction import, locking, encryption, passkey authorization, the Madrid schedule, and the Excel export without bank credentials. Verify your actual passkey, ING approval, and first scheduled run in the deployed app.

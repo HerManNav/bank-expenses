@@ -1,6 +1,7 @@
 import { banking, limitedJson } from './banking.js';
 import { AppError, lease, readVault, unseal, vaultKey, writeVault } from './vault.js';
 import { madrid, sync, validMonth } from './sync.js';
+import { passkey, signedIn, signInMode } from './auth.js';
 import { DEFAULT_RULES } from '../public/spending.js';
 import { assets } from './assets.generated.js';
 
@@ -12,12 +13,10 @@ const json = (body, status = 200) => Response.json(body, {status, headers: secur
 const text = (body, status) => new Response(body, {status, headers: {...security, 'content-type': 'text/plain; charset=utf-8'}});
 const jump = path => new Response(null, {status: 303, headers: {...security, location: path}});
 
-export async function authorized(request, env, ctx) {
-  const origin = new URL(request.url).origin;
-  if (!env.APP_ORIGIN || !env.ACCESS_EMAIL || !env.ACCESS_AUDIENCE || env.APP_ORIGIN !== origin) return false;
-  if (!ctx.access || ![ctx.access.aud].flat().includes(env.ACCESS_AUDIENCE)) return false;
-  const email = (await ctx.access.getIdentity())?.email;
-  return typeof email === 'string' && email.toLowerCase() === env.ACCESS_EMAIL.trim().toLowerCase();
+function page(asset, method, content = asset[1]) {
+  return new Response(method === 'HEAD' ? null : content, {
+    headers: {...security, 'content-type': `${asset[0]}; charset=utf-8`},
+  });
 }
 
 function cleanRules(value) {
@@ -107,16 +106,31 @@ async function api(request, env, url) {
 }
 
 export default {
-  async fetch(request, env, ctx) {
+  async fetch(request, env) {
     const url = new URL(request.url);
-    try { if (!await authorized(request, env, ctx)) return text('Access required.', 403); }
-    catch { return text('Access required.', 403); }
+    if (url.origin !== env.APP_ORIGIN) return text('Access required.', 403);
+    const path = url.pathname;
+    const method = request.method;
+    const read = method === 'GET' || method === 'HEAD';
     try {
-      if (url.pathname.startsWith('/api/') || url.pathname === '/auth/callback') return await api(request, env, url);
-      if (!['GET', 'HEAD'].includes(request.method)) return text('Method not allowed.', 405);
-      const asset = assets.get(url.pathname);
-      if (!asset) return text('Not found.', 404);
-      return new Response(request.method === 'HEAD' ? null : asset[1], {headers: {...security, 'content-type': `${asset[0]}; charset=utf-8`}});
+      if (path.startsWith('/auth/passkey/')) {
+        const {status, cookies, body} = await passkey(request, env, path);
+        const response = status ? json({error: 'Passkey sign-in could not be completed.'}, status)
+          : body ? json(body) : new Response(null, {status: 204, headers: security});
+        for (const header of cookies ?? []) response.headers.append('set-cookie', header);
+        return response;
+      }
+      if (read && ['/styles.css', '/signin.js', '/privacy.html'].includes(path)) return page(assets.get(path), method);
+      if (!env.AUTH_KEY) return text('Access required.', 403);
+      if (!await signedIn(request, env)) {
+        if (path !== '/' || !read) return text('Access required.', 403);
+        const asset = assets.get('/signin.html');
+        return page(asset, method, asset[1].replace('data-mode="locked"', `data-mode="${await signInMode(env)}"`));
+      }
+      if (path.startsWith('/api/') || path === '/auth/callback') return await api(request, env, url);
+      if (!read) return text('Method not allowed.', 405);
+      const asset = assets.get(path);
+      return asset && path !== '/signin.html' ? page(asset, method) : text('Not found.', 404);
     } catch (error) {
       if (url.pathname === '/auth/callback') return jump('/?approval=retry');
       return json({error: error instanceof AppError ? error.message : 'BankExpenses could not finish this action.'}, error instanceof AppError ? 400 : 500);

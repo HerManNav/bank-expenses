@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in · BankExpenses</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/signin.js"></script>
+</head>
+<body data-mode="locked">
+  <main class="signin">
+    <section class="card">
+      <h1>BankExpenses</h1>
+      <p id="signin-note">Owner sign-in is awaiting setup.</p>
+      <form id="passkey" hidden>
+        <div id="setup" hidden>
+          <label for="setup-code">One-time setup code</label>
+          <input id="setup-code" type="password" maxlength="43" autocomplete="off" spellcheck="false">
+        </div>
+        <button id="submit" class="primary" type="submit" disabled>Sign in with a passkey</button>
+      </form>
+      <p id="signin-status" role="status" aria-live="polite"></p>
+    </section>
+  </main>
+</body>
+</html>

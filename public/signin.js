@@ -1,0 +1,50 @@
+const form = document.getElementById('passkey');
+const input = document.getElementById('setup-code');
+const note = document.getElementById('signin-note');
+const status = document.getElementById('signin-status');
+const submit = document.getElementById('submit');
+
+async function post(operation, body) {
+  const response = await fetch(`/auth/passkey/${operation}`, {
+    method: 'POST', credentials: 'same-origin', cache: 'no-store',
+    headers: {'content-type': 'application/json'}, body: JSON.stringify(body),
+  });
+  if (!response.ok) throw new Error('Passkey sign-in could not be completed. Check your setup code or try again.');
+  return response.status === 204 ? undefined : response.json();
+}
+
+if (document.body.dataset.mode !== 'locked') {
+  const setup = document.body.dataset.mode === 'setup';
+  const credentials = window.PublicKeyCredential;
+  if (!credentials?.parseCreationOptionsFromJSON || !credentials.parseRequestOptionsFromJSON) {
+    note.textContent = 'Open BankExpenses in a current browser with passkey support.';
+  } else {
+    note.textContent = setup ? 'Create your personal passkey using the code from the Windows launcher.'
+      : 'Use your passkey to open your spending summary.';
+    document.getElementById('setup').hidden = !setup;
+    input.required = setup;
+    if (setup) submit.textContent = 'Create my passkey';
+    form.hidden = false;
+    submit.disabled = false;
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      submit.disabled = true;
+      status.textContent = 'Waiting for passkey confirmation…';
+      const code = setup ? input.value.trim() : undefined;
+      try {
+        const {publicKey, register} = await post('options', {code});
+        const passkey = register
+          ? await navigator.credentials.create({publicKey: credentials.parseCreationOptionsFromJSON(publicKey)})
+          : await navigator.credentials.get({publicKey: credentials.parseRequestOptionsFromJSON(publicKey)});
+        await post('verify', {response: passkey, code});
+        input.value = '';
+        location.replace('/');
+      } catch (error) {
+        status.textContent = error.name === 'NotAllowedError' ? 'Passkey confirmation was canceled or unavailable.'
+          : error.message;
+      } finally {
+        submit.disabled = false;
+      }
+    });
+  }
+}

@@ -110,6 +110,11 @@ function addRule(category = '', terms = []) {
 
 for (const button of document.querySelectorAll('[data-close]')) button.addEventListener('click', () => byId(button.dataset.close).close());
 byId('open-connect').addEventListener('click', () => { show('', false, 'connect-status'); byId('connect-dialog').showModal(); });
+byId('sign-out').addEventListener('click', () => work('Signing out…', async () => {
+  const response = await fetch('/auth/passkey/logout', {method: 'POST'});
+  if (!response.ok) throw new Error('BankExpenses could not finish signing out. Try again.');
+  location.replace('/');
+}));
 byId('authorize').addEventListener('click', () => work('Opening ING approval…', async () => {
   const {url} = await request('/api/connect', {});
   window.location.assign(url);

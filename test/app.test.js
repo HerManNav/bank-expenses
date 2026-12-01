@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import Worker, {authorized} from '../worker/index.js';
+import Worker from '../worker/index.js';
 import { lease, readVault, seal, unseal, vaultKey, writeVault } from '../worker/vault.js';
 import { collect, madrid, sync } from '../worker/sync.js';
 import { workbook } from '../public/excel.js';
@@ -10,11 +11,14 @@ import { DEFAULT_RULES, summarize } from '../public/spending.js';
 import { banking } from '../worker/banking.js';
 
 const origin = 'https://bank-expenses.test';
-const identity = {access: {aud: 'audience', getIdentity: async () => ({email: 'owner@example.test'})}};
+const hash = value => createHash('sha256').update(value).digest();
+const token = () => crypto.getRandomValues(new Uint8Array(32)).toBase64({alphabet: 'base64url', omitPadding: true});
+const sessionName = '__Host-bankexpenses-session';
 
 function fixture() {
   const sqlite = new DatabaseSync(':memory:');
-  sqlite.exec(readFileSync(new URL('../migrations/0001_init.sql', import.meta.url), 'utf8'));
+  for (const migration of ['0001_init.sql', '0002_owner_auth.sql'])
+    sqlite.exec(readFileSync(new URL(`../migrations/${migration}`, import.meta.url), 'utf8'));
   const DB = {
     prepare(sql) {
       const stmt = sqlite.prepare(sql);
@@ -33,25 +37,83 @@ function fixture() {
     },
   };
   const env = {DB, DATA_KEY: crypto.getRandomValues(new Uint8Array(32)).toBase64(), APP_ORIGIN: origin,
-    ACCESS_AUDIENCE: 'audience', ACCESS_EMAIL: 'owner@example.test'};
+    AUTH_KEY: crypto.getRandomValues(new Uint8Array(32)).toBase64()};
   return {env, DB};
 }
 
 const row = (date, overrides = {}) => ({status: 'BOOK', booking_date: date, credit_debit_indicator: 'DBIT',
   transaction_amount: {currency: 'EUR', amount: '26.49'}, remittance_information: ['Mercadona'], ...overrides});
 
-test('requires a verified owner identity, expected audience and exact hostname', async () => {
+test('requires a fresh owner passkey, expected origin and a live session', async () => {
   const {env} = fixture();
-  const req = new Request(`${origin}/api/status`, {headers: {'cf-access-authenticated-user-email': 'owner@example.test'}});
-  assert.equal((await Worker.fetch(req, env, {})).status, 403);
-  assert.equal(await authorized(req, env, identity), true);
-  const page = await Worker.fetch(new Request(origin), env, identity);
-  assert.equal(page.status, 200);
-  assert.match(await page.text(), /Spending by category/);
-  assert.equal((await Worker.fetch(new Request(`${origin}/app.js`), env, {})).status, 403);
-  assert.equal(await authorized(req, env, {access: {...identity.access, aud: 'wrong'}}), false);
-  assert.equal(await authorized(new Request('https://other.example.test/'), env, identity), false);
-  assert.equal((await Worker.fetch(new Request(`${origin}/api/nightly`, {method: 'POST', headers: {origin: 'https://other.test'}, body: '{}'}), env, identity)).status, 403);
+  const code = token();
+  env.OWNER_SETUP = `${hash(code).toString('hex')}.${Date.now() + 60_000}`;
+  const get = (path, headers) => Worker.fetch(new Request(`${origin}${path}`, {headers}), env);
+  const post = (path, body, cookie, requestOrigin = origin) => Worker.fetch(new Request(`${origin}${path}`, {
+    method: 'POST', headers: {origin: requestOrigin, cookie: cookie ?? ''}, body: JSON.stringify(body),
+  }), env);
+  const auth = (path, body, cookie, requestOrigin) => post(`/auth/passkey/${path}`, body, cookie, requestOrigin);
+  const clientCookie = response => response.headers.getSetCookie()[0].split(';', 1)[0];
+  assert.match(await (await get('/')).text(), /data-mode="setup"/);
+  assert.equal((await get('/api/status', {cookie: `${sessionName}=${token()}`})).status, 403);
+  assert.equal((await get('/app.js')).status, 403);
+  assert.equal((await get('/auth/callback')).status, 403);
+  assert.equal((await Worker.fetch(new Request('https://other.example.test/'), env)).status, 403);
+  assert.equal((await auth('options', {code: token()})).status, 403);
+  assert.equal((await auth('options', {code}, '', 'https://other.test')).status, 403);
+
+  const registration = await auth('options', {code});
+  const creation = (await registration.json()).publicKey;
+  assert.equal(creation.authenticatorSelection.userVerification, 'required');
+  const authenticator = generateKeyPairSync('ec', {namedCurve: 'prime256v1'});
+  const {x, y} = authenticator.publicKey.export({format: 'jwk'});
+  const credential = Buffer.from(token(), 'base64url');
+  const id = credential.toString('base64url');
+  const rpHash = hash('bank-expenses.test');
+  const clientData = (type, challenge) => Buffer.from(JSON.stringify({type, challenge, origin}));
+  const cose = Buffer.concat([Buffer.from('a5010203262001215820', 'hex'), Buffer.from(x, 'base64url'),
+    Buffer.from('225820', 'hex'), Buffer.from(y, 'base64url')]);
+  // CBOR encodes the standard none attestation with this authenticator's ES256 public key.
+  const registeredData = Buffer.concat([rpHash, Buffer.from([0x45]), Buffer.alloc(20), Buffer.from([0, 32]), credential, cose]);
+  const attestation = Buffer.concat([Buffer.from('a363666d74646e6f6e656761747453746d74a068617574684461746158', 'hex'),
+    Buffer.from([registeredData.length]), registeredData]);
+  const registerResponse = {id, rawId: id, type: 'public-key', clientExtensionResults: {}, response: {
+    clientDataJSON: clientData('webauthn.create', creation.challenge).toString('base64url'),
+    attestationObject: attestation.toString('base64url'),
+  }};
+  const registrationCookie = clientCookie(registration);
+  assert.equal((await auth('verify', {response: registerResponse, code}, registrationCookie + 'a')).status, 403);
+  const enrolled = await auth('verify', {response: registerResponse, code}, registrationCookie);
+  assert.equal(enrolled.status, 204);
+  assert.match(enrolled.headers.getSetCookie()[0], /Secure; HttpOnly; SameSite=Lax/);
+  const firstSession = clientCookie(enrolled);
+  assert.match(await (await get('/', {cookie: firstSession})).text(), /Spending by category/);
+  assert.equal((await post('/api/nightly', {}, firstSession, 'https://other.test')).status, 403);
+  assert.equal((await auth('verify', {response: registerResponse, code}, registrationCookie)).status, 403);
+  assert.equal((await auth('logout', {}, firstSession)).status, 204);
+  assert.equal((await get('/api/status', {cookie: firstSession})).status, 403);
+  assert.match(await (await get('/')).text(), /data-mode="login"/);
+
+  const login = await auth('options', {});
+  const loginCookie = clientCookie(login);
+  const {publicKey: requestOptions} = await login.json();
+  const client = clientData('webauthn.get', requestOptions.challenge);
+  const assertion = flags => {
+    const data = Buffer.concat([rpHash, Buffer.from([flags]), Buffer.alloc(4)]);
+    const signature = sign('sha256', Buffer.concat([data, hash(client)]), authenticator.privateKey);
+    return {id, rawId: id, type: 'public-key', clientExtensionResults: {}, response: {
+      clientDataJSON: client.toString('base64url'), authenticatorData: data.toString('base64url'),
+      signature: signature.toString('base64url'),
+    }};
+  };
+  assert.equal((await auth('verify', {response: assertion(0x01)}, loginCookie)).status, 403);
+  const proof = {response: assertion(0x05)};
+  const signedIn = await auth('verify', proof, loginCookie);
+  assert.equal(signedIn.status, 204);
+  const session = clientCookie(signedIn);
+  assert.equal((await get('/api/status', {cookie: session})).status, 200);
+  assert.equal((await auth('logout', {}, session)).status, 204);
+  assert.equal((await auth('verify', proof, loginCookie)).status, 403);
 });
 
 test('runs at 01:00 Madrid in both seasons', () => {
@@ -120,11 +182,15 @@ test('sync writes an encrypted snapshot and preserves it when a later page fails
   await assert.rejects(sync(env, key, null, failed), /previous report/);
   const current = await DB.prepare('SELECT payload FROM months WHERE month = ?').bind(month).first();
   assert.deepEqual(current.payload, old.payload);
-  const response = await Worker.fetch(new Request(`${origin}/api/month?month=${month}`), env, identity);
+  const signedInToken = token();
+  await DB.prepare('INSERT INTO auth_sessions (token_hash, challenge, expires) VALUES (?, ?, ?)')
+    .bind(hash(signedInToken).toString('hex'), token(), Date.now() + 60_000).run();
+  const headers = {cookie: `${sessionName}=${signedInToken}`};
+  const response = await Worker.fetch(new Request(`${origin}/api/month?month=${month}`, {headers}), env);
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('cache-control'), 'private, no-store');
   assert.deepEqual(await response.json(), [[date, -2649, '', 'Mercadona']]);
-  const changed = await Worker.fetch(new Request(`${origin}/api/month?month=${month}&revision=old`), env, identity);
+  const changed = await Worker.fetch(new Request(`${origin}/api/month?month=${month}&revision=old`, {headers}), env);
   assert.equal(changed.status, 409);
 });
 

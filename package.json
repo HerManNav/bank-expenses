@@ -13,6 +13,11 @@
     "wrangler": "4.169.1"
   },
   "overrides": {
-    "miniflare": {"ws": "8.23.0"}
+    "miniflare": {
+      "ws": "8.23.0"
+    }
+  },
+  "dependencies": {
+    "@simplewebauthn/server": "14.1.0"
   }
 }
