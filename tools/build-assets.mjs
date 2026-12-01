@@ -1,0 +1,10 @@
+import { readFile, writeFile } from 'node:fs/promises';
+
+const files = ['index.html', 'privacy.html', 'app.js', 'spending.js', 'excel.js', 'excel-template.js', 'styles.css'];
+const types = {html: 'text/html', js: 'text/javascript', css: 'text/css'};
+const resources = await Promise.all(files.map(async file => [
+  file === 'index.html' ? '/' : `/${file}`,
+  [types[file.split('.').at(-1)], await readFile(new URL(`../public/${file}`, import.meta.url), 'utf8')],
+]));
+await writeFile(new URL('../worker/assets.generated.js', import.meta.url),
+  `export const assets = new Map(${JSON.stringify(resources)});\n`);

@@ -1,0 +1,12 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "bank-expenses",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-11-25",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": {"enabled": false},
+  "build": {"command": "node tools/build-assets.mjs"},
+  "triggers": {"crons": ["0 0,23 * * *"]},
+  "d1_databases": [{"binding": "DB", "database_name": "bank-expenses", "database_id": "00000000-0000-0000-0000-000000000000"}]
+}

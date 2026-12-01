@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BankExpenses</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <main>
+    <header class="top">
+      <div>
+        <h1>BankExpenses</h1>
+        <p>Personal spending from ING Spain</p>
+      </div>
+      <button id="open-connect" class="quiet">Connect ING</button>
+    </header>
+
+    <section class="metrics" aria-label="Bank sync status">
+      <div class="metric"><span>ING connection</span><strong id="connection">Loading…</strong></div>
+      <div class="metric"><span>Last bank sync</span><strong id="last-sync">Loading…</strong></div>
+      <div class="metric"><span>Nightly updates</span><strong id="nightly">Loading…</strong></div>
+    </section>
+    <p id="status" class="status" aria-live="polite" role="status"></p>
+
+    <div class="workspace">
+      <section class="card spending" aria-labelledby="spending-title">
+        <header class="section-title">
+          <div>
+            <h2 id="spending-title">Spending by category</h2>
+            <label for="month" class="visually-hidden">Spending month</label>
+            <select id="month" disabled><option>No months available</option></select>
+          </div>
+          <div id="total-panel" class="total" hidden><span>Monthly total</span><strong id="total"></strong></div>
+        </header>
+        <p id="empty" class="empty">Loading your spending summary…</p>
+        <table id="table" hidden>
+          <thead><tr><th scope="col">Category</th><th scope="col">Spending</th></tr></thead>
+          <tbody id="categories"></tbody>
+        </table>
+        <p class="note">Totals include posted debits. Credits and marked exclusions stay in the transaction detail.</p>
+      </section>
+
+      <aside class="card controls" aria-label="Workbook and automation controls">
+        <h2>Excel workbook</h2>
+        <p>Monthly Summary and Transactions</p>
+        <button id="download" class="primary" disabled>Download Excel</button>
+        <button id="sync" disabled>Sync now</button>
+        <button id="edit-rules" disabled>Category rules</button>
+        <div class="automation">
+          <h3>Automation</h3>
+          <p>Runs nightly at 01:00 Madrid time.</p>
+          <button id="schedule" disabled>Enable nightly updates</button>
+        </div>
+      </aside>
+    </div>
+  </main>
+
+  <dialog id="connect-dialog" aria-labelledby="connect-title">
+    <h2 id="connect-title">Connect your ING account</h2>
+    <p>Create a Production application in Enable Banking, upload your public certificate, and activate it by linking your personal ING account.</p>
+    <a href="https://enablebanking.com/cp/applications" target="_blank" rel="noopener noreferrer">Open Enable Banking Control Panel</a>
+    <label for="callback" class="field-label">Allowed redirect URL</label>
+    <div class="field-row"><input id="callback" readonly><button id="copy-callback" type="button">Copy</button></div>
+    <p>Review and approve read-only account information access in ING. You’ll return here after approval.</p>
+    <p id="connect-status" role="status" aria-live="polite"></p>
+    <div class="dialog-actions">
+      <button data-close="connect-dialog">Close</button>
+      <button id="authorize" class="primary" disabled>Open ING approval</button>
+    </div>
+  </dialog>
+
+  <dialog id="rules-dialog" aria-labelledby="rules-title">
+    <h2 id="rules-title">Category rules</h2>
+    <p>The first matching rule wins. Use <strong>Excluded</strong> for transfers to omit from spending totals.</p>
+    <div id="rules" class="rules"></div>
+    <button id="add-rule">Add rule</button>
+    <p id="rules-status" role="status" aria-live="polite"></p>
+    <div class="dialog-actions">
+      <button data-close="rules-dialog">Cancel</button>
+      <button id="save-rules" class="primary">Save rules</button>
+    </div>
+  </dialog>
+</body>
+</html>

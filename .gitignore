@@ -1,0 +1,14 @@
+__pycache__/
+.build/
+.venv/
+.wrangler/
+.env*
+.dev.vars*
+.bankexpenses-url
+node_modules/
+worker/assets.generated.js
+*.dpapi
+*.pem
+*.key
+*.crt
+*.xlsx
