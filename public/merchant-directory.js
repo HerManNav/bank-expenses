@@ -1,8 +1,9 @@
 import { directoryData } from './merchant-directory-data.js';
 import { normalized } from './transaction-text.js';
 
-const bankPrefix = /^(?:(?:compra|pagament|pago)(?: (?:amb|con))?(?: (?:targeta|tarjeta))?(?: (?:a|en))?|tpv|pos|sum ?up|paycomet|stripe) /;
+const bankPrefix = /^(?:(?:compra|pagament|pago)(?: (?:(?:(?:amb|con) )?(?:targeta|tarjeta)(?: (?:a|en))?|a|en))?|tpv|pos|sum ?up|paycomet|stripe) /;
 const branchCode = /^(?:bcn|barcelona|terrassa|madrid|espana|es|\d+)$/;
+const branchSuffix = / (?:bcn|barcelona|terrassa|madrid) (?:es|espana)(?: \d+)?$/;
 const legalSuffix = / (?:s l u|s l|s a u|s a|sl|slu|sa|sau|scp|sccp)$/;
 const genericLead = /^(?:alimentacio|alimentacion|apartaments?|apartamentos?|barcelona|bocadillos|cafeteria|centre|centro|comerc|comercio|comercial|distribucio|distribuciones|farmacia|ferreteria|fruteria|gimnasio|hotel|market|mercado|merchant|pasteleria|pastisseria|peluqueria|perruqueria|restaurante?|supermercad[oa]s?|supermercats?|tienda)$/;
 let index;
@@ -20,10 +21,20 @@ function buildIndex() {
 }
 
 function matchLabel(label) {
-  const text = merchantText(label);
+  const raw = normalized(label);
+  if (!raw) return undefined;
+  index ??= buildIndex();
+  let text = raw;
+  // Check each field before stripping another prefix. Some trading names start with "Compra", "Pago" or "TPV".
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const category = registeredName(text);
+    if (category !== undefined) return category;
+    const trimmed = text.replace(bankPrefix, '');
+    if (text === trimmed) break;
+    text = trimmed;
+  }
   if (!text) return undefined;
   const words = text.split(' ');
-  index ??= buildIndex();
   let bestLength = 0;
   let category;
   for (let start = 0; start < words.length; start++) {
@@ -36,7 +47,24 @@ function matchLabel(label) {
       bestLength = length;
     }
   }
-  return category;
+  return category ?? (bestLength ? null : undefined);
+}
+
+function registeredName(text) {
+  const exact = tradingName(text);
+  if (exact) return exact;
+  const withoutBranch = tradingName(text.replace(branchSuffix, ''));
+  let end = text.lastIndexOf(' ');
+  while (end >= 0 && branchCode.test(text.slice(end + 1))) {
+    text = text.slice(0, end);
+    const candidate = tradingName(text);
+    if (candidate) return withoutBranch && withoutBranch !== candidate ? null : candidate;
+    end = text.lastIndexOf(' ');
+  }
+}
+
+function tradingName(text) {
+  return index.get(text) ?? index.get(text.replace(legalSuffix, ''));
 }
 
 function buildShortNameIndex() {
@@ -60,7 +88,10 @@ function buildShortNameIndex() {
           }
         }
       }
-      for (const alias of aliases) namesByAlias.set(alias, namesByAlias.has(alias) ? null : category);
+      for (const alias of aliases) {
+        if (!namesByAlias.has(alias)) namesByAlias.set(alias, category);
+        else if (namesByAlias.get(alias) !== category) namesByAlias.set(alias, null);
+      }
     }
   }
   return namesByAlias;
@@ -81,11 +112,12 @@ function matchShortName(label) {
 
 export function findMerchantCategory(party, description) {
   const direct = matchLabel(party);
-  if (direct) return direct;
+  if (direct !== undefined) return direct ?? undefined;
   const notes = description.split(' | ');
   let category;
   for (const part of notes) {
     const candidate = matchLabel(part);
+    if (candidate === null) return undefined;
     if (!candidate) continue;
     if (category && candidate !== category) return undefined;
     category = candidate;

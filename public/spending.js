@@ -1,5 +1,4 @@
-import { DEFAULT_RULES, categoryRule, gymMembershipTerms, wholeWordTerms } from './categories.js';
-import { merchantAliases } from './merchant-catalog.js';
+import { DEFAULT_RULES, categoryRule, gymMembershipTerms } from './categories.js';
 import { findMerchantCategory } from './merchant-directory.js';
 import { normalized, transferLabel, transferWords, unconfirmedTraspaso } from './transaction-text.js';
 
@@ -10,9 +9,11 @@ export const reviewCategory = 'Needs review';
 const otherRental = /\b(?:lloguer|alquiler) (?:(?:d|de|del|dels|de la|de les|d un|d una|de un|de una) )?(?:cotxes?|coches?|vehicles?|vehiculos?|bicicletes?|bicicletas?|furgonetes?|furgonetas?|motos?|garatges?|garajes?|trasters?|trasteros?|maquinaria|material)\b|\b(?:rent a car|car rental)\b/;
 const rentTerms = new Set(['lloguer', 'alquiler']);
 const bonpreuServices = /\b(?:esclatoil|esclat oil|bonpreu ?esclat (?:mobilitat|energia))\b/;
-const utilityConsumption = /\bconsum (?:(?:d|de|del) )?(?:aigua|energia|energetic|electricitat|electric|llum|gas)\b/;
+const utilityConsumption = /\bconsumo? (?:(?:d|de|del) )?(?:aigua|agua|energia|energetic|energetico|electricitat|electricidad|electric|llum|luz|gas)\b/;
+const heatingFuel = /\b(?:gasoil|gasoli|gasoleo) (?:de |per a |para )?calefaccion?\b/;
 const amazonGateway = /\b(?:amazon pay|amzn pmts|amzn com pmts|amazon (?:com )?pmt svc)\b/;
 const amazonPrime = /\b(?:amazon prime|amz prime|amzn prime|prime video)\b/;
+const hospitalityContext = /\b(?:restaurants?|restaurantes?|bar|cafes?|cafeterias?|cafeteries|(?:ch|x)urreri(?:as?|es)|pizzerias?|taverna|taberna|hotel)\b/;
 // Some statements join the station name directly to the abbreviation.
 const stationAbbreviation = /(?<![\p{L}\p{N}.])e\.\s*s(?:\.(?![\p{L}\p{N}](?:\.|$))|(?![\p{L}\p{N}.]))/iu;
 const stationWords = /\b(?:estacion|estacio|estac|est) ?(?:(?:de|del) ?)?(?:serv(?:icios?|eis?)?|srv)(?= |$)/;
@@ -31,13 +32,44 @@ const merchantPatterns = new Map([
 ]);
 const paymentCategories = new Set(['PayPal', 'Bizum']);
 const sorted = (a, b) => b.cents - a.cents || a.name.localeCompare(b.name);
-const compileRules = rules => rules.map(rule => ({rule, terms: rule.contains.map(normalized).filter(Boolean)}));
-const compiledDefaults = compileRules(DEFAULT_RULES);
-const namedVenues = ['Stays & accommodation', 'Takeaway & delivery']
-  .map(category => ({rule: categoryRule(category), terms: merchantAliases(category).map(normalized)}));
-const gasRule = categoryRule('Gas');
+const compiledDefaults = DEFAULT_RULES.map(rule => ({rule, terms: [...new Set(rule.contains.map(normalized))]}));
+const authorities = compiledDefaults.filter(({rule}) => paymentCategories.has(rule.category) || rule.group === 'Taxes');
+const descriptions = compiledDefaults.filter(entry => !authorities.includes(entry));
+const charging = descriptions.find(({rule}) => rule.category === 'EV charging');
+const aliasIndex = Map.groupBy(DEFAULT_RULES.flatMap(rule => rule.aliases.map(alias => {
+  const term = normalized(alias);
+  return {rule, term, words: term.split(' ').length};
+})), ({term}) => term.split(' ')[0]);
+const branchNumber = /^(\p{L}{3,})\d{2,8}$/u;
 const otherFoodRule = categoryRule('Other food & drink');
 const pensionMovement = /\b(?:aportacion (?:a |al )?plan de pensiones|aportacio (?:a |al )?pla de pensions|rescate (?:de |del )?plan de pensiones|rescat (?:de |del )?pla de pensions)\b/;
+
+function findAlias(fields, eligible) {
+  let merchant;
+  for (const [fieldIndex, field] of fields.entries()) {
+    const tokens = field.split(' ');
+    let best = 0;
+    let winner;
+    for (let index = 0; index < tokens.length; index++) {
+      const first = tokens[index];
+      const branch = branchNumber.exec(first)?.[1];
+      for (const key of branch ? [first, branch] : [first]) {
+        for (const {rule, term, words} of aliasIndex.get(key) ?? []) {
+          if (words < best) continue;
+          const label = words === 1 ? key : [key, ...tokens.slice(index + 1, index + words)].join(' ');
+          if (label !== term || !eligible(rule, term)) continue;
+          winner = words === best && winner !== rule ? null : rule;
+          best = words;
+        }
+      }
+    }
+    if (!best) continue;
+    if (fieldIndex === 0) return winner;
+    if (!winner || (merchant && merchant !== winner)) return null;
+    merchant = winner;
+  }
+  return merchant;
+}
 
 export function spendingGroups(transactions, tag = '') {
   const grouped = new Map();
@@ -71,25 +103,31 @@ export function summarize(records) {
   let possibleTotal = 0;
   const transactions = records.map(([date, cents, party, description, evidence], index) => {
     const label = `${party} ${description}`;
-    const text = normalized(label);
-    const bordered = ` ${text} `;
+    const fields = [party, ...description.split(' | ')].map(normalized);
+    const text = fields.filter(Boolean).join(' ');
+    const bordered = ` ${fields.join(' | ')} `;
     const fuelStation = stationAbbreviation.test(label) || stationWords.test(text);
-    const standaloneInsurer = insurerNameOnly.test(text) || (party && description &&
-      [party, ...description.split(' | ')].some(part => insurerNameOnly.test(normalized(part))));
-    const hasTerm = term => wholeWordTerms.has(term) || rentTerms.has(term)
-      ? bordered.includes(` ${term} `) : text.includes(term);
-    const matches = ({rule, terms}) => {
-      if (fuelStation && !paymentCategories.has(rule.category) && rule.category !== 'Taxes') return rule === gasRule;
-      if (rule.category === 'Groceries' && bonpreuServices.test(text)) return false;
+    const standaloneInsurer = fields.some(part => insurerNameOnly.test(part));
+    const hasTerm = term => bordered.includes(` ${term} `);
+    const eligible = (rule, term) => {
+      if (rule.category === 'Groceries') {
+        if (bonpreuServices.test(text) || (term === 'charter' && charterTravel.test(text))) return false;
+        if (term === 'consum' && utilityConsumption.test(text)) return false;
+      }
       if (rule.category === 'Amazon' && amazonGateway.test(text)) return false;
-      if (rule.category === 'Groceries' && charterTravel.test(text) && /\bcharter\b/.test(text)) return false;
+      if (rule.category === 'Gas' && heatingFuel.test(text)) return false;
+      if (rule.category === 'Public transport' && term === 'mobilitat' && /\b(?:taxi|vtc)\b/.test(text)) return false;
+      return true;
+    };
+    const matches = ({rule, terms}) => {
       if (rule.category === 'Insurance' && standaloneInsurer) return true;
-      if (merchantPatterns.get(rule.category)?.test(text)) return true;
+      if (rule.category === 'Electricity & gas' && heatingFuel.test(text)) return true;
+      if (eligible(rule) && merchantPatterns.get(rule.category)?.test(text)) return true;
       return terms.some(term => {
+        if (!eligible(rule, term)) return false;
         if (rule.category === 'Rent' && rentTerms.has(term) && otherRental.test(text)) return false;
-        if (rule.category === 'Groceries' && term === 'consum' && utilityConsumption.test(text)) return false;
-        if (rule.category === 'Public transport' && term === 'mobilitat' && /\b(?:taxi|vtc)\b/.test(text)) return false;
-        if (rule.category === 'Taxes' && ['hacienda', 'hisenda'].includes(term) && /\b(?:restaurante?|bar|cafeteria|hotel)\b/.test(text)) return false;
+        if (rule.category === 'Taxes' && ['hacienda', 'hisenda'].includes(term) && hospitalityContext.test(text))
+          return false;
         return hasTerm(term);
       });
     };
@@ -100,11 +138,16 @@ export function summarize(records) {
     const manual = cents < 0 ? categoryRule(evidence?.category) : undefined;
     const candidate = Boolean(evidence?.transfer || transferWords.test(text));
     const unresolved = cents < 0 && !internal && !manual && evidence?.decision === undefined && candidate;
-    const inferred = manual ?? (pensionMovement.test(text) ? categoryRule('Pensions') : compiledDefaults.find(matches)?.rule);
-    const namedVenue = !manual && inferred?.category === 'Bars & cafés' ? namedVenues.find(matches)?.rule : undefined;
+    let inferred = manual;
+    if (!inferred && !internal) {
+      inferred = authorities.find(matches)?.rule ?? (fuelStation ? categoryRule('Gas') : undefined) ??
+        (pensionMovement.test(text) ? categoryRule('Pensions') : undefined) ??
+        (matches(charging) ? charging.rule : undefined) ?? findAlias(fields, eligible);
+      if (inferred === undefined) inferred = descriptions.find(matches)?.rule;
+    }
     const knownTransfer = !ambiguousTraspaso && (paymentCategories.has(inferred?.category) || inferred?.group === 'Investments');
     const possible = unresolved && !knownTransfer;
-    const rule = possible ? undefined : namedVenue ?? inferred ?? (cents < 0 && !internal ?
+    const rule = possible || inferred === null ? undefined : inferred ?? (cents < 0 && !internal ?
       categoryRule(findMerchantCategory(party, description)) ?? (genericFood.test(text) ? otherFoodRule : undefined) : undefined);
     const kind = internal ? 'internal' : cents !== 0 && rule?.group === 'Investments' ? 'investment' : cents >= 0 ? 'credit' : 'spending';
     const creditCategory = paymentCategories.has(rule?.category) || rule?.category === 'Taxes' ? rule.category : 'Credit or zero';

@@ -10,8 +10,10 @@ const baseRules = [
     contains: ['glovo', 'just eat', 'uber eats', 'deliveroo']},
   {group: 'Food & drink', category: 'Bars & cafés',
     contains: ['bar', 'bars', 'café', 'cafetería', 'taverna', 'taberna', 'cerveseria', 'cervecería',
-      'cocteleria', 'cocktail bar', 'restaurante', 'burger king', 'mcdonald', 'telepizza',
-      'horchata', 'horchatas', 'horchatería', 'horchaterías', 'orxata', 'orxates', 'orxateria', 'orxateries']},
+      'cocteleria', 'cocktail bar', 'restaurante', 'restaurantes', 'restaurants', 'cafeterías', 'cafeteries',
+      'xurreria', 'xurreries', 'xurrerias', 'churreria', 'churrerias', 'chocolateria', 'xocolateria',
+      'hamburgueseria', 'bocateria', 'pizzeria', 'horchata', 'horchatas', 'horchatería', 'horchaterías',
+      'orxata', 'orxates', 'orxateria', 'orxateries']},
   {group: 'Transport', category: 'EV charging', tags: ['Vehicle', 'Electric'],
     contains: ['electromaps', 'ionity', 'tesla supercharger', 'iberdrola recarga', 'zunder']},
   {group: 'Transport', category: 'Gas', tags: ['Vehicle'],
@@ -30,19 +32,49 @@ const baseRules = [
 ];
 
 const regionalTerms = {
-  'Meal subscriptions': ['subscripció de menjar', 'subscripció de plats preparats', 'subscripció a menús', 'pla setmanal d’àpats'],
-  Groceries: ['supermercat', 'supermercats', 'supermercado', 'supermercados', 'hipermercat', 'hipermercado', 'minimarket', 'queviures', 'botiga d’alimentació'],
-  'Takeaway & delivery': ['menjar per emportar', 'menjar per endur', 'menjar a domicili', 'plats per emportar'],
+  'Meal subscriptions': ['subscripció de menjar', 'subscripció de plats preparats', 'subscripció a menús', 'pla setmanal d’àpats',
+    'suscripción de comida', 'suscripción de platos preparados', 'suscripción a menús', 'plan semanal de comidas'],
+  Groceries: ['supermercat', 'supermercats', 'supermercado', 'supermercados', 'hipermercat', 'hipermercado', 'minimarket',
+    'queviures', 'botiga d’alimentació', 'tienda de alimentación', 'carnisseria', 'carnicería', 'peixateria', 'pescadería',
+    'fruiteria', 'frutería', 'grocery store'],
+  'Takeaway & delivery': ['menjar per emportar', 'menjar per endur', 'menjar a domicili', 'plats per emportar',
+    'comida para llevar', 'comida a domicilio', 'platos para llevar', 'takeaway food'],
   'Bars & cafés': ['restaurant', 'cafè bar', 'menú del dia', 'servei de restauració'],
-  'EV charging': ['recàrrega de vehicle', 'recàrrega vehicle elèctric', 'recàrrega elèctrica', 'carregador de vehicle'],
-  Gas: ['benzina', 'benzinera', 'gasoil', 'gasoli', 'carburant', 'estació de servei', 'repostatge'],
-  'Parking & tolls': ['aparcament', 'peatge', 'zona blava', 'túnel del cadí'],
-  'Vehicle maintenance': ['taller mecànic', 'revisió del vehicle', 'reparació del cotxe', 'canvi de pneumàtics', 'canvi d’oli'],
-  'Public transport': ['transport públic', 'bitllet de tren', 'bitllet d’autobús'],
-  'Taxi & rideshare': ['ràdio taxi', 'servei de taxi', 'trajecte en taxi', 'servei de vtc'],
-  'Streaming & music': ['reproducció en continu', 'música en línia', 'subscripció de música', 'videoclub en línia'],
-  'Phone & internet': ['telefonia mòbil', 'telefonia fixa', 'fibra òptica', 'connexió a internet', 'quota d’internet'],
-  Pharmacy: ['farmàcies', 'parafarmàcia', 'oficina de farmàcia'],
+  'EV charging': ['recàrrega de vehicle', 'recàrrega vehicle elèctric', 'recàrrega elèctrica', 'carregador de vehicle',
+    'recarga de vehículo', 'recarga vehículo eléctrico', 'recarga de coche eléctrico', 'recarga eléctrica', 'EV charging'],
+  Gas: ['benzina', 'benzinera', 'gasoil', 'gasoli', 'carburant', 'estació de servei', 'repostatge', 'repostaje', 'gas station'],
+  'Parking & tolls': ['aparcament', 'peatge', 'zona blava', 'zona azul', 'túnel del cadí', 'parquímetre', 'parquímetro'],
+  'Vehicle maintenance': ['taller mecànic', 'revisió del vehicle', 'reparació del cotxe', 'canvi de pneumàtics', 'canvi d’oli',
+    'revisión del vehículo', 'reparación del coche', 'cambio de neumáticos', 'cambio de aceite'],
+  'Public transport': ['transport públic', 'bitllet de tren', 'bitllet d’autobús', 'transportes públicos', 'transporte público',
+    'billete de tren', 'billete de autobús', 'abono transporte', 'abonament de transport', 'cercanías'],
+  'Taxi & rideshare': ['ràdio taxi', 'servei de taxi', 'trajecte en taxi', 'servei de vtc', 'servicio de vtc'],
+  'Streaming & music': ['reproducció en continu', 'música en línia', 'subscripció de música', 'videoclub en línia',
+    'reproducción en streaming', 'música en línea', 'suscripción de música', 'videoclub en línea'],
+  'Phone & internet': ['telefonia mòbil', 'telefonia fixa', 'fibra òptica', 'connexió a internet', 'quota d’internet',
+    'telefonía móvil', 'telefonía fija', 'conexión a internet', 'cuota de internet'],
+  Pharmacy: ['farmàcies', 'farmacias', 'parafarmàcia', 'parafarmacias', 'oficina de farmàcia'],
+  'Electricity & gas': ['factura de luz', 'factura de la luz', 'consumo de electricidad', 'consumo de gas',
+    'suministro eléctrico', 'gasoil de calefacció', 'gasoil de calefacción'],
+  Water: ['factura del agua', 'factura de agua', 'consumo de agua', 'recibo del agua'],
+  Bakeries: ['panadería', 'panaderías', 'pastelería', 'pastisseria', 'pastisseries', 'obrador de pa', 'bakery'],
+  Opticians: ['ópticas', 'ulleres graduades', 'gafas graduadas'],
+  'Clothing & footwear': ['tienda de ropa', 'ropa y calzado', 'zapatería'],
+  'Electronics & appliances': ['tienda de informática'],
+  'Home & DIY': ['bricolaje', 'decoración del hogar'],
+  'Books & stationery': ['librería', 'papelería'],
+  'Sports & outdoors': ['tienda de deportes', 'material deportivo', 'material de muntanya', 'material de montaña',
+    'equip de muntanya', 'equipo de montaña', 'ski equipment'],
+  'Beauty & personal care': ['centre de depilació', 'centro de depilación', 'laser hair removal'],
+  'Pet supplies': ['tienda de mascotas', 'alimentación animal'],
+  'Toys & games': ['tienda de juguetes', 'juguetes', 'juegos de mesa'],
+  'Department stores': ['grandes almacenes'],
+  'Stays & accommodation': ['alojamiento turístico', 'reserva de hotel', 'apartamento vacacional'],
+  'Musical instruments': ['tienda de instrumentos musicales'],
+  'Events, fairs & festivals': ['evento', 'eventos', 'entrada para concierto', 'entrades per a concert'],
+  'Software & cloud': ['subscripció de programari', 'suscripción de software', 'emmagatzematge al núvol',
+    'almacenamiento en la nube'],
+  'Gaming subscriptions': ['subscripció de videojocs', 'suscripción de videojuegos'],
 };
 
 const additionalCategories = [
@@ -77,7 +109,8 @@ const additionalCategories = [
   {group: 'Shopping', category: 'Sports & outdoors',
     contains: ['botiga d’esports', 'material esportiu']},
   {group: 'Shopping', category: 'Beauty & personal care',
-    contains: ['perfumeria', 'cosmètica', 'drogueria', 'perruqueria']},
+    contains: ['perfumeria', 'cosmètica', 'drogueria', 'perruqueria', 'peluqueria',
+      'depilació làser', 'depilación láser', 'centre d’estètica', 'centro de estética']},
   {group: 'Shopping', category: 'Pet supplies',
     contains: ['botiga de mascotes', 'alimentació animal']},
   {group: 'Shopping', category: 'Toys & games',
@@ -124,10 +157,11 @@ const priorityCategories = [
       'assegurança de vida', 'assegurança de decessos', 'assegurança de viatge', 'assegurança de mascotes',
       'assegurança de responsabilitat civil', 'assegurança d’accidents', 'assegurança d’impagament']},
 ];
-const withCatalogue = rule => ({
+const withRegionalTerms = rule => ({
   ...rule,
   ...(rule.group === 'Food & drink' ? {tags: ['Food', ...(rule.tags ?? [])]} : {}),
-  contains: [...new Set([...rule.contains, ...(regionalTerms[rule.category] ?? []), ...merchantAliases(rule.category)])],
+  contains: [...new Set([...rule.contains, ...(regionalTerms[rule.category] ?? [])])],
+  aliases: merchantAliases(rule.category),
 });
 const membershipTerms = ['quota gimnàs', 'quota de gimnàs', 'quota del gimnàs', 'cuota gimnasio',
   'cuota de gimnasio', 'cuota del gimnasio'];
@@ -138,26 +172,10 @@ const subscriptionDefaults = [
   {group: 'Health', category: 'Gyms & fitness', tags: ['Fitness'],
     contains: [...membershipTerms, 'gimnàs', 'gimnasos', 'gimnasio', 'gimnasios', 'rocòdrom', 'rocódromo',
       'rocòdroms', 'centre esportiu', 'centro deportivo', 'crossfit', 'fitness center', 'climbing gym']},
-].map(withCatalogue);
-export const DEFAULT_RULES = [...priorityCategories.map(withCatalogue), ...baseRules.map(withCatalogue),
-  ...additionalCategories.map(withCatalogue), ...subscriptionDefaults];
+];
+export const DEFAULT_RULES = [...priorityCategories, ...baseRules, ...additionalCategories, ...subscriptionDefaults]
+  .map(withRegionalTerms);
 const categories = new Map(DEFAULT_RULES.map(rule => [rule.category, rule]));
 const priorNames = new Map([['Fuel', 'Gas'], ['Gym memberships', 'Gyms & fitness'],
   ['Bars', 'Bars & cafés'], ['Dining & cafés', 'Bars & cafés']]);
 export const categoryRule = name => categories.get(priorNames.get(name) ?? name);
-
-export const wholeWordTerms = new Set([
-  'amazon', 'amzn', 'consum', 'mobilitat', 'parlem', 'mango', 'wala', 'drim', 'fgc', 'petrolis', 'spar', 'paypal', 'bizum', 'bizums', 'bar', 'bars',
-  'impost', 'impostos', 'impuesto', 'impuestos', 'aeat', 'hisenda', 'hacienda', 'orgt', 'tribut', 'tributs', 'tributo', 'tributos',
-  'ibi', 'i b i', 'irpf', 'ivtm',
-  ...subscriptionDefaults.flatMap(rule => rule.contains.map(normalized)),
-  ...merchantAliases('Streaming & music').map(normalized),
-  ...merchantAliases('Bars & cafés').map(normalized),
-  ...merchantAliases('Bakeries').map(normalized),
-  ...['Meal subscriptions', 'Driving schools', 'Musical instruments', 'Events, fairs & festivals', 'Stays & accommodation', 'Wallapop',
-      'Sports nutrition', 'Computer parts & hardware', 'Insurance',
-      'General merchandise', 'Cinema', 'Brokerage & funds', 'Pensions', 'Crypto investments']
-    .flatMap(category => categoryRule(category).contains.map(normalized)),
-  'cafe', 'cafeteria', 'supermercat', 'supermercats', 'supermercado', 'supermercados', 'hipermercat', 'hipermercado', 'minimarket',
-  'charter', 'guissona', 'zeeman', 'guara mascun', 'guaramascun', 'guara deportes', 'guaradeportes',
-]);

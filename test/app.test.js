@@ -7,7 +7,7 @@ import Worker from '../worker/index.js';
 import { lease, readVault, seal, unseal, vaultKey, writeVault } from '../worker/vault.js';
 import { collect, madrid, sync } from '../worker/sync.js';
 import { workbook } from '../public/excel.js';
-import { DEFAULT_RULES, spendingGroups, summarize } from '../public/spending.js';
+import { DEFAULT_RULES, spendingGroups, spendingSegments, summarize } from '../public/spending.js';
 import { directoryData } from '../public/merchant-directory-data.js';
 import { findMerchantCategory } from '../public/merchant-directory.js';
 import { lastTwelveMonths, summarizeTrend, trendScale } from '../public/trend.js';
@@ -1079,6 +1079,72 @@ test('sync writes an encrypted snapshot and preserves it when a later page fails
   assert.deepEqual(await response.json(), [[date, -2649, '', 'Mercadona']]);
   const changed = await Worker.fetch(new Request(`${origin}/api/month?month=${month}&revision=old`, {headers}), env);
   assert.equal(changed.status, 409);
+});
+
+test('all twelve archived months use current names in charts, review counts and Excel without a sync', async t => {
+  const {env, DB} = fixture();
+  const key = await vaultKey(env);
+  const signedInToken = token();
+  await DB.prepare('INSERT INTO auth_sessions (token_hash, challenge, expires) VALUES (?, ?, ?)')
+    .bind(hash(signedInToken).toString('hex'), token(), Date.now() + 60_000).run();
+  const headers = {cookie: `${sessionName}=${signedInToken}`};
+  const read = async path => {
+    const response = await Worker.fetch(new Request(origin + path, {headers}), env);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  t.mock.method(globalThis, 'fetch', () => assert.fail('Reading archived months must never request the bank'));
+  const months = lastTwelveMonths(new Date('2026-03-19T13:00:00Z'));
+  const archives = new Map();
+  for (const month of months) {
+    const source = [
+      ['kfc', [`${month}-01`, -1050, '', 'COMPRA TARJETA | KFC0874 BCN ES']],
+      ['xurreria', [`${month}-02`, -475, 'XURRERIA', 'PAGAMENT AMB TARGETA']],
+      ['elha', [`${month}-03`, -2900, 'ELHA DEPILACIÓ', '']],
+      ['barrabes', [`${month}-04`, -4500, '', 'BARRABÉS SKI MONTAÑA S.L.U.']],
+      ['manual', [`${month}-05`, -245, 'KFC', 'Previous review', {category: 'Groceries'}]],
+      ['internal', [`${month}-06`, -180000, '', 'Traspàs entre comptes propis']],
+    ];
+    const payload = await seal(key, `month:${month}`, source);
+    archives.set(month, new Uint8Array(payload));
+    await DB.prepare('INSERT INTO months (month, payload) VALUES (?, ?)').bind(month, payload).run();
+  }
+  const status = await read('/api/status');
+  assert.equal(status.expires, null);
+  assert.deepEqual(status.months, months.toReversed());
+
+  const sheets = [];
+  const reports = new Map();
+  for (const month of months) {
+    const records = await read(`/api/month?month=${month}`);
+    const report = summarize(records);
+    assert.deepEqual(report.transactions.map(row => row.category), [
+      'Bars & cafés', 'Bars & cafés', 'Beauty & personal care', 'Sports & outdoors', 'Groceries', 'Internal transfer',
+    ]);
+    assert.deepEqual(report.needsReview, []);
+    assert.equal(report.internalTotal, 180000);
+    assert.deepEqual(spendingSegments(report, {group: 'Food & drink'}), [
+      {name: 'Bars & cafés', cents: 1525, excludedCents: 0}, {name: 'Groceries', cents: 245, excludedCents: 0},
+    ]);
+    sheets.push([month, records]);
+    reports.set(month, report);
+    const saved = await DB.prepare('SELECT payload FROM months WHERE month = ?').bind(month).first();
+    assert.deepEqual(saved.payload, archives.get(month));
+  }
+  const trend = summarizeTrend(months, reports, {group: 'Food & drink', category: 'Bars & cafés'});
+  assert.equal(trend.monthCount, 12);
+  assert.equal(trend.average, 1525);
+  assert.ok(trend.points.every(point => point.cash === 1525));
+  const raw = Buffer.from(await new Blob(workbook(sheets)).arrayBuffer()).toString('utf8');
+  const worksheets = Array.from(raw.matchAll(/<x:worksheet[\s\S]*?<\/x:worksheet>/g), match => match[0]);
+  assert.equal(worksheets.length, 2);
+  for (const sheet of worksheets) {
+    assert.match(sheet, /Bars &amp; cafés/);
+    assert.match(sheet, /Beauty &amp; personal care/);
+    assert.match(sheet, /Sports &amp; outdoors/);
+    assert.doesNotMatch(sheet, /Needs review/);
+  }
+  assert.match(worksheets.find(sheet => sheet.includes('BARRABÉS')) ?? '', /Internal transfer/);
 });
 
 test('Excel stores formula-like descriptions as literal text', async () => {
