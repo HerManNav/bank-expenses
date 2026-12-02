@@ -5,10 +5,12 @@ export function normalized(value) {
 export function transferLabel(party, description) {
   return [party, ...description.split(' | ')].some(label => {
     const text = normalized(label);
-    return /^(?:(?:traspaso|transferencia) (?:intern[oa]|entre (?:mis )?cuentas (?:propias|del mismo titular))\b|traspaso(?: (?:emitido|recibido|entre cuentas))?$|traspaso (?:a|desde) (?:mi |tu |la )?cuenta(?:$| (?:naranja|nomina|ahorro|\d+)\b))/.test(text) ||
-      /^(?:(?:traspas|transferencia) (?:intern[ao]?|entre comptes (?:propis|del mateix titular))\b|traspas(?: (?:emes|rebut|entre comptes))?$|traspas (?:al|del|a|des de) (?:meu |teu |el |un )?compte(?:$| (?:taronja|nomina|d estalvi|\d+)\b))/.test(text);
+    return /^(?:(?:traspaso|transferencia) (?:intern[oa]|entre (?:mis )?cuentas (?:propias|del mismo titular))\b|traspaso (?:a|desde) (?:mi |tu |la )?cuenta(?:$| (?:naranja|nomina|ahorro|\d+)\b))/.test(text) ||
+      /^(?:(?:traspas|transferencia) (?:intern[ao]?|entre comptes (?:propis|del mateix titular))\b|traspas (?:al|del|a|des de) (?:meu |teu |el |un )?compte(?:$| (?:taronja|nomina|d estalvi|\d+)\b))/.test(text);
   });
 }
 
-export const transferWords = /(?:^| )(?:traspaso|traspas|transferencia|transfer|bizums?)(?: |$)/;
+export const transferWords = /(?:^| )(?:traspasos?|traspas|traspassos|transferencia|transfer|bizums?)(?: |$)/;
 export const transferCandidate = value => transferWords.test(normalized(value));
+export const unconfirmedTraspaso = (party, description) => [party, ...description.split(' | ')].some(label =>
+  /^(?:traspaso|traspas)(?:$| (?:emitido|recibido|enviado|emes|rebut|enviat|entre|a|al|desde|des de)\b)/.test(normalized(label)));

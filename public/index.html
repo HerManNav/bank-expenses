@@ -25,6 +25,7 @@
       <label for="active-workspace">Workspace</label>
       <select id="active-workspace" disabled><option value="">Main workspace</option></select>
       <button id="new-workspace" type="button" disabled>New workspace</button>
+      <button id="rename-workspace" type="button" disabled>Rename workspace</button>
     </div>
 
     <section class="metrics" aria-label="Bank sync status">
@@ -121,7 +122,7 @@
 
   <dialog id="workspace-dialog" aria-labelledby="workspace-title">
     <h2 id="workspace-title">New workspace</h2>
-    <p>Use a separate workspace for each bank account.</p>
+    <p id="workspace-help">Use a separate workspace for each bank account.</p>
     <form id="workspace-form">
       <label class="field-label" for="workspace-name">Workspace name</label>
       <input id="workspace-name" maxlength="48" required placeholder="e.g. Savings">

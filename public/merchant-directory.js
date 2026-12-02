@@ -4,7 +4,7 @@ import { normalized } from './transaction-text.js';
 const bankPrefix = /^(?:(?:compra|pagament|pago)(?: (?:amb|con))?(?: (?:targeta|tarjeta))?(?: (?:a|en))?|tpv|pos|sum ?up|paycomet|stripe) /;
 const branchCode = /^(?:bcn|barcelona|terrassa|madrid|espana|es|\d+)$/;
 const legalSuffix = / (?:s l u|s l|s a u|s a|sl|slu|sa|sau|scp|sccp)$/;
-const genericLead = /^(?:alimentacio|alimentacion|apartaments?|apartamentos?|barcelona|bocadillos|cafeteria|centre|centro|comercial|distribucio|distribuciones|farmacia|ferreteria|fruteria|gimnasio|hotel|market|mercado|pasteleria|pastisseria|peluqueria|perruqueria|restaurante?|supermercad[oa]s?|supermercats?|tienda)$/;
+const genericLead = /^(?:alimentacio|alimentacion|apartaments?|apartamentos?|barcelona|bocadillos|cafeteria|centre|centro|comerc|comercio|comercial|distribucio|distribuciones|farmacia|ferreteria|fruteria|gimnasio|hotel|market|mercado|merchant|pasteleria|pastisseria|peluqueria|perruqueria|restaurante?|supermercad[oa]s?|supermercats?|tienda)$/;
 let index;
 let shortNames;
 
@@ -13,20 +13,10 @@ function merchantText(label) {
 }
 
 function buildIndex() {
-  const root = new Map();
-  for (const [category, names] of Object.entries(directoryData)) {
-    for (const name of names) {
-      let level = root;
-      const words = name.split(' ');
-      for (const [position, word] of words.entries()) {
-        if (!level.has(word)) level.set(word, {});
-        const entry = level.get(word);
-        if (position === words.length - 1) entry.category = category;
-        else level = entry.next ??= new Map();
-      }
-    }
-  }
-  return root;
+  const namesByCategory = new Map();
+  for (const [category, names] of Object.entries(directoryData))
+    for (const name of names) namesByCategory.set(name, category);
+  return namesByCategory;
 }
 
 function matchLabel(label) {
@@ -37,15 +27,12 @@ function matchLabel(label) {
   let bestLength = 0;
   let category;
   for (let start = 0; start < words.length; start++) {
-    let node = index.get(words[start]);
-    for (let end = start; node; end++, node = node.next?.get(words[end])) {
-      if (!node.category) continue;
-      // Single-word names match a merchant label with optional branch metadata.
-      if (end === start && (start > 0 || !words.slice(1).every(word => branchCode.test(word)))) continue;
-      const length = end - start + 1;
-      if (length < bestLength) continue;
-      if (length === bestLength && node.category !== category) category = undefined;
-      else category = node.category;
+    // The generator caps names at nine words. Single words need a merchant label or branch metadata.
+    for (let length = Math.max(1, bestLength); length <= Math.min(9, words.length - start); length++) {
+      if (length === 1 && (start > 0 || !words.slice(1).every(word => branchCode.test(word)))) continue;
+      const candidate = index.get(words.slice(start, start + length).join(' '));
+      if (!candidate) continue;
+      category = length === bestLength && candidate !== category ? undefined : candidate;
       bestLength = length;
     }
   }
@@ -58,17 +45,19 @@ function buildShortNameIndex() {
     for (const name of names) {
       const words = name.split(' ');
       const [first, second] = words;
-      const aliases = new Set();
+      const aliases = [];
       const compact = words.join('');
-      if (words.length <= 5 && name.length >= 6) aliases.add(name);
-      if (compact.length >= 9) aliases.add(compact);
+      if (words.length <= 5 && name.length >= 6) aliases.push(name);
       if (words.length > 1) {
-        if (words.length > 2 && /^\p{L}{6,}$/u.test(first) && !genericLead.test(first)) aliases.add(first);
-        for (let length = 2; length < Math.min(words.length, 6); length++) {
-          if (genericLead.test(first) || branchCode.test(first) || first.length + second.length < 10) break;
-          const prefix = words.slice(0, length);
-          aliases.add(prefix.join(' '));
-          aliases.add(prefix.join(''));
+        if (compact.length >= 9) aliases.push(compact);
+        if (words.length > 2 && !genericLead.test(first) && !branchCode.test(first)) {
+          if (/^\p{L}{6,}$/u.test(first)) aliases.push(first);
+          if (first.length + second.length >= 10) {
+            for (let length = 2; length < Math.min(words.length, 6); length++) {
+              const prefix = words.slice(0, length);
+              aliases.push(prefix.join(' '), prefix.join(''));
+            }
+          }
         }
       }
       for (const alias of aliases) namesByAlias.set(alias, namesByAlias.has(alias) ? null : category);

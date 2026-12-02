@@ -353,6 +353,14 @@ test('one passkey can import and review distinct accounts without moving the ori
     else assert.equal(rows[0][4]?.category, undefined);
   }
   assert.deepEqual((await json(get(`/api/month?month=${month}`))).map(item => item[2]), ['Original ING charge']);
+  assert.equal((await post(scoped(caixa, 'workspace-name'), {name: 'Someone else'}, guest)).status, 400);
+  assert.equal((await post('/api/workspace-name', {name: 'Savings'})).status, 400);
+  assert.deepEqual(await json(post('/api/workspace-name', {name: 'ING daily banking'})), {id: '', name: 'ING daily banking'});
+  assert.deepEqual(await json(post('/api/workspace-name', {name: 'ING daily banking'})), {id: '', name: 'ING daily banking'});
+  assert.equal((await post(scoped(bbva, 'workspace-name'), {name: 'ING daily banking'})).status, 400);
+  assert.deepEqual(await json(post(scoped(bbva, 'workspace-name'), {name: 'BBVA savings'})), {id: bbva.id, name: 'BBVA savings'});
+  assert.deepEqual((await json(get('/api/status'))).workspaces.map(item => item.name), ['ING daily banking', 'BBVA savings', 'Caixa account']);
+  assert.equal((await json(get(scoped(bbva, 'status')))).bank, 'BBVA');
   assert.deepEqual([...(await DB.prepare('SELECT payload FROM months WHERE month = ?').bind(month).first()).payload],
     [...new Uint8Array(archived)]);
 });
@@ -628,6 +636,7 @@ test('spending catalog recognizes Catalan descriptions across all default catego
     ['Fons d’inversió', 'Brokerage & funds'],
     ['Aportació al pla de pensions', 'Pensions'],
     ['Compra de criptomonedes', 'Crypto investments'],
+    ['Rebut de l’assegurança de la llar', 'Insurance'],
   ];
   assert.deepEqual(new Set(examples.map(([, category]) => category)), new Set(DEFAULT_RULES.map(rule => rule.category)));
   const result = summarize(examples.map(([label]) => ['2026-11-18', -100, '', label]));
@@ -702,7 +711,8 @@ test('dotted E.S. identifies gas stations anywhere on a charge while preserving 
 test('the bundled directory classifies local merchant names and the new shopping, sports and event labels', () => {
   const categories = new Set(DEFAULT_RULES.map(rule => rule.category));
   const allNames = Object.values(directoryData).flat();
-  assert.ok(allNames.length >= 50_000);
+  assert.ok(allNames.length >= 150_000);
+  assert.ok(directoryData.Insurance.length >= 200);
   assert.equal(new Set(allNames).size, allNames.length);
   assert.ok(Object.keys(directoryData).every(category => categories.has(category)));
   assert.ok(directoryData['Gyms & fitness'].length >= 400);
@@ -775,11 +785,38 @@ test('statement variants recognize the requested merchants, food services, suppl
     ['BENDITOTUPPER', 'Meal subscriptions'], ['FITNESSPOWERFOOD', 'Meal subscriptions'], ['EATSANA', 'Meal subscriptions'],
     ['PHOSH FOOD', 'Meal subscriptions'], ['COMEDIDA', 'Meal subscriptions'], ['MENUDIET', 'Takeaway & delivery'],
     ['NO COCINO MÁS', 'Takeaway & delivery'],
+    ['TEMPUS FUGIT STA. COLOMA ES', 'Bars & cafés'],
+    ['RECIBO LINEADIRECTA 28591', 'Insurance'], ['MAPFRE VIDA', 'Insurance'],
+    ['SEGURO HOGAR', 'Insurance'], ['RECIBO D.K.V. SALUD', 'Insurance'], ['BARKIBU', 'Insurance'],
+    ['ARAG DEFENSA JURIDICA', 'Insurance'], ['EUROP ASSISTANCE SEGURO DE VIAJE', 'Insurance'],
+    ['RECIBO ZURICH ES 32981', 'Insurance'], ['SANITAS', 'Insurance'], ['OCASO', 'Insurance'],
+    ['BAR ZURICH BCN', 'Bars & cafés'],
   ];
   const {transactions} = summarize(examples.map(([label]) => ['2026-12-01', -100, '', label]));
   for (const [index, [label, expected]] of examples.entries()) assert.equal(transactions[index].category, expected, label);
   assert.ok(transactions.filter(row => row.group === 'Food & drink').every(row => row.tags.includes('Food')));
   assert.ok(transactions.filter(row => row.category === 'Meal subscriptions').every(row => row.tags.includes('Subscription')));
+});
+
+test('uncertain transfers take precedence over merchant and travel names until reviewed', () => {
+  const date = '2026-05-04';
+  const report = summarize([
+    [date, -6400, '', 'Traspaso emitido a German'],
+    [date, -5000, 'Hotel Mirador', 'Traspaso emitido a German', {internal: true, transfer: true}],
+    [date, -7300, 'Aparthotel Valle de Rodellar', 'Transferencia emitida', {transfer: true}],
+    [date, -1500, 'Hotel Valencia', 'Traspaso emitido', {internal: true}],
+    [date, -2100, 'Hotel Valencia', 'COMPRA TARJETA'],
+    [date, -3600, 'Hotel Valencia', 'Transferencia emitida', {decision: false}],
+    [date, -4000, 'Hotel Valencia', 'Traspaso emitido a German', {decision: true}],
+    [date, -4400, 'Hotel Valencia', 'Traspaso emitido a German', {category: 'Rent'}],
+    [date, -700, '', 'Traspaso entre cuentas propias'],
+  ]);
+  assert.deepEqual(report.needsReview.map(item => item.index), [0, 1, 2, 3]);
+  assert.equal(report.possibleTotal, 20_200);
+  assert.equal(report.reviewTotal, 20_200);
+  assert.equal(report.internalTotal, 4700);
+  assert.equal(report.groups.find(group => group.name === 'Travel').cents, 5700);
+  assert.equal(report.transactions[7].category, 'Rent');
 });
 
 test('investments show bank cash flows separately from spending, review and internal transfers', () => {

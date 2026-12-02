@@ -115,6 +115,14 @@ const priorityCategories = [
       'hacienda', 'tributs de catalunya', 'organisme de gestió tributària', 'orgt', 'tribut', 'tributs', 'tributo', 'tributos',
       'ibi', 'i.b.i.', 'irpf', 'ivtm', 'taxa municipal', 'tasa municipal', 'taxa de residus', 'taxa d’escombraries',
       'model 303', 'modelo 303', 'plusvàlua municipal']},
+  {group: 'Taxes', category: 'Insurance',
+    contains: ['seguro del automóvil', 'seguro de coche', 'seguro de moto', 'seguro del hogar', 'seguro de hogar',
+      'seguro de salud', 'seguro de vida', 'seguro de decesos', 'seguro de viaje', 'seguro de accidentes',
+      'seguro de mascotas', 'seguro dental', 'seguro de impago', 'seguro de caución', 'seguro de embarcaciones',
+      'seguro de responsabilidad civil', 'seguro de protección jurídica', 'seguro agrario', 'seguro multirriesgo',
+      'assegurança de cotxe', 'assegurança de moto', 'assegurança de la llar', 'assegurança de salut',
+      'assegurança de vida', 'assegurança de decessos', 'assegurança de viatge', 'assegurança de mascotes',
+      'assegurança de responsabilitat civil', 'assegurança d’accidents', 'assegurança d’impagament']},
 ];
 const withCatalogue = rule => ({
   ...rule,
@@ -147,7 +155,7 @@ export const wholeWordTerms = new Set([
   ...merchantAliases('Bars & cafés').map(normalized),
   ...merchantAliases('Bakeries').map(normalized),
   ...['Meal subscriptions', 'Driving schools', 'Musical instruments', 'Events, fairs & festivals', 'Stays & accommodation', 'Wallapop',
-      'Sports nutrition', 'Computer parts & hardware',
+      'Sports nutrition', 'Computer parts & hardware', 'Insurance',
       'General merchandise', 'Cinema', 'Brokerage & funds', 'Pensions', 'Crypto investments']
     .flatMap(category => categoryRule(category).contains.map(normalized)),
   'cafe', 'cafeteria', 'supermercat', 'supermercats', 'supermercado', 'supermercados', 'hipermercat', 'hipermercado', 'minimarket',

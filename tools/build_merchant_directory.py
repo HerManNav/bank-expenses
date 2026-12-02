@@ -1,4 +1,4 @@
-"""Build the browser merchant directory from published Spanish business directories."""
+"""Build the browser merchant directory from business censuses, insurer records and Overture Places."""
 
 import argparse
 import csv
@@ -66,6 +66,46 @@ ACTIVITY_CODES = {
     'Cinema': '5914',
     'Gyms & fitness': '9313',
     'Events, fairs & festivals': '9004',
+    'Insurance': '6511 6512 6520 6622',
+}
+PLACE_TYPES = {
+    'Bars & cafés': 'restaurant bar cafe coffee_shop casual_eatery dance_club',
+    'Takeaway & delivery': 'fast_food_restaurant',
+    'Groceries': 'food_and_beverage_store convenience_store',
+    'Bakeries': 'bakery',
+    'Clothing & footwear': 'fashion_and_apparel_store',
+    'Beauty & personal care': 'personal_or_beauty_service personal_care_and_beauty_store',
+    'Home & DIY': 'hardware_home_and_garden_store',
+    'Stays & accommodation': 'hotel campground',
+    'Vehicle maintenance': 'automotive_service',
+    'Pharmacy': 'pharmacy_and_drug_store',
+    'Electronics & appliances': 'electronics_store',
+    'Gyms & fitness': 'gym fitness_studio',
+    'Sports & outdoors': 'sporting_goods_store',
+    'General merchandise': 'second_hand_store',
+    'Gas': 'gas_station',
+    'Parking & tolls': 'parking parking_lot parking_garage',
+    'Pet supplies': 'animal_and_pet_store',
+    'Toys & games': 'toys_and_games_store',
+}
+PLACE_DETAIL_TYPES = {
+    'Bakeries': 'bakery patisserie_cake_shop custom_cakes_shop cupcake_shop donut_shop',
+    'Stays & accommodation': 'hostel motel hotel resort campground',
+    'Takeaway & delivery': 'takeout_restaurant',
+    'Books & stationery': 'bookstore academic_bookstore used_bookstore comic_books_store stationery_store',
+    'Clothing & footwear': 'shoe_repair shoe_store',
+    'Computer parts & hardware': 'computer_store computer_hardware_store',
+    'Electronics & appliances': 'appliance_store',
+    'Sports nutrition': 'vitamin_and_supplement_store',
+    'Insurance': 'insurance insurance_agency insurance_company insurance_broker',
+    'Cinema': 'movie_theater cinema',
+    'Driving schools': 'driving_school',
+    'Opticians': 'optician eyewear_and_opticians eyewear_store',
+    'Musical instruments': 'musical_instrument_store',
+    'Events, fairs & festivals': 'concert_hall music_venue performing_arts_venue festival',
+}
+NON_MERCHANT_TYPES = {
+    'private_lodging', 'vacation_rental', 'vacation_home_rental', 'holiday_home', 'apartment_rental', 'tobacco_shop',
 }
 LOCAL_ACTIVITY_LABELS = {
     'Bars & cafés': r'\b(?:restaurant(?:e|s|es)?|bar|cafeteria|orxateria|horchateria)\b',
@@ -93,7 +133,7 @@ GENERIC = set('''bar bars cafe cafeteria coffee restaurant restaurante restauran
     ferreteria bricolatge parking parquing public publico garatge gimnasio gimnas fitness crossfit entrenament
     studio estudio sport wellness club equipaments equipamiento wellness centre cultural esportiu poliesportiu
     municipal instalaciones instal lacions deporte esports sa sl slne slu scp sccp s l u no name sense nom
-    sn sz sin nombre actividad activitat buits oficina articulos generales varios altres'''.split())
+    sn sz sin nombre actividad activitat buits oficina articulos generales varios altres merchant comercio comerc'''.split())
 PLACEHOLDER = re.compile(r'^(?:s n|sn|s d|n d|nd|n a|na|sense nom|sin nombre|no consta|sense retol|sin rotulo|'
                          r'vivienda(?: de uso)? turistic[ao]|habitatge(?: d us| us)? turistic|hut(?:b|g|l|t)?|'
                          r'comunitat de propietaris|comunidad de propietarios|parking privat|aparcament privat)\b')
@@ -131,7 +171,7 @@ def code_lookup(groups):
     return {code: category for category, codes in groups.items() for code in codes.split()}
 
 
-def build(barcelona, sports, terrassa, diba, madrid, tourism):
+def build(barcelona, sports, terrassa, diba, madrid, tourism, insurers, places, confidence):
     candidates = defaultdict(set)
 
     def add(name, category):
@@ -179,8 +219,22 @@ def build(barcelona, sports, terrassa, diba, madrid, tourism):
         if status == 'Alta' and not normalized(kind).startswith(('habitatge', 'llar')):
             add(normalized(raw), 'Stays & accommodation')
 
+    for (raw,) in rows(insurers, ('NOMBRE',)):
+        add(normalized(raw), 'Insurance')
+
+    vetted = dict(candidates)
+    candidates.clear()
+    broad = code_lookup(PLACE_TYPES)
+    specific = code_lookup(PLACE_DETAIL_TYPES)
+    for raw, detail, kind, score in rows(places, ('name', 'category', 'basic_category', 'confidence')):
+        if float(score) < confidence or detail in NON_MERCHANT_TYPES or kind in NON_MERCHANT_TYPES:
+            continue
+        category = specific.get(detail) or broad.get(kind)
+        if category:
+            add(normalized(raw), category)
+
     grouped = defaultdict(list)
-    for name, assigned in sorted(candidates.items()):
+    for name, assigned in sorted((candidates | vetted).items()):
         if len(assigned) == 1:
             grouped[next(iter(assigned))].append(name)
     return grouped
@@ -191,7 +245,9 @@ def write(groups, output):
         return json.dumps(value, ensure_ascii=False)
 
     with output.open('w', encoding='utf-8', newline='\n') as result:
-        result.write('// Generated from public commercial and sports directories. See README for attribution.\n')
+        result.write('// Generated from public business directories, Banco de España and Overture Places. See README for attribution.\n')
+        result.write('// Fuente: elaboración propia a partir de datos del sitio web del Banco de España (www.bde.es).\n')
+        result.write('// Overture Maps Foundation and its Places data providers. CDLA-Permissive-2.0, Apache-2.0, and CC0-1.0.\n')
         result.write('export const directoryData = {\n')
         for category, names in sorted(groups.items()):
             result.write(f'  {encode(category)}: [\n')
@@ -203,11 +259,13 @@ def write(groups, output):
 
 if __name__ == '__main__':
     cli = argparse.ArgumentParser(description=__doc__)
-    for name in ('barcelona', 'sports', 'terrassa', 'diba', 'madrid', 'tourism', 'output'):
+    for name in ('barcelona', 'sports', 'terrassa', 'diba', 'madrid', 'tourism', 'insurers', 'places', 'output'):
         cli.add_argument(name, type=Path)
+    cli.add_argument('--confidence', type=float, default=0.98, help='Minimum Overture confidence (0 to 1).')
     args = cli.parse_args()
-    directory = build(args.barcelona, args.sports, args.terrassa, args.diba, args.madrid, args.tourism)
-    if sum(map(len, directory.values())) < 50_000:
-        raise ValueError('The directory has fewer than 50,000 distinct categorized merchant names.')
+    directory = build(args.barcelona, args.sports, args.terrassa, args.diba, args.madrid, args.tourism,
+                      args.insurers, args.places, args.confidence)
+    if sum(map(len, directory.values())) < 150_000:
+        raise ValueError('The directory has fewer than 150,000 distinct categorized merchant names.')
     write(directory, args.output)
     print(f'{sum(map(len, directory.values())):,} unique names across {len(directory)} categories.')

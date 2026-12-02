@@ -60,6 +60,7 @@ function updateButtons() {
   const approved = state?.expires && Date.parse(state.expires) > Date.now();
   byId('active-workspace').disabled = busy || !state;
   byId('new-workspace').disabled = busy || !state;
+  byId('rename-workspace').disabled = busy || !state;
   byId('create-workspace').disabled = busy;
   byId('sync').disabled = busy || !approved;
   byId('open-connect').disabled = busy || !state;
@@ -545,17 +546,31 @@ async function work(loading, operation, target = 'status') {
 
 for (const button of document.querySelectorAll('[data-close]')) button.addEventListener('click', () => byId(button.dataset.close).close());
 byId('active-workspace').addEventListener('change', event => location.assign(workspaceLocation(event.currentTarget.value)));
-byId('new-workspace').addEventListener('click', () => {
-  byId('workspace-form').reset();
+function showWorkspaceForm(rename) {
+  const form = byId('workspace-form');
+  form.reset();
+  form.dataset.mode = rename ? 'rename' : 'create';
+  byId('workspace-title').textContent = rename ? 'Rename workspace' : 'New workspace';
+  byId('workspace-help').hidden = rename;
+  byId('create-workspace').textContent = rename ? 'Save name' : 'Create workspace';
+  if (rename) byId('workspace-name').value = byId('active-workspace').selectedOptions[0].textContent;
   show('', false, 'workspace-status');
   byId('workspace-dialog').showModal();
   byId('workspace-name').focus();
-});
+  if (rename) byId('workspace-name').select();
+}
+byId('new-workspace').addEventListener('click', () => showWorkspaceForm(false));
+byId('rename-workspace').addEventListener('click', () => showWorkspaceForm(true));
 byId('workspace-form').addEventListener('submit', event => {
   event.preventDefault();
-  work('Creating workspace…', async () => {
-    const {id} = await request('/api/workspaces', {name: byId('workspace-name').value});
-    location.assign(workspaceLocation(id));
+  const rename = event.currentTarget.dataset.mode === 'rename';
+  work(rename ? 'Saving workspace name…' : 'Creating workspace…', async () => {
+    const {id, name} = await request(rename ? '/api/workspace-name' : '/api/workspaces',
+      {name: byId('workspace-name').value});
+    if (rename) {
+      byId('active-workspace').selectedOptions[0].textContent = name;
+      byId('workspace-dialog').close();
+    } else location.assign(workspaceLocation(id));
   }, 'workspace-status');
 });
 

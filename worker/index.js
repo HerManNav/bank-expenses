@@ -3,7 +3,7 @@ import { bankClient, guestProfile, prepareCertificate, saveApplication } from '.
 import { AppError, vaultKey } from './vault.js';
 import { madrid, sync, validMonth } from './sync.js';
 import { inviteGuest, passkey, signedIn, signInMode } from './auth.js';
-import { createWorkspace, guestId, listWorkspaces, ownedWorkspace, workspace } from './workspace.js';
+import { createWorkspace, guestId, listWorkspaces, ownedWorkspace, renameWorkspace, workspace } from './workspace.js';
 import { categoryRule } from '../public/categories.js';
 import { reportRows, reviewCategory, reviewTransfer } from './transfers.js';
 import { assets } from './assets.generated.js';
@@ -98,6 +98,10 @@ async function api(request, env, url, userId) {
   const scope = scopedRoute ? await ownedWorkspace(env.DB, userId, scopedRoute[1]) : userId;
   const key = scope === userId ? primaryKey : await vaultKey(env, scope);
   const store = scope === userId ? primary : workspace(env.DB, key, scope);
+  if (path === '/api/workspace-name' && method === 'POST') {
+    const input = await limitedJson(request, 512);
+    return json(await renameWorkspace(env.DB, userId, store.accountId, input?.name));
+  }
   if (path === '/api/status' && method === 'GET') {
     const [connection, registry, months, profile, selection, workspaces] = await Promise.all([
       store.read('connection'), store.state(), store.months(), primary.owner ? null : guestProfile(primary), pendingSelection(store),

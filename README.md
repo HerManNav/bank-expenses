@@ -68,7 +68,7 @@ BankExpenses stores the generated private signing key encrypted for the invited 
 
 1. Link the additional personal account to your existing application in the [Enable Banking Control Panel](https://enablebanking.com/cp/applications). Its restricted mode allows imports from the accounts you have linked. Your application ID, signing certificate, and redirect URL carry over to the new workspace. [Enable Banking account linking](https://enablebanking.com/docs/api/linked-accounts)
 2. In BankExpenses, choose **New workspace**, give it a name, and choose **Create workspace**. Open **Connect bank**, select the bank, and approve read-only access. If the bank returns multiple personal EUR accounts, choose the one to import here.
-3. Use the **Workspace** menu to switch between accounts. Each workspace syncs, reviews charges, and exports its workbook separately. Your existing account lives in **Main workspace**.
+3. Use the **Workspace** menu to switch between accounts and **Rename workspace** to change the selected workspace’s label. Each workspace syncs, reviews charges, and exports its workbook separately. Your existing account starts in **Main workspace**.
 
 ## Daily use and safety
 
@@ -76,6 +76,7 @@ BankExpenses stores the generated private signing key encrypted for the invited 
 - The pie chart and 12-month chart share category, tag, and exclusion filters. Select a pie slice or a category name to drill down. Select a month label to view that month in the pie chart. The browser’s Back and Forward buttons restore both charts’ filters.
 - Click a segment or its legend swatch to exclude it across all months. Click again to include it. Grey segments show excluded spending. **Monthly average** is on by default and counts only included spending across imported months, including imported months with zero included spending.
 - **Charges pending review** shows the number and value of uncategorized charges. It opens a dialog with those charges first and internal transfers below. Use it to assign a category, mark a charge as an internal transfer, or correct an automatic transfer exclusion. Category and transfer decisions update the dashboard and the next Excel download.
+- Uncertain outgoing transfers enter **Charges pending review** even when their recipient resembles a merchant. Choose **Mark as internal** for a transfer between your accounts. Insurance premiums and recognized insurers appear under **Taxes → Insurance**.
 - **Investments** shows recognized outgoing and incoming investment transactions for the selected month. Brokerage, pension, and cryptocurrency cash flows are excluded from spending totals. Investment transactions, refunds, and excluded transfers remain visible in the Excel transaction detail.
 - The Worker rejects bank applications with payment permissions. It encrypts the connection, archived transactions and review decisions in D1. Cloudflare runs the Worker and holds its secrets. Enable Banking handles the read-only bank connection. The Excel download is an ordinary readable file. [Revoke consent through Enable Banking](https://enablebanking.com/data-sharing-consents/)
 - The app supports one personal account per workspace on Workers Free. The browser calculates categories and generates the workbook. Cloudflare limits and bank availability apply to each import. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) · [D1 Free plan](https://developers.cloudflare.com/d1/reference/faq/)
@@ -87,7 +88,7 @@ Run `npm test`. The tests use synthetic bank responses and SQLite to exercise tr
 
 ## Merchant directory sources
 
-The bundled directory adapts public business records from Barcelona, Terrassa, other municipalities in the Barcelona province, the Catalan tourism register, and Madrid. The build normalizes names, assigns supported spending categories, and removes placeholders and conflicting categories. The browser matches bank descriptions locally using trading names, unique shortened or joined names, and patterns for common statement formats. The generated directory contains only trading names and categories.
+The bundled directory adapts public business records from Barcelona, Terrassa, other municipalities in the Barcelona province, the Catalan tourism register, Madrid, Banco de España, and Overture Places. The build normalizes names, assigns supported spending categories, and removes placeholders and conflicting categories. Existing records from official sources take priority over the supplemental Overture data, which uses a minimum confidence score of 0.98. The browser matches bank descriptions locally. The generated directory contains only trading names and categories.
 
 - [Barcelona commercial census, 2024](https://datos.gob.es/es/catalogo/l01080193-censo-locales-en-planta-baja-destinados-a-actividad-economica-de-la-ciudad-de-barcelona) · [CSV](https://opendata-ajuntament.barcelona.cat/data/dataset/fe177673-0f83-42e7-b35a-ddea901be8bc/resource/38babeec-5c47-43d3-84e7-b13a4b89004f/download) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 - [Barcelona sports facilities](https://datos.gob.es/es/catalogo/l01080193-listado-de-equipamientos-de-deportes-de-la-ciudad-de-barcelona) · [CSV](https://opendata-ajuntament.barcelona.cat/data/dataset/13cbdd2a-fbb8-406f-a0f1-8e7f3d52103b/resource/6409e71a-6c79-4d21-9c14-373dbd01f26d/download) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
@@ -95,9 +96,13 @@ The bundled directory adapts public business records from Barcelona, Terrassa, o
 - [Diputació de Barcelona municipal census, via Consorci AOC](https://dadesobertes.seu-e.cat/dataset/cens-activitats-economiques-ens-locals-gia-diba) · [CSV](https://dadesobertes.seu-e.cat/csv/cens_municipal_activitats_establiments_diba.csv) · [CC0](https://creativecommons.org/publicdomain/zero/1.0/)
 - [Ajuntament de Madrid business activities census](https://datos.madrid.es/dataset/200085-0-censo-locales) · [Activities CSV](https://datos.madrid.es/dataset/200085-0-censo-locales/resource/200085-5-censo-locales/download/200085-5-censo-locales.csv) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 - [Generalitat de Catalunya tourism register](https://datos.gob.es/ca/catalogo/a09002970-establecimientos-de-alojamiento-turistico-inscritos-en-el-registro-de-turismo-de-catalunya) · [CSV](https://analisi.transparenciacatalunya.cat/api/v3/views/t2h3-cgys/export.csv?accessType=DOWNLOAD) · [Reuse terms](https://administraciodigital.gencat.cat/ca/dades/dades-obertes/informacio-practica/llicencies/)
+- Fuente: elaboración propia a partir de datos del sitio web del Banco de España (www.bde.es). [Spanish insurance company list](https://www.bde.es/webbe/es/estadisticas/otras-clasificaciones/clasificacion-entidades/listas-instituciones-financieras/listas-empresas-seguros-pais/lista-ic-es.html) · [CSV](https://www.bde.es/webbe/es/estadisticas/otras-clasificaciones/clasificacion-entidades/listas-instituciones-financieras/listas-empresas-seguros-pais/lista-ic-es.csv)
+- Overture Maps Foundation and its Places data providers, release 2026-11-18.0. [Source attribution](https://docs.overturemaps.org/attribution/#places) · [CDLA Permissive 2.0](licenses/cdla-permissive-2.0.md) · [Apache 2.0](licenses/apache-2.0.txt) · [CC0](https://creativecommons.org/publicdomain/zero/1.0/)
 
 Save the source CSVs under the paths below, or substitute your own paths, and regenerate the browser asset.
 
 ```sh
-python tools/build_merchant_directory.py .build/bcn-census-2024.csv .build/bcn-sports.csv .build/terrassa-census.csv .build/diba-establiments.csv .build/madrid-actividades.csv .build/cat-turisme.csv public/merchant-directory-data.js
+python -m pip install duckdb==2.0.1
+python tools/extract_overture_places.py 2026-11-18.0 .build/overture-es-places.csv
+python tools/build_merchant_directory.py .build/bcn-census-2024.csv .build/bcn-sports.csv .build/terrassa-census.csv .build/diba-establiments.csv .build/madrid-actividades.csv .build/cat-turisme.csv .build/insurance-es.csv .build/overture-es-places.csv public/merchant-directory-data.js
 ```
