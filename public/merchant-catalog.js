@@ -31,6 +31,7 @@ const merchants = {
   },
   'Dining & cafés': {
     Viena: ['establiments viena'],
+    Heymei: ['heymei', 'hey mei'],
     'Aishang Sushi': ['aishang sushi', 'ai shang sushi'],
     'König': ['könig'],
     UDON: ['udon'],
@@ -147,6 +148,8 @@ const merchants = {
   'Stays & accommodation': {
     Airbnb: ['airbnb'], 'Booking.com': ['booking com'], Sercotel: ['sercotel'], H10: ['h10 hotels'],
     'Catalonia Hotels': ['catalonia hotels'],
+    'Aparthotel Valle de Rodellar': ['aparthotel rodellar', 'apartahotel rodellar', 'aparthotelrodellar',
+      'apartahotelrodellar', 'valle de rodellar', 'vallederodellar'],
   },
 };
 

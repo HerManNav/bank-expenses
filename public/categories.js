@@ -76,7 +76,8 @@ const additionalCategories = [
     contains: ['grans magatzems']},
   {group: 'Travel', category: 'Stays & accommodation',
     contains: ['allotjament turístic', 'reserva d’hotel', 'hotel', 'hotels', 'hostal', 'hostales', 'hostel',
-      'aparthotel', 'aparthotels', 'càmping', 'càmpings', 'alberg', 'apartament turístic', 'apartamento turístico']},
+      'aparthotel', 'aparthotels', 'apartahotel', 'apartahoteles', 'apart hotel', 'càmping', 'càmpings', 'alberg',
+      'apartament turístic', 'apartamento turístico']},
   {group: 'Transport', category: 'Driving schools', tags: ['Vehicle'],
     contains: ['autoescola', 'autoescoles', 'autoescuela', 'autoescuelas', 'auto escola', 'auto escuela',
       'escola de conducció', 'escuela de conducción']},
@@ -127,4 +128,5 @@ export const wholeWordTerms = new Set([
   ...['Driving schools', 'Musical instruments', 'Events, fairs & festivals', 'Stays & accommodation']
     .flatMap(category => categoryRule(category).contains.map(normalized)),
   'cafe', 'cafeteria', 'supermercat', 'supermercats', 'supermercado', 'supermercados', 'hipermercat', 'hipermercado', 'minimarket',
+  'heymei', 'hey mei',
 ]);
