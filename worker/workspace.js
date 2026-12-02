@@ -42,11 +42,18 @@ export function workspace(db, key, scope = 'owner') {
       return new Map(await Promise.all(results.map(async ({month, payload}) =>
         [month.slice(prefix.length), new Map(await unseal(key, `month:${month}`, payload))])));
     },
-    async replaceMonth(month, entries, token) {
+    async replaceMonth(month, entries, token, vaultUpdate) {
       const slot = monthKey(month);
       const payload = await seal(key, `month:${slot}`, entries);
-      const result = await db.prepare(`UPDATE months SET payload = ? WHERE month = ? AND ${activeLease}`)
-        .bind(payload, slot, id, token).run();
+      const update = db.prepare(`UPDATE months SET payload = ? WHERE month = ? AND ${activeLease}`).bind(payload, slot, id, token);
+      let result;
+      if (vaultUpdate) {
+        const name = vaultName(vaultUpdate.name);
+        const value = await seal(key, `vault:${name}`, vaultUpdate.value);
+        const save = db.prepare(`INSERT INTO vault SELECT ?, ? WHERE ${activeLease} AND EXISTS (SELECT 1 FROM months WHERE month = ?)
+          ON CONFLICT(name) DO UPDATE SET payload = excluded.payload`).bind(name, value, id, token, slot);
+        [result] = await db.batch([update, save]);
+      } else result = await update.run();
       if (!result.meta.changes) throw new AppError('The review window ended. Reload the page and try again.');
     },
     async commit(months, token, lastSync, day, status) {

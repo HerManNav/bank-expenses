@@ -543,10 +543,12 @@ function paypalRow(item) {
   if (!review) return row;
   const {match, method, candidates, reviewed, unavailable} = review;
   if (match) {
-    row.querySelector('.transaction-description').append(
+    const description = row.querySelector('.transaction-description');
+    description.append(
       element('p', item.category),
       element('span', reviewed ? 'Confirmed PayPal match' :
         method === 'amount-date' ? 'Matched by amount and date' : 'Matched by reference', 'tag'));
+    if (match.monthlyName) description.append(element('span', 'Saved monthly purchase', 'tag'));
   } else if (reviewed) {
     row.querySelector('.transaction-description').append(
       element('p', unavailable ? 'Saved PayPal match is unavailable.' : 'Match declined.'));
@@ -576,7 +578,7 @@ function paypalRow(item) {
     dismiss.addEventListener('click', () => savePaypalMatch(item.index, null));
     controls.append(dismiss);
   }
-  if (match?.receiptToken && (item.category === reviewCategory || match.receiptName)) {
+  if (match?.receiptToken && (item.category === reviewCategory || match.receiptName || match.monthlyName)) {
     const name = element('input');
     name.type = 'text';
     name.maxLength = 100;
@@ -584,12 +586,35 @@ function paypalRow(item) {
     name.setAttribute('aria-label', 'Purchase name from PayPal receipt');
     name.value = match.receiptName ?? '';
     const save = element('button', 'Save purchase name', 'subtle');
-    save.disabled = true;
-    name.addEventListener('input', () => { save.disabled = name.value.trim() === (match.receiptName ?? ''); });
+    const remember = element('input');
+    remember.type = 'checkbox';
+    remember.checked = match.rememberMonthly;
+    const updateReceiptControls = () => {
+      const value = name.value.trim();
+      remember.disabled = !value;
+      save.disabled = value === (match.receiptName ?? '') && remember.checked === match.rememberMonthly;
+    };
+    updateReceiptControls();
+    name.addEventListener('input', updateReceiptControls);
+    remember.addEventListener('change', updateReceiptControls);
     save.addEventListener('click', () => savePaypalMatch(item.index, 'receipt', {
-      receiptToken: match.receiptToken, receiptName: name.value.trim(),
+      receiptToken: match.receiptToken, receiptName: name.value.trim(), rememberMonthly: remember.checked,
     }));
-    controls.append(name, save);
+    controls.append(name);
+    if (match.canRememberMonthly || match.rememberMonthly) {
+      const label = element('label', undefined, 'paypal-remember');
+      label.title = 'Use the same name when one PayPal charge in a month has the same merchant and amount and is within three days of this billing day.';
+      label.append(remember, document.createTextNode('Use for matching monthly payments'));
+      controls.append(label);
+    }
+    controls.append(save);
+    if (match.monthlyName) {
+      const ignore = element('button', 'Ignore monthly name for this charge', 'subtle');
+      ignore.addEventListener('click', () => savePaypalMatch(item.index, 'receipt', {
+        receiptToken: match.receiptToken, receiptName: '', rememberMonthly: false,
+      }));
+      controls.append(ignore);
+    }
   }
   row.append(controls);
   return row;

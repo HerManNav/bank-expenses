@@ -8,7 +8,7 @@ import { assignmentWorkspaces, createWorkspace, guestId, listWorkspaces, otherWo
 import { categoryRule } from '../public/categories.js';
 import { isPaypalBank } from '../public/transaction-text.js';
 import { reportRows, reviewCategory, reviewTransfer } from './transfers.js';
-import { attachPaypalPurchases, paypalBreakdown, paypalWalletReceipt, reviewPaypal } from './paypal.js';
+import { attachPaypalPurchases, paypalBreakdown, paypalMonthlyRules, paypalWalletReceipts, reviewPaypal } from './paypal.js';
 import { assets } from './assets.generated.js';
 
 const security = {
@@ -140,7 +140,8 @@ async function api(request, env, url, userId) {
       return json({error: 'A new sync finished. Reload the page before downloading the workbook.'}, 409);
     if (!stored.payload) return json([]);
     const paypalWallet = isPaypalBank(connection?.bank);
-    const rows = await reportRows(store, month, stored.payload, paypalWallet ? paypalWalletReceipt : undefined);
+    const rules = paypalWallet ? await store.read(paypalMonthlyRules, []) : undefined;
+    const rows = await reportRows(store, month, stored.payload, rules ? entries => paypalWalletReceipts(entries, rules) : undefined);
     return json(paypalWallet ? rows : await attachPaypalPurchases(env, primary, userId, store, month, stored, rows));
   }
   if (path === '/api/paypal-breakdown' && method === 'GET') {
@@ -153,6 +154,7 @@ async function api(request, env, url, userId) {
     const input = await limitedJson(request, 1024);
     const isToken = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
     const isReceipt = input?.choice === 'receipt' && isToken(input.receiptToken) &&
+      (input.rememberMonthly === undefined || typeof input.rememberMonthly === 'boolean') &&
       typeof input.receiptName === 'string' && input.receiptName.length <= 100 && !/[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(input.receiptName);
     if (!validMonth(input?.month) || typeof input.revision !== 'string' || input.revision.length > 32 ||
         !Number.isSafeInteger(input.index) || input.index < 0 ||

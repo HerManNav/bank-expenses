@@ -170,8 +170,7 @@ async function mergeTransactions(store, token, collected, months, day, extendedH
       if (!record || record[0].startsWith(month)) continue;
       const previousCategory = archived[4]?.category;
       if (previousCategory) movedCategories.set(id, previousCategory);
-      if (archived[1] === record[1] && archived[4]?.paypalReceiptName)
-        record[4] = {...record[4], paypalReceiptName: archived[4].paypalReceiptName};
+      keepPaypalReceipt(archived, record);
       entries.delete(id);
       changed.add(month);
     }
@@ -192,8 +191,7 @@ async function mergeTransactions(store, token, collected, months, day, extendedH
       if (!record[4]?.paypalOverview && previousEvidence.paypalOverview)
         record[4] = {...record[4], paypalOverview: previousEvidence.paypalOverview};
     }
-    if (previousRecord?.[1] === record[1] && previousEvidence?.paypalReceiptName)
-      record[4] = {...record[4], paypalReceiptName: previousEvidence.paypalReceiptName};
+    keepPaypalReceipt(previousRecord, record);
     const category = previousEvidence?.category ?? movedCategories.get(id);
     if (category) record[4] = {...record[4], category};
     if (JSON.stringify(previousRecord) !== JSON.stringify(record)) {
@@ -211,4 +209,11 @@ async function mergeTransactions(store, token, collected, months, day, extendedH
   await store.commit(new Map([...changed].map(month => [month, months.get(month)])), token,
     new Date().toISOString(), day, status);
   return {message: status};
+}
+
+function keepPaypalReceipt(previous, record) {
+  if (previous?.[1] !== record[1]) return;
+  const {paypalReceiptName, paypalMonthlyExcluded} = previous[4] ?? {};
+  if (paypalReceiptName) record[4] = {...record[4], paypalReceiptName};
+  else if (paypalMonthlyExcluded) record[4] = {...record[4], paypalMonthlyExcluded};
 }

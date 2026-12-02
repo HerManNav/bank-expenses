@@ -1042,6 +1042,50 @@ test('PayPal reconciles shared references, reviews uncertain payments once, and 
     assert.equal(report.transactions[0].party, 'YouTube Premium');
     assert.match(Buffer.from(await new Blob(workbook([[september, records]])).arrayBuffer()).toString('utf8'), /YouTube Premium/);
   }
+
+  const monthEntries = async (targetMonth, walletDebits) => {
+    const scope = `workspace:${septemberWallet}`;
+    const walletKey = await vaultKey(env, scope);
+    const bankEntries = walletDebits.map(([id, [date, cents]]) => [`ref:bank-${id}`, [date, cents, 'PayPal', 'PayPal charges']]);
+    for (const [slot, key, entries] of [[targetMonth, ownerKey, bankEntries], [`${scope}:${targetMonth}`, walletKey, walletDebits]])
+      await DB.prepare('INSERT INTO months (month, payload) VALUES (?, ?)').bind(slot, await seal(key, `month:${slot}`, entries)).run();
+  };
+  const google = (date, amount = 2999, note = '') => [`ref:google-${date}`, [date, -amount, 'Google', note]];
+  await monthEntries('2026-07', [google('2026-07-24')]);
+  await monthEntries('2026-08', [google('2026-08-24', 2599)]);
+  await monthEntries('2027-01', [google('2027-01-26', 2999, 'Pago automático')]);
+  await monthEntries('2027-02', [google('2027-02-28')]);
+  await monthEntries('2027-03', [google('2027-03-04'), google('2027-03-24')]);
+  await monthEntries('2027-04', [google('2027-04-24', 2999, 'Google Workspace')]);
+  const receiptReview = async targetMonth => (await (await request(`/api/paypal-breakdown?month=${targetMonth}`)).json()).rows[0].match;
+  const saveRecurring = (targetMonth, {receiptToken}, receiptName, rememberMonthly) => request('/api/paypal-review',
+    {month: targetMonth, revision, index: 0, choice: 'receipt', receiptToken, receiptName, rememberMonthly});
+  const januaryMatch = await receiptReview('2027-01');
+  assert.equal(januaryMatch.merchant, 'Google');
+  const anchor = await receiptReview(september);
+  assert.equal((await saveRecurring(september, anchor, 'YouTube Premium', true)).status, 200);
+  assert.equal((await receiptReview(september)).rememberMonthly, true);
+  const monthReport = async (prefix, targetMonth) => summarize(await (await request(`${prefix}/month?month=${targetMonth}`)).json());
+  for (const targetMonth of ['2026-07', '2027-01']) {
+    for (const prefix of ['/api', `/api/workspace/${septemberWallet}`]) {
+      const {transactions, needsReview} = await monthReport(prefix, targetMonth);
+      assert.deepEqual(needsReview, []);
+      assert.deepEqual(transactions.map(({party, category}) => [party, category]), [['YouTube Premium', 'Streaming & music']]);
+    }
+  }
+  for (const targetMonth of ['2026-08', '2027-02', '2027-03']) {
+    const {transactions} = await monthReport('/api', targetMonth);
+    assert.ok(transactions.every(row => row.category === 'Needs review'), targetMonth);
+  }
+  assert.equal((await monthReport('/api', '2027-04')).transactions[0].party, 'Google');
+  assert.equal((await saveRecurring('2027-01', januaryMatch, '', false)).status, 400);
+  const inherited = await receiptReview('2027-01');
+  assert.equal(inherited.monthlyName, 'YouTube Premium');
+  assert.equal((await saveRecurring('2027-01', inherited, '', false)).status, 200);
+  assert.equal((await monthReport('/api', '2027-01')).needsReview.length, 1);
+  assert.equal((await saveRecurring(september, await receiptReview(september), 'YouTube Premium', false)).status, 200);
+  assert.equal((await monthReport('/api', '2026-07')).needsReview.length, 1);
+  assert.equal((await monthReport('/api', september)).transactions[0].category, 'Streaming & music');
 });
 
 test('spending groups keep meal subscriptions and fuel distinct and flag uncertain debits for review', () => {

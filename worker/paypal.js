@@ -8,8 +8,10 @@ const dayMs = 86_400_000;
 const allowedDays = 7;
 const automaticPostingDays = 3;
 const reviewKey = month => `paypal-review:${month}`;
+export const paypalMonthlyRules = 'paypal-monthly-purchases';
 const funding = /^(?:bank deposit|bank transfer|card funding|currency conversion|general currency conversion|paypal balance|saldo de paypal|recarga(?: de saldo)?|retirada|conversion de divisas|conversio de divises|transferencia bancaria|transferencia al banco|deposito bancario|add funds|withdrawal)(?:\b|$)/;
 const genericPurchase = /^(?:(?:general |express checkout )?payment|purchase|compra(?: tarjeta)?|pagament|pago|bank transaction)(?: |$)/;
+const genericMemo = /^(?:(?:general |automatic |recurring |express checkout )?payment|purchase|(?:pago|pagament|compra)(?: automatic[oa])?|direct debit|domiciliacion(?: bancaria)?)$/;
 const referenceToken = /^[A-Z0-9][A-Z0-9_-]{7,63}$/;
 const referenceLabel = /\b(?:reference(?: id)?|referencia(?: bancaria)?|ref|transaction id|id de transacci[oó]n?)\s*[:#]?\s*([A-Z0-9][A-Z0-9_-]{7,63})\b/gi;
 const paypalId = /\b(?=[A-Z0-9]{17}\b)(?=[A-Z0-9]*[A-Z])(?=[A-Z0-9]*[0-9])[A-Z0-9]{17}\b/g;
@@ -45,12 +47,40 @@ function merchantPayment(record) {
   });
   const receiptName = flags?.paypalReceiptName;
   const note = remittance.filter(part => part !== merchant).join(' | ').slice(0, 1024);
-  return merchant ? {date, cents: -cents, merchant: receiptName || merchant, description: note, receiptName} : null;
+  if (!merchant) return null;
+  const merchantKey = normalized(merchant);
+  const memo = note.split(' | ').map(normalized).filter(text => text && text !== merchantKey && !genericMemo.test(text));
+  const merchantAndAmount = JSON.stringify([merchantKey, -cents]);
+  return {date, cents: -cents, merchant: receiptName || merchant, description: note, receiptName, merchantAndAmount,
+    monthlyKey: memo.length ? undefined : merchantAndAmount,
+    monthlyExcluded: flags?.paypalMonthlyExcluded};
 }
 
-export function paypalWalletReceipt(record) {
-  const purchase = merchantPayment(record);
-  if (purchase) return {merchant: purchase.merchant, description: purchase.description};
+function walletPurchases(entries, rules) {
+  const purchases = new Map();
+  for (const [id, record] of entries) {
+    const purchase = merchantPayment(record);
+    if (purchase) purchases.set(id, purchase);
+  }
+  if (!rules.length) return purchases;
+  const byKey = Map.groupBy(purchases.values(), payment => payment.merchantAndAmount);
+  const rulesByKey = Map.groupBy(rules, rule => rule.key);
+  const anchors = new Set(rules.map(rule => rule.entryId));
+  for (const [id, payment] of purchases) {
+    payment.rememberMonthly = anchors.has(id);
+    if (payment.receiptName || payment.monthlyExcluded || !payment.monthlyKey || byKey.get(payment.monthlyKey).length !== 1) continue;
+    const dayOfMonth = Number(payment.date.slice(-2));
+    const monthEnd = new Date(Date.parse(`${payment.date.slice(0, 7)}-01`) + 32 * dayMs);
+    monthEnd.setUTCDate(0);
+    const names = new Set((rulesByKey.get(payment.monthlyKey) ?? []).filter(rule =>
+      Math.abs(dayOfMonth - Math.min(rule.day, monthEnd.getUTCDate())) <= 3).map(rule => rule.name));
+    if (names.size === 1) payment.monthlyName = payment.merchant = names.values().next().value;
+  }
+  return purchases;
+}
+
+export function paypalWalletReceipts(entries, rules) {
+  return new Map([...walletPurchases(entries, rules)].map(([id, {merchant, description}]) => [id, {merchant, description}]));
 }
 
 function monthWindow(month) {
@@ -75,11 +105,12 @@ function postedWithinBusinessDays(paymentDay, chargeDay) {
   return weekdays <= automaticPostingDays;
 }
 
-async function loadAccounts(env, primary, slots, from, to) {
+async function loadAccounts(env, primary, slots, from, to, wallet = false) {
   return Promise.all(slots.map(async slot => {
     const scope = `workspace:${slot.id}`;
     const source = slot.id ? workspace(env.DB, await vaultKey(env, scope), scope) : primary;
-    return {slot, source, months: await source.readRange(from, to)};
+    const [months, rules] = await Promise.all([source.readRange(from, to), wallet ? source.read(paypalMonthlyRules, []) : []]);
+    return {slot, source, months, rules};
   }));
 }
 
@@ -107,7 +138,7 @@ async function matchingContext(env, primary, userId, store, month, revision, sna
 
   const months = monthWindow(month);
   const [walletAccounts, bankAccounts, reviews] = await Promise.all([
-    loadAccounts(env, primary, walletSlots, months[0], months.at(-1)),
+    loadAccounts(env, primary, walletSlots, months[0], months.at(-1), true),
     loadAccounts(env, primary, bankSlots.filter(slot => slot.id === store.accountId || slot.connection),
       months[0], months.at(-1)),
     Promise.all(months.map(async key => [key, new Map(await primary.read(reviewKey(key), []))])),
@@ -116,10 +147,9 @@ async function matchingContext(env, primary, userId, store, month, revision, sna
   const reviewed = new Map(reviews.flatMap(([key, decisions]) =>
     [...decisions].map(([id, choice]) => [id, {month: key, choice}])));
   const paymentById = new Map();
-  for (const {slot, source, months: archive} of walletAccounts) {
-    for (const rows of archive.values()) for (const [id, record] of rows) {
-      const purchase = merchantPayment(record);
-      if (!purchase) continue;
+  for (const {slot, source, months: archive, rules} of walletAccounts) {
+    for (const rows of archive.values()) for (const [id, purchase] of walletPurchases(rows, rules)) {
+      const record = rows.get(id);
       const flags = record[4];
       const refs = references([...(flags?.paypalReferences ?? []), ...(flags?.paypalOverview?.references ?? []),
         id.startsWith('ref:') ? id.slice(4) : ''], record[3]);
@@ -189,26 +219,41 @@ async function matchingContext(env, primary, userId, store, month, revision, sna
 }
 
 const details = ({merchant, description, date, cents, receiptName}) => ({merchant, description, date, cents, receiptName});
-const candidateToken = payment => digest(JSON.stringify([payment.id, payment.date, payment.cents, payment.merchant, payment.description]));
+const candidateToken = payment => digest(JSON.stringify([payment.id, payment.date, payment.cents, payment.merchant, payment.description,
+  payment.receiptName, Boolean(payment.rememberMonthly), payment.monthlyName]));
 
-async function saveReceiptName(payment, receiptToken, receiptName, primary, primaryToken) {
+async function saveReceiptName(payment, {receiptToken, receiptName, rememberMonthly}, primary, primaryToken) {
   const changed = () => new AppError('The PayPal match changed. Reopen this charge to add its purchase name.');
   if (!payment || await candidateToken(payment) !== receiptToken) throw changed();
   const {source, date, entryId, id} = payment;
   const month = date.slice(0, 7);
   const save = async token => {
-    const {payload} = await source.snapshot(month);
+    const [{payload}, rules] = await Promise.all([source.snapshot(month), source.read(paypalMonthlyRules, [])]);
     if (!payload) throw changed();
     const entries = await source.decode(month, payload);
-    const record = entries.find(([entry]) => entry === entryId)?.[1];
-    const purchase = record && merchantPayment(record);
+    const purchase = walletPurchases(entries, rules).get(entryId);
     if (!purchase || await candidateToken({...purchase, id}) !== receiptToken) throw changed();
+    const record = entries.find(([entry]) => entry === entryId)[1];
     const flags = {...record[4]};
-    if (receiptName) flags.paypalReceiptName = receiptName;
-    else delete flags.paypalReceiptName;
+    const name = receiptName.trim();
+    const remember = Boolean(rememberMonthly ?? purchase.rememberMonthly) && Boolean(name);
+    const remaining = rules.filter(rule => rule.entryId !== entryId);
+    if (remember) {
+      if (!purchase.monthlyKey || remaining.length >= 40)
+        throw new AppError('This receipt cannot be used for monthly matching. Save the purchase name on its own.');
+      remaining.push({entryId, key: purchase.monthlyKey, day: Number(date.slice(-2)), name});
+    }
+    if (name) {
+      flags.paypalReceiptName = name;
+      delete flags.paypalMonthlyExcluded;
+    } else {
+      delete flags.paypalReceiptName;
+      if (purchase.monthlyName || purchase.receiptName) flags.paypalMonthlyExcluded = true;
+    }
     if (Object.keys(flags).length) record[4] = flags;
     else record.length = 4;
-    await source.replaceMonth(month, entries, token);
+    const updateRules = remember || remaining.length !== rules.length;
+    await source.replaceMonth(month, entries, token, updateRules ? {name: paypalMonthlyRules, value: remaining} : undefined);
     return {message: 'PayPal purchase name saved.'};
   };
   return source === primary ? save(primaryToken) : source.lease(save);
@@ -234,17 +279,19 @@ export async function paypalBreakdown(env, primary, userId, store, month, revisi
   return {...summary, rows: await Promise.all(rows.filter(row => row.match || row.decision || row.candidates.length)
     .map(async ({index, decision, match, method, candidates}) => ({
       index, method, reviewed: Boolean(decision), unavailable: Boolean(decision?.choice && !match),
-      match: match ? {...details(match), receiptToken: await candidateToken(match)} : null,
+      match: match ? {...details(match), receiptToken: await candidateToken(match),
+        canRememberMonthly: Boolean(match.monthlyKey), rememberMonthly: Boolean(match.rememberMonthly), monthlyName: match.monthlyName} : null,
       candidates: await Promise.all(candidates.map(async payment => ({...details(payment), token: await candidateToken(payment)}))),
     })))};
 }
 
-export function reviewPaypal(env, primary, userId, store, {month, revision, index, choice, receiptToken, receiptName}) {
+export function reviewPaypal(env, primary, userId, store, input) {
+  const {month, revision, index, choice} = input;
   const review = async primaryToken => {
     const {rows, reviewsByMonth} = await matchingContext(env, primary, userId, store, month, revision);
     const row = rows.find(row => row.index === index);
     if (!row) throw new AppError('Choose a PayPal charge in this month.');
-    if (choice === 'receipt') return saveReceiptName(row.match, receiptToken, receiptName.trim(), primary, primaryToken);
+    if (choice === 'receipt') return saveReceiptName(row.match, input, primary, primaryToken);
     const key = row.decision?.month ?? month;
     const decisions = reviewsByMonth.get(key);
     if (choice === 'reset') {
