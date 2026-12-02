@@ -8,7 +8,7 @@ import { assignmentWorkspaces, createWorkspace, guestId, listWorkspaces, otherWo
 import { categoryRule } from '../public/categories.js';
 import { isPaypalBank } from '../public/transaction-text.js';
 import { reportRows, reviewCategory, reviewTransfer } from './transfers.js';
-import { attachPaypalPurchases, paypalBreakdown, reviewPaypal } from './paypal.js';
+import { attachPaypalPurchases, paypalBreakdown, paypalWalletReceipt, reviewPaypal } from './paypal.js';
 import { assets } from './assets.generated.js';
 
 const security = {
@@ -139,7 +139,7 @@ async function api(request, env, url, userId) {
     if (url.searchParams.has('revision') && url.searchParams.get('revision') !== stored.last_sync)
       return json({error: 'A new sync finished. Reload the page before downloading the workbook.'}, 409);
     if (!stored.payload) return json([]);
-    const rows = await reportRows(store, month, stored.payload);
+    const rows = await reportRows(store, month, stored.payload, paypalWalletReceipt);
     return json(await attachPaypalPurchases(env, primary, userId, store, month, stored, rows));
   }
   if (path === '/api/paypal-breakdown' && method === 'GET') {
@@ -211,6 +211,7 @@ async function api(request, env, url, userId) {
     const input = request.body ? await limitedJson(request, 512) : {};
     return json(await sync(env, key, null, () => bankClient(env, primary), {
       refreshHistory: input?.refreshHistory === true, extendedHistory: input?.extendedHistory === true,
+      paypalMonth: typeof input?.paypalMonth === 'string' && validMonth(input.paypalMonth) ? input.paypalMonth : undefined,
     }, store));
   }
   if ((path === '/api/transfer-review' || path === '/api/category-review') && method === 'POST') {

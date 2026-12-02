@@ -212,14 +212,14 @@ function classifyBankTransaction(record, index) {
   const {date, cents, party, description, manualCategory} = original;
   const receipt = record[4]?.paypal;
   if (cents >= 0 || original.kind === 'internal' || !(receipt || isPaypalCharge(party, description))) return original;
-  // The bank debit remains the accounting row. PayPal only supplies the purchase labels.
+  // Classify the existing debit using PayPal's purchase details.
   if (manualCategory && manualCategory !== 'PayPal')
     return {...original, tags: [...new Set([...original.tags, 'PayPal'])], paypal: true};
 
   const withoutPaypal = value => value.replace(/\bpay\s?pal\b\s*[*:\-]?\s*/gi, '').trim();
   const merchant = withoutPaypal(receipt?.merchant ?? party);
   const note = withoutPaypal(receipt?.description ?? description);
-  const youtube = /\byou ?tube ?(music ?)?premium\b/.exec(normalized(`${merchant} ${note}`));
+  const youtube = /\byou ?tube ?(music ?)?premium\b/.exec(normalized(`${merchant} ${note} ${party} ${description}`));
   const product = youtube ? youtube[1] ? 'YouTube Music Premium' : 'YouTube Premium' : undefined;
   const purchase = classifyTransaction([date, cents, product ?? merchant, note], index);
   const known = purchase.kind === 'spending' && purchase.category !== reviewCategory && !paymentCategories.has(purchase.category);

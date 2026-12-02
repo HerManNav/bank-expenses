@@ -38,13 +38,19 @@ function merchantPayment(record) {
       remittance.some(part => funding.test(normalized(part)))) return null;
   const merchant = [overview?.merchant, party, ...remittance].filter(Boolean).map(value =>
     value.trim().replace(/^pay\s?pal\s*\*\s*/i, '')
-      .replace(/^(?:payment to|paid to|pago a|pagament a)\s+|^(?:merchant|comercio|comerç|beneficiario|beneficiari)\s*:\s*/i, '')).find(value => {
+      .replace(/^(?:(?:payment|paid|purchase) (?:to|for|from)|(?:pago|pagament|compra) (?:a|al|de|por|per|en))\s+|^(?:merchant|comercio|comerç|beneficiario|beneficiari)\s*:\s*/i, '')).find(value => {
     const text = normalized(value);
     return text && !isPaypalBank(text) && !funding.test(text) && !genericPurchase.test(text) &&
       !(referenceToken.test(value) && /\d/.test(value));
   });
   const note = remittance.filter(part => part !== merchant).join(' | ').slice(0, 1024);
   return merchant ? {date, cents: -cents, merchant, description: note} : null;
+}
+
+export function paypalWalletReceipt(record) {
+  if (!record[4]?.paypalOverview && !record[4]?.paypalNote) return undefined;
+  const purchase = merchantPayment(record);
+  if (purchase) return {merchant: purchase.merchant, description: purchase.description};
 }
 
 function monthWindow(month) {
@@ -104,7 +110,9 @@ async function matchingContext(env, primary, userId, store, month, revision, sna
     for (const rows of archive.values()) for (const [id, record] of rows) {
       const purchase = merchantPayment(record);
       if (!purchase) continue;
-      const refs = references([...(record[4]?.paypalReferences ?? []), id.startsWith('ref:') ? id.slice(4) : ''], record[3]);
+      const flags = record[4];
+      const refs = references([...(flags?.paypalReferences ?? []), ...(flags?.paypalOverview?.references ?? []),
+        id.startsWith('ref:') ? id.slice(4) : ''], record[3]);
       const paymentId = identity(slot.id, id);
       paymentById.set(paymentId, {...purchase, id: paymentId, day: day(purchase.date), refs});
     }

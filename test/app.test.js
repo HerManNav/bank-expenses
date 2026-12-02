@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import Worker from '../worker/index.js';
 import { lease, readVault, seal, unseal, vaultKey, writeVault } from '../worker/vault.js';
-import { collect, madrid, sync } from '../worker/sync.js';
+import { collect, importWindow, madrid, sync } from '../worker/sync.js';
 import { workbook } from '../public/excel.js';
 import { DEFAULT_RULES, spendingSegments, summarize } from '../public/spending.js';
 import { directoryData } from '../public/merchant-directory-data.js';
@@ -782,6 +782,57 @@ test('PayPal imports retain payment references and leave other account currency 
   assert.throws(() => collect([usd], date, date), /outside this personal EUR/);
 });
 
+test('PayPal sync revisits the selected month, prioritizes its receipts and preserves history on provider refusal', async () => {
+  const {env, DB} = fixture();
+  const key = await vaultKey(env);
+  const dateAgo = days => new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+  const date = dateAgo(40);
+  const month = date.slice(0, 7);
+  const lastSync = `${dateAgo(1)}T07:00:00Z`;
+  const old = ['ref:older-google', [date, -1299, 'PayPal', 'General Payment']];
+  await writeVault(DB, key, 'connection', {uid: crypto.randomUUID(), bank: 'PayPal', expires: '9998-12-31T23:59:59Z'});
+  await DB.prepare('INSERT INTO months (month, payload) VALUES (?, ?)').bind(month, await seal(key, `month:${month}`, [old])).run();
+  await DB.prepare('UPDATE sync_state SET last_sync = ? WHERE id = 1').bind(lastSync).run();
+  const payment = (id, day, value) => row(day, {entry_reference: id, transaction_id: id, creditor: {name: 'PayPal'},
+    remittance_information: ['General Payment'], transaction_amount: {currency: 'EUR', amount: value}});
+  const dates = [];
+  const details = [];
+  let restrictHistory = false;
+  const client = () => ({
+    async check() {},
+    async *pages(uid, from) {
+      dates.push(from);
+      if (from <= date && restrictHistory) throw new Error('Provider history limited');
+      yield [...Array.from({length: 12}, (_, index) => payment(`recent-${index}`, dateAgo(0), '7.00')),
+        ...(from <= date ? [payment('older-google', date, '12.99')] : [])];
+    },
+    async transactionDetails(uid, id) {
+      details.push(id);
+      return id === 'older-google' ? {remittance_information: ['Pagament de YouTube Music Premium'], reference_number: 'SHARED1200998'} : {};
+    },
+  });
+  const archived = async () => {
+    const stored = await DB.prepare('SELECT payload FROM months WHERE month = ?').bind(month).first();
+    return unseal(key, `month:${month}`, stored.payload);
+  };
+  assert.equal(importWindow(lastSync).from > date, true);
+  await sync(env, key, null, client, {paypalMonth: month});
+  assert.equal(dates[0] <= date, true);
+  assert.equal(details[0], 'older-google');
+  assert.equal(details.length, 12);
+  const refreshed = await archived();
+  assert.equal(refreshed.length, 1);
+  assert.equal(refreshed[0][0], old[0]);
+  assert.deepEqual(refreshed[0][1][4].paypalOverview.text, ['Pagament de YouTube Music Premium']);
+  assert.deepEqual(refreshed[0][1][4].paypalOverview.references, ['SHARED1200998']);
+  await sync(env, key, null, client, {paypalMonth: month});
+  assert.equal(details.filter(id => id === 'older-google').length, 1);
+  restrictHistory = true;
+  assert.equal((await sync(env, key, null, client, {paypalMonth: month})).paypalHistoryLimited, true);
+  assert.equal(dates.at(-1) > date, true);
+  assert.deepEqual(await archived(), refreshed);
+});
+
 test('PayPal reconciles shared references, reviews uncertain payments once, and scopes both sides to the signed-in user', async () => {
   const {env, DB} = fixture();
   const month = '2026-11';
@@ -855,8 +906,9 @@ test('PayPal reconciles shared references, reviews uncertain payments once, and 
     ['ref:delayed', ['2026-11-23', -7300, 'Consum', '']],
     ['ref:posts-first', ['2026-11-25', -8900, 'Glovo', '']],
   ]);
-  const earlierWallet = await account('October PayPal', 'PayPal', '2026-10', [[`ref:${share}`, [
-    '2026-10-30', -1299, 'Google', 'General Payment', {paypalOverview: {merchant: 'Google Commerce', text: ['YouTube Premium monthly membership']}},
+  const earlierWallet = await account('October PayPal', 'PayPal', '2026-10', [['ref:wallet-google-october', [
+    '2026-10-30', -1299, 'Google', 'General Payment', {paypalOverview: {merchant: 'Google Commerce',
+      text: ['YouTube Premium monthly membership'], references: [share]}},
   ]]]);
   const secondBank = await account('Another bank', 'BBVA', month, [debit(0, '2026-11-22', 2700, [collision])]);
   const isolated = await account('Guest PayPal', 'PayPal', month, [['ref:guest-only', ['2026-11-27', -6000, 'Guest merchant', '']]], guest);
@@ -922,6 +974,13 @@ test('PayPal reconciles shared references, reviews uncertain payments once, and 
   assert.equal(categorized.transactions[8].group, 'Health');
   assert.equal(categorized.transactions[1].category, 'Needs review');
   assert.equal(categorized.transactions.length, bank.length);
+  const walletReport = await (await request(`/api/workspace/${earlierWallet}/month?month=2026-10`)).json();
+  const walletPurchase = summarize(walletReport).transactions[0];
+  assert.equal(walletPurchase.party, 'YouTube Premium');
+  assert.equal(walletPurchase.category, 'Streaming & music');
+  assert.equal(walletReport[0][4].paypal.description, 'YouTube Premium monthly membership | General Payment');
+  assert.equal(JSON.stringify(walletReport).includes(share), false);
+  assert.equal((await request(`/api/workspace/${earlierWallet}/month?month=2026-10`, undefined, guestSession)).status, 400);
   const trend = summarizeTrend([month], new Map([[month, categorized]]));
   assert.deepEqual(trend.legend, ['Health', 'Entertainment']);
   const sheet = Buffer.from(await new Blob(workbook([[month, before]])).arrayBuffer()).toString('utf8');

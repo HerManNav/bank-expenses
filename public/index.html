@@ -14,7 +14,7 @@
         <h1>BankExpenses</h1>
       </div>
       <div class="top-actions">
-        <button id="open-connect">Connect your bank</button>
+        <button id="open-connect">Connect bank or wallet</button>
         <button id="open-invite" type="button" hidden disabled>Invite someone</button>
         <button id="sign-out">Sign out</button>
       </div>
@@ -29,9 +29,9 @@
       </div>
     </div>
 
-    <section class="metrics" aria-label="Bank sync status">
-      <div class="metric"><span>Bank connection</span><strong id="connection">Loading…</strong></div>
-      <div class="metric"><span>Last bank sync</span><strong id="last-sync">Loading…</strong></div>
+    <section class="metrics" aria-label="Account sync status">
+      <div class="metric"><span>Connection</span><strong id="connection">Loading…</strong></div>
+      <div class="metric"><span>Last sync</span><strong id="last-sync">Loading…</strong></div>
     </section>
 
     <div class="workspace">
@@ -142,7 +142,8 @@
   </dialog>
 
   <dialog id="connect-dialog" aria-labelledby="connect-title">
-    <h2 id="connect-title">Connect your bank</h2>
+    <h2 id="connect-title">Connect bank or wallet</h2>
+    <p>Sync your bank, PayPal, or another supported payment account in Spain through your own Enable Banking application.</p>
     <section id="bank-setup" hidden>
       <p>Set up your own free Enable Banking application once.</p>
       <ol class="connect-steps">
@@ -164,13 +165,14 @@
         <summary>Setup guide</summary>
         <ol class="connect-steps">
           <li>For each new account, open your application in the <a href="https://enablebanking.com/cp/applications" target="_blank" rel="noopener noreferrer">Enable Banking Control Panel</a> and choose <strong>Link accounts</strong>. Keep any accounts you linked before.</li>
-          <li>Come back here, choose your bank, and select <strong>Open bank approval</strong>. Approve read-only access to the accounts you want to import.</li>
-          <li>Choose where to import each bank account. New accounts import up to 12 months of available transactions.</li>
-          <li>To see the merchants behind PayPal charges, link PayPal through the same Enable Banking application and import it into a separate account.</li>
+          <li>Come back here, select your provider, and choose <strong>Open approval</strong>. Approve read-only access.</li>
+          <li>Import each bank or wallet into its own account. New accounts import up to 12 months of available transactions.</li>
         </ol>
+        <p>Connect both your bank and PayPal. Select a month and click <strong>Sync now</strong> from either account to refresh both and match PayPal purchases to bank charges. Open <strong>Entertainment → Streaming &amp; music</strong> for identified YouTube Premium charges. Use <strong>Review PayPal matches</strong> on the bank account to check uncertain matches.</p>
+        <p>Other payment accounts in the provider list can sync separately. Automatic matching to bank charges is available for PayPal.</p>
       </details>
-      <label class="field-label" for="bank-name">Bank</label>
-      <select id="bank-name"><option value="">Choose a Spanish bank</option></select>
+      <label class="field-label" for="bank-name">Bank or payment provider</label>
+      <select id="bank-name"><option value="">Choose a bank or payment provider</option></select>
     </section>
     <details id="connection-details" class="connection-setup">
       <summary>Enable Banking registration details</summary>
@@ -182,17 +184,17 @@
     <p id="connect-status" role="status" aria-live="polite"></p>
     <div class="dialog-actions">
       <button data-close="connect-dialog">Close</button>
-      <button id="authorize" class="primary" disabled>Open bank approval</button>
+      <button id="authorize" class="primary" disabled>Open approval</button>
     </div>
   </dialog>
 
   <dialog id="bank-assignment-dialog" aria-labelledby="bank-assignment-title">
-    <h2 id="bank-assignment-title">Assign bank accounts</h2>
-    <p>Choose where to import each bank account. For an existing connection, select its current account to renew access.</p>
+    <h2 id="bank-assignment-title">Assign accounts</h2>
+    <p>Choose where to import each account. For an existing connection, select its current account to renew access.</p>
     <div id="bank-assignments"></div>
     <p id="bank-assignment-status" role="status" aria-live="polite"></p>
     <div class="dialog-actions">
-      <button id="choose-other-bank" type="button">Choose another bank</button>
+      <button id="choose-other-bank" type="button">Choose another provider</button>
       <button data-close="bank-assignment-dialog">Close</button>
       <button id="save-bank-assignments" type="button" class="primary" disabled>Save and import</button>
     </div>
@@ -200,7 +202,7 @@
 
   <dialog id="bank-account-dialog" aria-labelledby="bank-account-title">
     <h2 id="bank-account-title">Choose your spending account</h2>
-    <p>Your bank shared more than one eligible account. Choose which one to import here.</p>
+    <p>Your provider shared more than one eligible account. Choose which one to import here.</p>
     <label class="field-label" for="bank-account">Account</label>
     <select id="bank-account"><option value="">Choose an account</option></select>
     <p id="bank-account-status" role="status" aria-live="polite"></p>

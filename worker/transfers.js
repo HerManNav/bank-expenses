@@ -12,7 +12,7 @@ export function transferEvidence(row) {
 const reviewKey = month => `transfer-review:${month}`;
 export const transferDecisions = (store, month) => store.read(reviewKey(month), {});
 
-export async function reportRows(store, month, payload) {
+export async function reportRows(store, month, payload, receiptFor) {
   const [entries, decisions] = await Promise.all([
     store.decode(month, payload),
     transferDecisions(store, month),
@@ -21,8 +21,10 @@ export async function reportRows(store, month, payload) {
     const origin = record[4];
     const flags = {internal: Boolean(origin?.internal), transfer: Boolean(origin?.transfer),
       category: origin?.category, decision: decisions[id]};
+    const receipt = receiptFor(record);
+    if (receipt) flags.paypal = receipt;
     const row = record.slice(0, 4);
-    return flags.internal || flags.transfer || flags.category || flags.decision !== undefined ? [...row, flags] : row;
+    return flags.internal || flags.transfer || flags.category || flags.decision !== undefined || receipt ? [...row, flags] : row;
   });
 }
 

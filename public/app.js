@@ -323,7 +323,7 @@ function renderChart(monthChanged = false) {
   byId('spending-title').textContent = filter ?? group ?? 'Spending by category';
   byId('spending-chart').hidden = segments.length === 0 && !group;
   byId('empty').hidden = !byId('spending-chart').hidden;
-  byId('empty').textContent = state.lastSync ? 'No categorized spending to show for this month and filter.' : 'Connect your bank to see your spending.';
+  byId('empty').textContent = state.lastSync ? 'No categorized spending to show for this month and filter.' : 'Connect a bank or supported payment account to see your spending.';
   byId('chart-caption').textContent = filter ?? group ?? 'Categorized spending';
   byId('chart-amount').textContent = amount(chartTotal);
   chartSlices = donutSlices(segments.filter(item => item.cents).map(item => ({
@@ -729,7 +729,7 @@ byId('workspace-form').addEventListener('submit', event => {
 
 async function loadBankOptions(preferPaypal = false) {
   const select = byId('bank-name');
-  select.replaceChildren(new Option('Choose a Spanish bank', ''));
+  select.replaceChildren(new Option('Choose a bank or payment provider', ''));
   const {banks} = await request('/api/banks?all=1');
   for (const bank of banks) select.add(new Option(bank, bank));
   if (preferPaypal) {
@@ -737,7 +737,7 @@ async function loadBankOptions(preferPaypal = false) {
     if (!select.value) show('Enable Banking has no PayPal option for this application.', true, 'connect-status');
   } else if (banks.includes(state.bank)) select.value = state.bank;
   else if (banks.length === 1) select.value = banks[0];
-  if (!banks.length) show('No Spanish bank is available for this application right now.', true, 'connect-status');
+  if (!banks.length) show('Enable Banking has no available providers in Spain for this application right now.', true, 'connect-status');
 }
 
 function showAccountSelection() {
@@ -795,7 +795,7 @@ function openBankMenu(resume = true, preferPaypal = false) {
   show('', false, 'connect-status');
   const dialog = byId('connect-dialog');
   dialog.showModal();
-  if (state.bankReady) work('Loading Spanish banks…', async () => {
+  if (state.bankReady) work('Loading supported providers…', async () => {
     show('', false, 'connect-status');
     if (resume) {
       const {assignment} = await request('/api/bank-assignments');
@@ -1017,17 +1017,22 @@ async function syncFromBank({extendedHistory = false, includePaypal = false} = {
   try {
     const targets = includePaypal ? (await request('/api/sync-targets')).targets :
       [{id: workspaceId, bank: state.bank, extendedHistory}];
-    if (!targets.length) throw new Error('Connect your bank before syncing.');
-    const failures = [];
+    if (!targets.length) throw new Error('Connect an account before syncing.');
+    const notices = [];
+    const month = chartView.month;
     let historyMessage;
     for (const {id, name, bank, extendedHistory} of targets) {
       if (targets.length > 1) button.textContent = `Syncing ${bank}…`;
       try {
-        const result = await request('/api/sync', extendedHistory ? {extendedHistory: true} : {}, id);
+        const options = extendedHistory ? {extendedHistory: true} : {};
+        if (includePaypal && month && isPaypalBank(bank)) options.paypalMonth = month;
+        const result = await request('/api/sync', options, id);
+        if (result.paypalHistoryLimited)
+          notices.push(`Couldn’t refresh ${name} (${bank}) for the selected month. Saved transactions are still available.`);
         if (extendedHistory && id === workspaceId) historyMessage = result.message;
       } catch (error) {
         if (targets.length === 1) throw error;
-        failures.push(`Couldn’t sync ${name} (${bank}). ${error.message}`);
+        notices.push(`Couldn’t sync ${name} (${bank}). ${error.message}`);
       }
     }
     await load();
@@ -1036,7 +1041,7 @@ async function syncFromBank({extendedHistory = false, includePaypal = false} = {
       button.textContent = 'Refreshing PayPal matches…';
     await paypalBreakdown?.pending;
     if (includePaypal) await showPaypalSyncResults(targets);
-    if (failures.length) show(failures.join(' '), true);
+    if (notices.length) show(notices.join(' '), true);
     else if (historyMessage) show(historyMessage);
   } finally {
     button.textContent = 'Sync now';
@@ -1070,12 +1075,12 @@ const trendObserver = new IntersectionObserver(entries => {
 trendObserver.observe(byId('trend-panel'));
 
 const approvalErrors = new Map([
-  ['retry', 'Approval could not be completed. Open Connect your bank to try again.'],
-  ['choose', 'Approval could not be completed. Open Connect your bank to try again.'],
-  ['link-account', 'Enable Banking returned no accounts. Use Link accounts in its Control Panel, then open Connect your bank again.'],
-  ['used-account', 'These accounts are already assigned. Link a new account in Enable Banking, then open Connect your bank.'],
-  ['wrong-account', 'Open Connect your bank and approve the bank account already linked here.'],
-  ['no-eligible-account', 'The bank returned no eligible personal euro accounts. Open Connect your bank to try another account.'],
+  ['retry', 'Approval could not be completed. Open Connect bank or wallet to try again.'],
+  ['choose', 'Approval could not be completed. Open Connect bank or wallet to try again.'],
+  ['link-account', 'Enable Banking returned no accounts. Use Link accounts in its Control Panel, then open Connect bank or wallet again.'],
+  ['used-account', 'These accounts are already assigned. Link a new account in Enable Banking, then open Connect bank or wallet.'],
+  ['wrong-account', 'Open Connect bank or wallet and approve the account already linked here.'],
+  ['no-eligible-account', 'The provider returned no eligible personal euro accounts. Open Connect bank or wallet to try another account.'],
 ]);
 
 work('', async () => {
@@ -1093,7 +1098,7 @@ work('', async () => {
   } else if (approval === 'assign-bank') {
     const {assignment} = await request('/api/bank-assignments');
     if (assignment) showBankAssignment(assignment);
-    else show('This approval expired. Open Connect your bank to approve again.', true);
+    else show('This approval expired. Open Connect bank or wallet to approve again.', true);
   } else if (approval === 'assigned-partial') {
     show('Accounts saved. Switch to the account that failed to import and choose Sync now to retry.', true);
   } else if (approval === 'choose' && state.selection) showAccountSelection();

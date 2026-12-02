@@ -15,6 +15,7 @@ export function madrid(time) {
 }
 
 export const validMonth = month => /^\d{4}-(0[1-9]|1[0-2])$/.test(month ?? '');
+const dayMs = 86_400_000;
 
 function cents(value) {
   if (typeof value !== 'string' || !/^-?\d{1,12}(?:\.\d{1,2}0{0,6})?$/.test(value))
@@ -67,7 +68,7 @@ export function collect(pages, start, end, collected = new Map(), repeated = new
 }
 
 export async function sync(env, key, scheduledTime = null, clientFactory = banking,
-  {refreshHistory, extendedHistory} = {}, store = workspace(env.DB, key)) {
+  {refreshHistory, extendedHistory, paypalMonth} = {}, store = workspace(env.DB, key)) {
   const period = madrid(scheduledTime ?? Date.now());
   if (scheduledTime !== null && period.hour !== 1) return;
   return store.lease(async token => {
@@ -78,19 +79,34 @@ export async function sync(env, key, scheduledTime = null, clientFactory = banki
       if (!connection?.uid) throw new AppError('Connect your bank before syncing.');
       if (Date.parse(connection.expires) <= Date.now()) throw new AppError('Your consent expired. Renew it from Connect bank.');
       if (extendedHistory && !connection.extendedHistory) throw new AppError('Approve older history in Connect bank first.');
-      const {from, today, until} = importWindow(state.last_sync, {refreshHistory, extendedHistory});
       const client = await clientFactory(env);
       await client.check();
-      const collected = new Map();
-      const repeated = new Map();
       const paypalWallet = isPaypalBank(connection.bank);
-      const details = paypalWallet && client.transactionDetails ? new Map() : undefined;
-      for await (const page of client.pages(connection.uid, from, until))
-        collect(page, from, today, collected, repeated, paypalWallet, details);
+      const options = {refreshHistory, extendedHistory};
+      const now = new Date();
+      const recent = importWindow(state.last_sync, options, now);
+      const focus = paypalWallet && paypalMonth ? paypalMonth : undefined;
+      let window = focus ? importWindow(state.last_sync, {...options, paypalMonth: focus}, now) : recent;
+      let historyLimited = focus && focus < window.from.slice(0, 7);
+      const readTransactions = async ({from, today, until}) => {
+        const collected = new Map();
+        const repeated = new Map();
+        const details = paypalWallet && client.transactionDetails ? new Map() : undefined;
+        for await (const page of client.pages(connection.uid, from, until))
+          collect(page, from, today, collected, repeated, paypalWallet, details);
+        return {collected, details};
+      };
+      const {collected, details} = await readTransactions(window).catch(error => {
+        if (window.from === recent.from) throw error;
+        window = recent;
+        historyLimited = true;
+        return readTransactions(recent);
+      });
 
-      const months = await store.readRange(from.slice(0, 7), today.slice(0, 7));
-      if (details?.size) await fetchPaypalOverviews(client, connection.uid, details, collected, months);
-      return await mergeTransactions(store, token, collected, months, period.day, extendedHistory);
+      const months = await store.readRange(window.from.slice(0, 7), window.today.slice(0, 7));
+      if (details?.size) await fetchPaypalOverviews(client, connection.uid, details, collected, months, focus);
+      const result = await mergeTransactions(store, token, collected, months, period.day, extendedHistory);
+      return historyLimited ? {...result, paypalHistoryLimited: true} : result;
     } catch (error) {
       const message = error instanceof AppError ? error.message : 'Sync failed. The previous report is still available.';
       await store.failure(message, token);
@@ -99,20 +115,24 @@ export async function sync(env, key, scheduledTime = null, clientFactory = banki
   });
 }
 
-export function importWindow(lastSync, {refreshHistory, extendedHistory} = {}, now = new Date()) {
+export function importWindow(lastSync, {refreshHistory, extendedHistory, paypalMonth} = {}, now = new Date()) {
   const today = now.toISOString().slice(0, 10);
   const previous = lastSync?.slice(0, 10);
-  const historyStart = Date.parse(today) - (extendedHistory ? 365 : 90) * 86_400_000;
-  const normalStart = previous ? Date.parse(previous) - 7 * 86_400_000 : historyStart;
-  const start = extendedHistory ? historyStart : refreshHistory ? Math.min(historyStart, normalStart) : normalStart;
+  const historyStart = Date.parse(today) - (extendedHistory ? 365 : 90) * dayMs;
+  const normalStart = previous ? Date.parse(previous) - 7 * dayMs : historyStart;
+  let start = extendedHistory ? historyStart : refreshHistory ? Math.min(historyStart, normalStart) : normalStart;
+  if (validMonth(paypalMonth))
+    start = Math.min(start, Math.max(historyStart, Date.parse(`${paypalMonth}-01`) - 7 * dayMs));
   return {from: new Date(start).toISOString().slice(0, 10), today, until: previous && !extendedHistory ? today : null};
 }
 
-async function fetchPaypalOverviews(client, uid, details, collected, months) {
+async function fetchPaypalOverviews(client, uid, details, collected, months, focus) {
   const saved = new Map([...months.values()].flatMap(month => [...month])
     .filter(([, record]) => record[4]?.paypalOverview));
   const lookups = [];
-  for (const [id, record] of [...collected].sort((a, b) => b[1][0].localeCompare(a[1][0]))) {
+  const inFocus = date => Number(date.slice(0, 7) === focus);
+  const datedEntries = [...collected].sort(([, [a]], [, [b]]) => inFocus(b) - inFocus(a) || b.localeCompare(a));
+  for (const [id, record] of datedEntries) {
     const previous = saved.get(id);
     if (previous?.[1] === record[1]) {
       record[4] = {...record[4], paypalOverview: previous[4].paypalOverview};
@@ -130,7 +150,9 @@ async function fetchPaypalOverviews(client, uid, details, collected, months) {
         const remittance = Array.isArray(detail.remittance_information) ? detail.remittance_information : [];
         const text = [...new Set([detail.summary, detail.description, detail.note, ...remittance]
           .filter(value => typeof value === 'string' && value.trim()).map(value => value.trim().slice(0, 512)))].slice(0, 4);
-        record[4] = {...record[4], paypalOverview: {merchant, text}};
+        const references = paypalReferences(detail, [record[0], record[1], merchant, text.join(' | ')], true);
+        if (merchant || text.length || references.length)
+          record[4] = {...record[4], paypalOverview: {merchant, text, ...(references.length ? {references} : {})}};
       } catch {
         // The list entry is still usable during a temporary detail failure.
       }
