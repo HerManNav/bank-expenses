@@ -1,8 +1,9 @@
 import { banking, limitedJson } from './banking.js';
-import { AppError, lease, readVault, unseal, vaultKey, writeVault } from './vault.js';
+import { AppError, lease, readVault, vaultKey, writeVault } from './vault.js';
 import { madrid, sync, validMonth } from './sync.js';
 import { passkey, signedIn, signInMode } from './auth.js';
-import { DEFAULT_RULES } from '../public/spending.js';
+import { reportRules } from '../public/spending.js';
+import { ownedAccounts, reportRows, reviewTransfer, saveAccount } from './transfers.js';
 import { assets } from './assets.generated.js';
 
 const security = {
@@ -26,7 +27,12 @@ function cleanRules(value) {
         !Array.isArray(rule.contains) || !rule.contains.length || rule.contains.length > 30 ||
         rule.contains.some(term => typeof term !== 'string' || !term.trim() || term.length > 180))
       throw new AppError('Every rule needs a category and nonempty search terms.');
-    return {category: rule.category.trim(), contains: rule.contains.map(term => term.trim())};
+    if ((rule.group !== undefined && (typeof rule.group !== 'string' || rule.group.length > 100)) ||
+        (rule.tags !== undefined && (!Array.isArray(rule.tags) || rule.tags.length > 8 ||
+          rule.tags.some(tag => typeof tag !== 'string' || !tag.trim() || tag.length > 40))))
+      throw new AppError('Use a group name of up to 100 characters and up to eight short tags per rule.');
+    return {category: rule.category.trim(), contains: rule.contains.map(term => term.trim()),
+      group: rule.group?.trim(), tags: [...new Set(rule.tags?.map(tag => tag.trim()))]};
   });
 }
 
@@ -56,14 +62,16 @@ async function api(request, env, url) {
   const key = await vaultKey(env);
   if (path === '/auth/callback' && method === 'GET') return callback(env, key, url);
   if (path === '/api/status' && method === 'GET') {
-    const [connection, registry, rules, months] = await Promise.all([
+    const [connection, registry, rules, months, accounts] = await Promise.all([
       readVault(env.DB, key, 'connection'),
       env.DB.prepare('SELECT last_sync, status, nightly FROM sync_state WHERE id = 1').first(),
-      readVault(env.DB, key, 'rules', DEFAULT_RULES),
+      readVault(env.DB, key, 'rules'),
       env.DB.prepare('SELECT month FROM months ORDER BY month DESC').all(),
+      ownedAccounts(env.DB, key),
     ]);
     return json({expires: connection?.expires ?? null, lastSync: registry.last_sync, status: registry.status,
-      nightly: Boolean(registry.nightly), months: months.results.map(item => item.month), rules, callback: `${env.APP_ORIGIN}/auth/callback`});
+      nightly: Boolean(registry.nightly), months: months.results.map(item => item.month), rules: reportRules(rules),
+      accounts, callback: `${env.APP_ORIGIN}/auth/callback`});
   }
   if (path === '/api/month' && method === 'GET') {
     const month = url.searchParams.get('month');
@@ -72,7 +80,7 @@ async function api(request, env, url) {
       .bind(month).first();
     if (url.searchParams.has('revision') && url.searchParams.get('revision') !== stored.last_sync)
       return json({error: 'A new sync finished. Reload the page before downloading the workbook.'}, 409);
-    const rows = stored.payload ? (await unseal(key, `month:${month}`, stored.payload)).map(([, record]) => record) : [];
+    const rows = stored.payload ? await reportRows(env.DB, key, month, stored.payload) : [];
     return json(rows);
   }
   if (path === '/api/connect' && method === 'POST') {
@@ -85,9 +93,22 @@ async function api(request, env, url) {
       return json({url});
     });
   }
-  if (path === '/api/sync' && method === 'POST') return json(await sync(env, key));
+  if (path === '/api/sync' && method === 'POST') {
+    const {refreshHistory} = request.body ? await limitedJson(request, 512) : {};
+    return json(await sync(env, key, null, banking, refreshHistory === true));
+  }
+  if (path === '/api/own-accounts' && method === 'POST') {
+    return json({accounts: await saveAccount(env.DB, key, await limitedJson(request, 512))});
+  }
+  if (path === '/api/transfer-review' && method === 'POST') {
+    const input = await limitedJson(request, 512);
+    if (!validMonth(input?.month) || typeof input.revision !== 'string' || input.revision.length > 32 ||
+        !Number.isSafeInteger(input.index) || input.index < 0 ||
+        ![null, true, false].includes(input.decision)) throw new AppError('Choose a transaction and a transfer decision.');
+    return json(await reviewTransfer(env.DB, key, input));
+  }
   if (path === '/api/rules' && method === 'POST') {
-    await writeVault(env.DB, key, 'rules', cleanRules(await limitedJson(request, 96_000)));
+    await writeVault(env.DB, key, 'rules', {rules: cleanRules(await limitedJson(request, 96_000))});
     return json({message: 'Category rules saved.'});
   }
   if (path === '/api/nightly' && method === 'POST') {

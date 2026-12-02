@@ -1,6 +1,6 @@
 import { readFile, writeFile } from 'node:fs/promises';
 
-const files = ['index.html', 'privacy.html', 'signin.html', 'signin.js', 'app.js', 'spending.js', 'excel.js',
+const files = ['index.html', 'privacy.html', 'signin.html', 'signin.js', 'app.js', 'spending.js', 'chart.js', 'excel.js',
   'excel-template.js', 'styles.css'];
 const types = {html: 'text/html', js: 'text/javascript', css: 'text/css'};
 const resources = await Promise.all(files.map(async file => [

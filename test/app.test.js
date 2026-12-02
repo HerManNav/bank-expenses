@@ -7,7 +7,7 @@ import Worker from '../worker/index.js';
 import { lease, readVault, seal, unseal, vaultKey, writeVault } from '../worker/vault.js';
 import { collect, madrid, sync } from '../worker/sync.js';
 import { workbook } from '../public/excel.js';
-import { DEFAULT_RULES, summarize } from '../public/spending.js';
+import { DEFAULT_RULES, reportRules, summarize } from '../public/spending.js';
 import { banking } from '../worker/banking.js';
 
 const origin = 'https://bank-expenses.test';
@@ -192,8 +192,83 @@ test('retries deduplicate references while preserving identical unreferenced pur
   const date = '2026-12-01';
   const ref = row(date, {entry_reference: 'stable'});
   const records = collect([row(date), row(date), ref, ref, row(date, {status: 'PDNG'})], date, date);
-  assert.deepEqual(summarize([...records.values()], DEFAULT_RULES).totals, [['Groceries', 7947]]);
+  assert.deepEqual(summarize([...records.values()], DEFAULT_RULES).groups,
+    [{name: 'Food & drink', cents: 7947, categories: [{name: 'Groceries', cents: 7947}]}]);
   assert.throws(() => collect([ref, {...ref, remittance_information: ['Cafe']}], date, date));
+});
+
+test('spending groups keep meal subscriptions and fuel distinct and flag uncertain debits for review', () => {
+  const date = '2026-11-18';
+  const rules = reportRules([{category: 'Groceries', contains: ['wetaca', 'mercadona']}]);
+  const report = summarize([
+    [date, -5500, 'WETACA', 'Monthly meals'],
+    [date, -2300, 'Mercadona', ''],
+    [date, -6000, 'Estación de servicio Repsol', ''],
+    [date, -90000, '', 'Traspaso entre cuentas propias'],
+    [date, -70000, '', 'TRASPASO A CUENTA NÓMINA'],
+    [date, -7000, '', 'Transferencia emitida', {ownAccount: true}],
+    [date, -3600, 'School', 'Transferencia emitida'],
+    [date, -1200, 'Consultant', 'Traspaso interno', {decision: false}],
+    [date, -2900, 'Private recipient', 'Payment', {decision: true}],
+  ], rules);
+  assert.equal(report.total, 18_600);
+  assert.equal(report.internalTotal, 169_900);
+  assert.equal(report.possibleTotal, 3600);
+  assert.deepEqual(report.transactions[0].tags, ['Subscription', 'Delivery']);
+  assert.equal(report.transactions[0].category, 'Meal subscriptions');
+  assert.equal(report.transactions[1].category, 'Groceries');
+  assert.equal(report.transactions[2].category, 'Fuel');
+  assert.equal(report.transactions[6].kind, 'spending');
+  assert.equal(report.transactions[7].kind, 'spending');
+  assert.equal(report.transactions[8].kind, 'internal');
+  assert.ok(reportRules({rules: []}).length === 0);
+});
+
+test('transfer review saves masked owned accounts and preserves a legacy decision after history refresh', async () => {
+  const {env, DB} = fixture();
+  const key = await vaultKey(env);
+  const today = new Date();
+  const date = new Date(today.getTime() - 40 * 86_400_000).toISOString().slice(0, 10);
+  const month = date.slice(0, 7);
+  const revision = new Date(today.getTime() - 86_400_000).toISOString();
+  const history = ['ref:legacy', [date, -2649, '', 'Transferencia emitida']];
+  await DB.prepare('INSERT INTO months (month, payload) VALUES (?, ?)')
+    .bind(month, await seal(key, `month:${month}`, [history])).run();
+  await DB.prepare('UPDATE sync_state SET last_sync = ? WHERE id = 1').bind(revision).run();
+  await writeVault(DB, key, 'connection', {account: 'test', uid: 'uid', expires: '9998-12-31T23:59:59Z'});
+  const ownIban = 'DE89370400440532013000';
+  const session = token();
+  await DB.prepare('INSERT INTO auth_sessions (token_hash, challenge, expires) VALUES (?, ?, ?)')
+    .bind(hash(session).toString('hex'), token(), Date.now() + 60_000).run();
+  const cookie = `${sessionName}=${session}`;
+  const post = (path, body) => Worker.fetch(new Request(origin + path, {method: 'POST', headers: {cookie, origin},
+    body: JSON.stringify(body)}), env);
+  const getMonth = async () => (await Worker.fetch(new Request(`${origin}/api/month?month=${month}`, {headers: {cookie}}), env)).json();
+  const registered = await post('/api/own-accounts', {iban: 'DE89 3704 0044 0532 0130 00'});
+  assert.deepEqual(await registered.json(), {accounts: ['DE •••• 3000']});
+  assert.equal((await post('/api/own-accounts', {iban: ownIban + '1'})).status, 400);
+  assert.equal((await post('/api/transfer-review', {month, revision: 'stale', index: 0, decision: true})).status, 400);
+  assert.equal((await post('/api/transfer-review', {month, revision, index: 0, decision: true})).status, 200);
+  assert.equal((await getMonth())[0][4].decision, true);
+
+  const providerRow = row(date, {remittance_information: ['Transferencia emitida'], entry_reference: 'legacy',
+    creditor_account: {iban: ownIban}, bank_transaction_code: {description: 'Transferencia emitida'}});
+  const factory = async () => ({check: async () => {}, pages: async function* (_uid, from) {
+    assert.ok(from <= date);
+    yield [providerRow];
+  }});
+  await sync(env, key, null, factory, true);
+  const refreshed = await getMonth();
+  assert.equal(refreshed.length, 1);
+  assert.equal(refreshed[0][4].ownAccount, true);
+  assert.equal(refreshed[0][4].decision, true);
+  assert.ok(!JSON.stringify(refreshed).includes(ownIban));
+  assert.equal(summarize(refreshed, DEFAULT_RULES).total, 0);
+  const latest = (await DB.prepare('SELECT last_sync FROM sync_state WHERE id = 1').first()).last_sync;
+  assert.equal((await post('/api/transfer-review', {month, revision: latest, index: 0, decision: false})).status, 200);
+  assert.equal(summarize(await getMonth(), DEFAULT_RULES).total, 2649);
+  assert.equal((await post('/api/transfer-review', {month, revision: latest, index: 0, decision: null})).status, 200);
+  assert.equal(summarize(await getMonth(), DEFAULT_RULES).total, 0);
 });
 
 test('sync writes an encrypted snapshot and preserves it when a later page fails', async () => {

@@ -3,6 +3,7 @@ import { summarize } from './spending.js';
 
 const utf8 = new TextEncoder();
 const dateBase = Date.parse('1899-12-30T00:00:00Z');
+const columns = 'BCDEFGH';
 const serialDate = value => (Date.parse(`${value}T00:00:00Z`) - dateBase) / 86_400_000;
 const xml = value => value.toWellFormed().replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, '')
   .replace(/_x[\da-fA-F]{4}_/g, match => `_x005F_${match.slice(1)}`).replace(/[&<>]/g, char => ({'&': '&amp;', '<': '&lt;', '>': '&gt;'}[char]));
@@ -13,14 +14,22 @@ function cell(reference, style, value) {
   return `<x:c r="${reference}" s="${style}" t="n"><x:v>${value}</x:v></x:c>`;
 }
 
-function fill(template, records, styles, lastColumn, synced) {
+function fill(template, records, styles, extraColumns, synced) {
   if (records.length > 1_048_568) throw new Error('The worksheet exceeds Excel’s row limit.');
   const rows = records.map((record, index) => {
     const row = index + 9;
-    return `<x:row r="${row}" ht="14" customHeight="1">${record.map((value, i) => cell(`${'BCDEF'[i]}${row}`, styles[i], value)).join('')}</x:row>`;
+    return `<x:row r="${row}" ht="14" customHeight="1">${record.map((value, i) => cell(`${columns[i]}${row}`, styles[i], value)).join('')}</x:row>`;
   }).join('');
   let result = template.replace(/<x:row r="9">.*?<\/x:row>/s, () => rows);
-  if (records.length) result = result.replace('</x:sheetData>', `</x:sheetData><x:autoFilter ref="B8:${lastColumn}${8 + records.length}"/>`);
+  const firstExtra = styles.length - extraColumns.length;
+  const headers = extraColumns.map(([name], index) => cell(`${columns[firstExtra + index]}8`, 9, name)).join('');
+  const widths = extraColumns.map(([, width], index) => {
+    const position = firstExtra + index + 2;
+    return `<x:col min="${position}" max="${position}" width="${width}" customWidth="1"/>`;
+  }).join('');
+  result = result.replace(/(<x:row r="8"[^>]*>.*?)<\/x:row>/s, (_match, header) => `${header}${headers}</x:row>`)
+    .replace('</x:cols>', `${widths}</x:cols>`);
+  if (records.length) result = result.replace('</x:sheetData>', `</x:sheetData><x:autoFilter ref="B8:${columns[styles.length - 1]}${8 + records.length}"/>`);
   if (synced) result = result.replace('<x:c r="C5" s="2"/>', () => cell('C5', 2, synced));
   return result;
 }
@@ -84,15 +93,17 @@ export function workbook(months, rules, synced) {
   const summary = [];
   const detail = [];
   for (const [month, records] of months) {
-    const {totals, transactions} = summarize(records, rules);
-    for (const [category, cents] of totals) summary.push([serialDate(`${month}-01`), category, cents / 100]);
-    transactions.sort(([a], [b]) => b.localeCompare(a));
-    for (const [date, party, description, category, cents] of transactions) detail.push([serialDate(date), party, description, category, cents / 100]);
+    const {groups, transactions} = summarize(records, rules);
+    for (const group of groups)
+      for (const category of group.categories) summary.push([serialDate(`${month}-01`), category.name, category.cents / 100, group.name]);
+    transactions.sort((a, b) => b.date.localeCompare(a.date));
+    for (const {date, party, description, category, cents, group, tags} of transactions)
+      detail.push([serialDate(date), party, description, category, cents / 100, group, tags.join(', ')]);
   }
   const parts = {...sheets};
   const first = 'xl/worksheets/sheet1.xml';
   const second = 'xl/worksheets/sheet2.xml';
-  parts[first] = fill(parts[first], summary, [12, 2, 13], 'D', synced?.replace('T', ' ').replace(/(?:\.\d+)?Z$/, ''));
-  parts[second] = fill(parts[second], detail, [14, 2, 2, 2, 15], 'F');
+  parts[first] = fill(parts[first], summary, [12, 2, 13, 2], [['Group', 26]], synced?.replace('T', ' ').replace(/(?:\.\d+)?Z$/, ''));
+  parts[second] = fill(parts[second], detail, [14, 2, 2, 2, 15, 2, 2], [['Group', 26], ['Tags', 30]]);
   return zip(parts);
 }

@@ -1,5 +1,6 @@
 import { banking } from './banking.js';
 import { AppError, lease, readVault, seal, unseal } from './vault.js';
+import { transferEvidence } from './transfers.js';
 
 const local = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Europe/Madrid', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23',
@@ -34,23 +35,26 @@ export function collect(pages, start, end, collected = new Map(), repeated = new
     const party = String((delta === 'DBIT' ? row.creditor : row.debtor)?.name ?? '').slice(0, 512);
     const description = String(row.remittance_information?.join(' | ') || row.note || '').slice(0, 1024);
     const record = [date, amount, party, description];
+    const evidence = transferEvidence(row, delta === 'DBIT');
     let key;
     if (row.entry_reference) {
       key = `ref:${row.entry_reference}`;
       const previous = collected.get(key);
-      if (previous && JSON.stringify(previous) !== JSON.stringify(record)) throw new AppError('ING returned conflicting entries with the same reference.');
+      if (previous && JSON.stringify(previous.slice(0, 4)) !== JSON.stringify(record)) throw new AppError('ING returned conflicting entries with the same reference.');
     } else {
       const fingerprint = JSON.stringify([...record, row.reference_number, row.balance_after_transaction?.amount]);
       const index = (repeated.get(fingerprint) ?? 0) + 1;
       repeated.set(fingerprint, index);
       key = `local:${fingerprint}:${index}`;
     }
+    const previousEvidence = collected.get(key)?.[4];
+    if (evidence || previousEvidence) record.push(evidence ?? previousEvidence);
     collected.set(key, record);
   }
   return collected;
 }
 
-export async function sync(env, key, scheduledTime = null, clientFactory = banking) {
+export async function sync(env, key, scheduledTime = null, clientFactory = banking, refreshHistory = false) {
   const db = env.DB;
   const period = madrid(scheduledTime ?? Date.now());
   if (scheduledTime !== null && period.hour !== 1) return;
@@ -63,7 +67,9 @@ export async function sync(env, key, scheduledTime = null, clientFactory = banki
       if (Date.parse(connection.expires) <= Date.now()) throw new AppError('Your consent expired. Renew it from Connect ING.');
       const today = new Date().toISOString().slice(0, 10);
       const previous = state.last_sync?.slice(0, 10);
-      const from = new Date((previous ? Date.parse(previous) : Date.parse(today)) - (previous ? 7 : 90) * 86_400_000).toISOString().slice(0, 10);
+      const historyStart = Date.parse(today) - 90 * 86_400_000;
+      const normalStart = previous ? Date.parse(previous) - 7 * 86_400_000 : historyStart;
+      const from = new Date(refreshHistory ? Math.min(historyStart, normalStart) : normalStart).toISOString().slice(0, 10);
       const client = await clientFactory(env);
       await client.check();
       const collected = new Map();
@@ -86,7 +92,10 @@ export async function sync(env, key, scheduledTime = null, clientFactory = banki
         const month = record[0].slice(0, 7);
         if (!months.has(month)) months.set(month, new Map());
         const entries = months.get(month);
-        if (JSON.stringify(entries.get(id)) !== JSON.stringify(record)) {
+        const previousRecord = entries.get(id);
+        if (!record[4] && previousRecord?.[4] && JSON.stringify(previousRecord.slice(0, 4)) === JSON.stringify(record))
+          record.push(previousRecord[4]);
+        if (JSON.stringify(previousRecord) !== JSON.stringify(record)) {
           entries.set(id, record);
           changed.add(month);
         }

@@ -1,13 +1,22 @@
-import { summarize } from './spending.js';
+import { ruleGroup, spendingGroups, summarize } from './spending.js';
+import { chartColor, drawDonut } from './chart.js';
 
 const byId = id => document.getElementById(id);
 const euros = new Intl.NumberFormat(undefined, {style: 'currency', currency: 'EUR'});
 const monthFormat = new Intl.DateTimeFormat(undefined, {month: 'long', year: 'numeric', timeZone: 'UTC'});
 const localDate = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeZone: 'Europe/Madrid'});
 const localTime = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Madrid'});
+const percent = new Intl.NumberFormat(undefined, {style: 'percent', maximumFractionDigits: 1});
+const amount = cents => euros.format(cents / 100);
+const pageSize = 25;
 let state;
 let currentRecords = [];
+let report;
 let busy = false;
+let chartGroup;
+let chartCategory;
+let categoryLimit = pageSize;
+let reviewLimit = pageSize;
 
 function show(message, error = false, target = 'status') {
   const element = byId(target);
@@ -29,6 +38,10 @@ function updateButtons() {
   byId('sync').disabled = busy || !approved;
   byId('download').disabled = busy || !state?.lastSync;
   byId('edit-rules').disabled = busy || !state;
+  byId('edit-accounts').disabled = busy || !state;
+  byId('open-review').disabled = busy || !currentRecords.length;
+  byId('refresh-history').disabled = busy || !approved;
+  byId('save-account').disabled = busy;
   byId('schedule').disabled = busy || !(state?.nightly || approved && state?.lastSync);
   byId('schedule').textContent = state?.nightly ? 'Pause nightly updates' : 'Enable nightly updates';
   byId('authorize').disabled = busy || !state;
@@ -55,22 +68,161 @@ async function load() {
 
 async function loadMonth() {
   const month = byId('month').value;
-  currentRecords = month ? await request(`/api/month?month=${encodeURIComponent(month)}`) : [];
+  currentRecords = month ? await request(`/api/month?${new URLSearchParams({month, revision: state.lastSync})}`) : [];
   render();
 }
 
-function render() {
-  const {totals} = summarize(currentRecords, state.rules);
-  byId('categories').replaceChildren();
-  for (const [category, cents] of totals) {
-    const row = byId('categories').insertRow();
-    row.insertCell().textContent = category;
-    row.insertCell().textContent = euros.format(cents / 100);
+function element(tag, value, className) {
+  const node = document.createElement(tag);
+  if (value !== undefined) node.textContent = value;
+  if (className) node.className = className;
+  return node;
+}
+
+function renderChart() {
+  const tag = byId('tag-filter').value;
+  const groups = tag ? spendingGroups(report.transactions, tag) : report.groups;
+  const group = groups.find(item => item.name === chartGroup);
+  const category = group?.categories.find(item => item.name === chartCategory);
+  const segments = group?.categories ?? groups;
+  const chartTotal = group?.cents ?? segments.reduce((sum, item) => sum + item.cents, 0);
+  byId('all-groups').hidden = !group;
+  byId('spending-title').textContent = group?.name ?? 'Spending by category';
+  byId('spending-chart').hidden = segments.length === 0;
+  byId('chart-caption').textContent = category?.name ?? (group ? group.name : tag || 'Monthly spending');
+  byId('chart-amount').textContent = amount(category?.cents ?? chartTotal);
+  drawDonut(byId('donut'), segments, category?.name);
+  const legend = byId('chart-legend');
+  legend.replaceChildren();
+  for (const [index, segment] of segments.entries()) {
+    const item = element('li');
+    const button = element('button', undefined, 'chart-key');
+    const swatch = element('span', undefined, 'chart-swatch');
+    swatch.style.backgroundColor = chartColor(index);
+    const name = element('span', segment.name, 'chart-name');
+    const value = element('strong', amount(segment.cents), 'chart-value');
+    const portion = element('span', percent.format(segment.cents / chartTotal), 'chart-share');
+    button.append(swatch, name, value, portion);
+    button.setAttribute('aria-pressed', String(category?.name === segment.name));
+    button.addEventListener('click', () => {
+      if (group) chartCategory = chartCategory === segment.name ? undefined : segment.name;
+      else { chartGroup = segment.name; chartCategory = undefined; }
+      categoryLimit = pageSize;
+      renderChart();
+      if (group) byId('chart-legend').querySelectorAll('button')[index]?.focus();
+      else byId('all-groups').focus();
+    });
+    item.append(button);
+    legend.append(item);
   }
-  byId('table').hidden = byId('total-panel').hidden = !totals.length;
-  byId('empty').hidden = Boolean(totals.length);
-  byId('empty').textContent = state.lastSync ? 'No posted spending to summarize for this month.' : 'Connect ING and run your first sync to see your spending.';
-  byId('total').textContent = euros.format(totals.reduce((sum, [, value]) => sum + value, 0) / 100);
+  const categoryRows = category ? report.transactions.filter(item =>
+    item.kind === 'spending' && item.group === group.name && item.category === category.name &&
+    (!tag || item.tags.includes(tag))).sort(byDate) : [];
+  byId('category-details').hidden = !category;
+  byId('category-title').textContent = category?.name ?? '';
+  byId('category-transactions').replaceChildren(...categoryRows.slice(0, categoryLimit).map(transactionRow));
+  byId('show-category-rows').hidden = categoryRows.length <= categoryLimit;
+}
+
+function byDate(a, b) { return b.date.localeCompare(a.date); }
+
+function transactionRow(item) {
+  const row = element('li', undefined, 'transaction-row');
+  const description = element('div', undefined, 'transaction-description');
+  description.append(element('strong', item.party || item.description || 'Bank transaction'));
+  if (item.party && item.description && item.description !== item.party) description.append(element('p', item.description));
+  const secondary = element('div', undefined, 'transaction-meta');
+  secondary.append(element('span', monthDay(item.date)));
+  for (const tag of item.tags) secondary.append(element('span', tag, 'tag'));
+  description.append(secondary);
+  row.append(description, element('strong', amount(Math.abs(item.cents)), 'transaction-amount'));
+  return row;
+}
+
+function monthDay(date) {
+  return localDate.format(new Date(`${date}T12:00:00Z`));
+}
+
+function renderReview() {
+  const selected = byId('review-filter').value;
+  const rows = report.transactions.filter(item => item.cents < 0 && (
+    selected === 'all' || (selected === 'internal' ? item.kind === 'internal' : item.possible)
+  )).sort((a, b) => a.cents - b.cents || byDate(a, b));
+  const list = byId('review-rows');
+  list.replaceChildren();
+  for (const item of rows.slice(0, reviewLimit)) {
+    const row = transactionRow(item);
+    const controls = element('div', undefined, 'transaction-actions');
+    const internal = item.kind === 'internal';
+    const status = internal ? (item.decision === true ? 'Marked internal' : 'Detected internal')
+      : item.decision === false ? 'Confirmed as spending' : item.possible ? 'Possible transfer' : item.category;
+    controls.append(element('span', status, 'review-badge'));
+    const toggle = element('button', internal ? 'Count as spending' : 'Mark as internal');
+    toggle.addEventListener('click', () => saveReview(item.index, !internal));
+    controls.append(toggle);
+    if (item.decision !== undefined) {
+      const reset = element('button', 'Use automatic', 'subtle');
+      reset.addEventListener('click', () => saveReview(item.index, null));
+      controls.append(reset);
+    }
+    row.append(controls);
+    list.append(row);
+  }
+  byId('review-empty').hidden = rows.length > 0;
+  byId('review-empty').textContent = selected === 'possible' ? 'No possible transfers in this month. Switch to All debits to review another entry.'
+    : 'No transactions match this view.';
+  byId('show-review-rows').hidden = rows.length <= reviewLimit;
+}
+
+function render() {
+  report = summarize(currentRecords, state.rules);
+  const select = byId('tag-filter');
+  const previous = select.value;
+  const tags = [...new Set(report.transactions.flatMap(item => item.tags))].sort((a, b) => a.localeCompare(b));
+  select.replaceChildren(new Option('All tags', ''), ...tags.map(tag => new Option(tag, tag)));
+  if (tags.includes(previous)) select.value = previous;
+  select.disabled = tags.length === 0;
+  renderChart();
+  byId('empty').hidden = report.total > 0;
+  byId('empty').textContent = state.lastSync ? 'No spending to show for this month.' : 'Connect ING and run your first sync to see your spending.';
+  byId('transfer-summary').hidden = !currentRecords.length;
+  byId('transferred').textContent = `${amount(report.internalTotal)} in internal transfers excluded`;
+  byId('pending-transfers').textContent = report.possibleTotal
+    ? `${amount(report.possibleTotal)} in possible transfers still included.` : '';
+  if (byId('review-dialog').open) renderReview();
+}
+
+function saveReview(index, decision) {
+  const month = byId('month').value;
+  return work('Saving transfer review…', async () => {
+    const result = await request('/api/transfer-review', {month, revision: state.lastSync, index, decision});
+    await loadMonth();
+    show(result.message, false, 'review-status');
+  }, 'review-status');
+}
+
+function renderAccounts() {
+  const list = byId('account-list');
+  list.replaceChildren();
+  state.accounts.forEach((label, index) => {
+    const remove = element('button', 'Remove', 'subtle');
+    remove.setAttribute('aria-label', `Remove account ${label}`);
+    remove.addEventListener('click', () => changeAccount({index, label}, 'Account removed.'));
+    const row = element('li');
+    row.append(element('span', label), remove);
+    list.append(row);
+  });
+}
+
+function changeAccount(data, message) {
+  return work('Saving account list…', async () => {
+    const {accounts} = await request('/api/own-accounts', data);
+    state.accounts = accounts;
+    byId('own-iban').value = '';
+    renderAccounts();
+    await loadMonth();
+    show(message, false, 'account-status');
+  }, 'account-status');
 }
 
 async function work(loading, operation, target = 'status') {
@@ -83,11 +235,15 @@ async function work(loading, operation, target = 'status') {
   finally { busy = false; updateButtons(); }
 }
 
-function addRule(category = '', terms = []) {
+function addRule(rule = {category: '', contains: []}) {
   const container = byId('rules');
   const row = document.createElement('div');
   row.className = 'rule';
-  for (const [name, value, limit] of [['Category', category, 100], ['Match terms (comma-separated)', terms.join(', '), 5400]]) {
+  for (const [name, value, limit] of [
+    ['Group', ruleGroup(rule), 100], ['Category', rule.category, 100],
+    ['Tags (comma-separated)', (rule.tags ?? []).join(', '), 336],
+    ['Match terms (comma-separated)', rule.contains.join(', '), 5400],
+  ]) {
     const label = document.createElement('label');
     label.textContent = name;
     const input = document.createElement('input');
@@ -123,7 +279,45 @@ byId('copy-callback').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(byId('callback').value); show('Redirect URL copied.', false, 'connect-status'); }
   catch { byId('callback').select(); show('Copy the selected redirect URL.', false, 'connect-status'); }
 });
-byId('month').addEventListener('change', () => work('Loading spending…', async () => { await loadMonth(); show(state.status); }));
+byId('month').addEventListener('change', () => work('Loading spending…', async () => {
+  chartGroup = chartCategory = undefined;
+  byId('tag-filter').value = '';
+  await loadMonth();
+  show(state.status);
+}));
+byId('tag-filter').addEventListener('change', () => {
+  chartGroup = chartCategory = undefined;
+  renderChart();
+});
+byId('all-groups').addEventListener('click', () => {
+  chartGroup = chartCategory = undefined;
+  renderChart();
+  byId('chart-legend').querySelector('button')?.focus();
+});
+byId('show-category-rows').addEventListener('click', () => { categoryLimit += pageSize; renderChart(); });
+byId('open-review').addEventListener('click', () => {
+  reviewLimit = pageSize;
+  byId('review-filter').value = 'possible';
+  show('', false, 'review-status');
+  renderReview();
+  byId('review-dialog').showModal();
+});
+byId('review-filter').addEventListener('change', () => { reviewLimit = pageSize; renderReview(); });
+byId('show-review-rows').addEventListener('click', () => { reviewLimit += pageSize; renderReview(); });
+byId('refresh-history').addEventListener('click', () => work('Refreshing recent history from ING…', async () => {
+  const result = await request('/api/sync', {refreshHistory: true});
+  await load();
+  show(result.message, false, 'review-status');
+}, 'review-status'));
+byId('edit-accounts').addEventListener('click', () => {
+  renderAccounts();
+  show('', false, 'account-status');
+  byId('accounts-dialog').showModal();
+});
+byId('account-form').addEventListener('submit', event => {
+  event.preventDefault();
+  changeAccount({iban: byId('own-iban').value}, 'Account added.');
+});
 byId('sync').addEventListener('click', () => work('Syncing booked transactions…', async () => {
   const result = await request('/api/sync', {});
   await load();
@@ -136,15 +330,16 @@ byId('schedule').addEventListener('click', () => work('Updating the schedule…'
 }));
 byId('edit-rules').addEventListener('click', () => {
   byId('rules').replaceChildren();
-  for (const rule of state.rules) addRule(rule.category, rule.contains);
+  for (const rule of state.rules) addRule(rule);
   show('', false, 'rules-status');
   byId('rules-dialog').showModal();
 });
 byId('add-rule').addEventListener('click', () => addRule());
 byId('save-rules').addEventListener('click', () => work('Saving rules…', async () => {
   const rules = [...byId('rules').children].map(row => {
-    const [category, terms] = row.querySelectorAll('input');
-    return {category: category.value.trim(), contains: terms.value.split(',').map(term => term.trim()).filter(Boolean)};
+    const [group, category, tags, terms] = row.querySelectorAll('input');
+    const split = input => input.value.split(',').map(term => term.trim()).filter(Boolean);
+    return {group: group.value.trim(), category: category.value.trim(), tags: split(tags), contains: split(terms)};
   });
   const {message} = await request('/api/rules', rules);
   byId('rules-dialog').close();
