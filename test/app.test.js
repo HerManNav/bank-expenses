@@ -838,7 +838,7 @@ test('PayPal reconciles shared references, reviews uncertain payments once, and 
   };
   assert.deepEqual(await breakdown(), {source: false, synced: false, rows: []});
   assert.equal((await request(`/api/paypal-breakdown${query}`, undefined, null)).status, 403);
-  await account('November PayPal', 'PayPal', month, [
+  const firstWallet = await account('November PayPal', 'PayPal', month, [
     ['ref:wallet-1', ['2026-11-08', -1900, 'KFC', '']],
     ['ref:wallet-2', ['2026-11-10', -1900, 'MERCADONA', '']],
     [`ref:${collision}`, ['2026-11-22', -2700, 'Decathlon', '']],
@@ -846,9 +846,20 @@ test('PayPal reconciles shared references, reviews uncertain payments once, and 
     ['ref:funding', ['2026-11-24', -5000, 'ING', 'Bank transfer']],
     ['ref:refund', ['2026-11-26', 5000, 'Mercadona', 'Refund']],
   ]);
-  await account('October PayPal', 'PayPal', '2026-10', [[`ref:${share}`, ['2026-10-30', -1299, 'Spotify', '']]]);
+  const earlierWallet = await account('October PayPal', 'PayPal', '2026-10', [[`ref:${share}`, ['2026-10-30', -1299, 'Spotify', '']]]);
   const secondBank = await account('Another bank', 'BBVA', month, [debit(0, '2026-11-22', 2700, [collision])]);
   const isolated = await account('Guest PayPal', 'PayPal', month, [['ref:guest-only', ['2026-11-27', -6000, 'Guest merchant', '']]], guest);
+  const syncTargets = async (id = '', session = ownerSession) => {
+    const response = await request(`/api/${id ? `workspace/${id}/` : ''}sync-targets`, undefined, session);
+    assert.equal(response.status, 200);
+    return (await response.json()).targets.map(target => [target.id, target.bank]);
+  };
+  assert.deepEqual(await syncTargets(), [['', 'ING'], [firstWallet, 'PayPal'], [earlierWallet, 'PayPal']]);
+  assert.deepEqual(await syncTargets(secondBank), [[secondBank, 'BBVA'], [firstWallet, 'PayPal'], [earlierWallet, 'PayPal']]);
+  assert.deepEqual(await syncTargets(firstWallet), [[firstWallet, 'PayPal']]);
+  assert.deepEqual(await syncTargets('', guestSession), []);
+  assert.deepEqual(await syncTargets(isolated, guestSession), [[isolated, 'PayPal']]);
+  assert.equal((await request('/api/sync-targets', undefined, null)).status, 403);
   assert.equal((await request(`/api/workspace/${isolated}/paypal-breakdown${query}`)).status, 400);
   assert.equal((await request(`/api/workspace/${secondBank}/paypal-breakdown${query}`, undefined, guestSession)).status, 400);
   assert.deepEqual(await breakdown('', guestSession), {source: false, synced: false, rows: []});

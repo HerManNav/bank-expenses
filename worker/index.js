@@ -4,8 +4,9 @@ import { bankClient, guestProfile, prepareCertificate, saveApplication } from '.
 import { AppError, vaultKey } from './vault.js';
 import { madrid, sync, validMonth } from './sync.js';
 import { inviteGuest, passkey, signedIn, signInMode } from './auth.js';
-import { createWorkspace, guestId, listWorkspaces, otherWorkspaceAccounts, ownedWorkspace, renameWorkspace, workspace } from './workspace.js';
+import { assignmentWorkspaces, createWorkspace, guestId, listWorkspaces, otherWorkspaceAccounts, ownedWorkspace, renameWorkspace, workspace } from './workspace.js';
 import { categoryRule } from '../public/categories.js';
+import { isPaypalBank } from '../public/transaction-text.js';
 import { reportRows, reviewCategory, reviewTransfer } from './transfers.js';
 import { paypalBreakdown, reviewPaypal } from './paypal.js';
 import { assets } from './assets.generated.js';
@@ -195,6 +196,16 @@ async function api(request, env, url, userId) {
   if (path === '/api/bank-assignments')
     return json(method === 'GET' ? await bankAssignments(env, primary, userId) :
       await assignBankAccounts(env, primary, userId, await limitedJson(request, 4096)));
+  if (path === '/api/sync-targets' && method === 'GET') {
+    const accounts = await assignmentWorkspaces(env, primary, userId);
+    const current = accounts.find(account => account.id === store.accountId);
+    if (!current?.connection?.uid) return json({targets: []});
+    const wallets = isPaypalBank(current.connection.bank) ? [] : accounts.filter(account =>
+      account.connection?.uid && isPaypalBank(account.connection.bank));
+    return json({targets: [current, ...wallets].map(({id, name, history, connection}) => ({
+      id, name, bank: connection.bank ?? 'ING', extendedHistory: !history && connection.extendedHistory === true,
+    }))});
+  }
   if (path === '/api/sync' && method === 'POST') {
     const input = request.body ? await limitedJson(request, 512) : {};
     return json(await sync(env, key, null, () => bankClient(env, primary), {

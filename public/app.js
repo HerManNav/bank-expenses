@@ -501,7 +501,7 @@ function renderPaypalBreakdown(visible) {
     const loading = {month};
     paypalBreakdown = loading;
     const query = new URLSearchParams({month, revision: state.lastSync});
-    request(`/api/paypal-breakdown?${query}`).then(result => {
+    loading.pending = request(`/api/paypal-breakdown?${query}`).then(result => {
       if (paypalBreakdown !== loading) return;
       paypalBreakdown = {...result, month, rows: new Map(result.rows.map(row => [row.index, row]))};
       keepChartPosition(undefined, renderChart);
@@ -956,21 +956,36 @@ byId('refresh-history').addEventListener('click', () => work('Refreshing recent 
   await load();
   show(result.message, false, 'review-status');
 }, 'review-status'));
-async function syncFromBank(options = {}) {
+async function syncFromBank({extendedHistory = false, includePaypal = false} = {}) {
   const button = byId('sync');
   button.textContent = 'Syncing…';
   button.setAttribute('aria-busy', 'true');
   try {
-    const result = await request('/api/sync', options);
+    const targets = includePaypal ? (await request('/api/sync-targets')).targets :
+      [{id: workspaceId, bank: state.bank, extendedHistory}];
+    if (!targets.length) throw new Error('Connect your bank before syncing.');
+    const failures = [];
+    let historyMessage;
+    for (const {id, name, bank, extendedHistory} of targets) {
+      if (targets.length > 1) button.textContent = `Syncing ${bank}…`;
+      try {
+        const result = await request('/api/sync', extendedHistory ? {extendedHistory: true} : {}, id);
+        if (extendedHistory && id === workspaceId) historyMessage = result.message;
+      } catch (error) {
+        if (targets.length === 1) throw error;
+        failures.push(`Couldn’t sync ${name} (${bank}). ${error.message}`);
+      }
+    }
     await load();
-    if (options.extendedHistory) show(result.message);
+    await paypalBreakdown?.pending;
+    if (failures.length) show(failures.join(' '), true);
+    else if (historyMessage) show(historyMessage);
   } finally {
     button.textContent = 'Sync now';
     button.removeAttribute('aria-busy');
   }
 }
-byId('sync').addEventListener('click', () => work('', () => syncFromBank(
-  !state.lastSync && state.extendedHistory ? {extendedHistory: true} : {})));
+byId('sync').addEventListener('click', () => work('', () => syncFromBank({includePaypal: true})));
 byId('download').addEventListener('click', () => work('Preparing your Excel workbook…', async () => {
   const {workbook} = await import('./excel.js');
   const months = [];
