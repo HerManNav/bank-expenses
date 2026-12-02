@@ -1,3 +1,5 @@
+import { serviceMerchants } from './service-catalog.js';
+
 // Merchant and subscription names with aliases used in payment descriptions.
 const merchants = {
   'Meal subscriptions': {
@@ -122,11 +124,7 @@ const merchants = {
     Granier: ['granier'],
     '365 Obrador': ['365 obrador'],
   },
-  'Phone & internet': {Parlem: ['parlem'], Orange: ['orange espagne'], Yoigo: ['yoigo']},
-  'Electricity & gas': {
-    'Som Energia': ['som energia'], 'BonpreuEsclat Energia': ['bonpreuesclat energia', 'bonpreu esclat energia'],
-    Endesa: ['endesa'], Naturgy: ['naturgy'], Iberdrola: ['iberdrola'],
-  },
+  'Phone & internet': {Yoigo: ['yoigo', 'xfera yoigo']},
   Water: {
     'Aigües de Barcelona': ['aigües de barcelona', 'agbar'],
     'Aigües de Catalunya': ['aigües de catalunya'],
@@ -213,12 +211,8 @@ const merchants = {
   },
   'Crypto investments': {Coinbase: ['coinbase'], Binance: ['binance'], Bit2Me: ['bit2me']},
   'Software & cloud': {
-    ChatGPT: ['chatgpt subscr', 'chatgpt subscription', 'chatgpt subscripció', 'chatgpt suscripción',
-      'chatgpt plus', 'chatgpt pro', 'chatgpt go', 'chatgpt business', 'chatgpt team', 'chatgpt enterprise'],
-    'GitHub Copilot': ['github copilot pro', 'github copilot max', 'github copilot subscription'],
     'Microsoft 365': ['microsoft 365', 'office 365'],
-    'Google One': ['google one'], iCloud: ['icloud'], 'Adobe Creative Cloud': ['adobe creative cloud'],
-    'Canva Pro': ['canva pro'], 'Dropbox Plus': ['dropbox plus'],
+    'Adobe Creative Cloud': ['adobe creative cloud'], 'Canva Pro': ['canva pro'],
   },
   'Streaming & music': {
     'YouTube Premium': ['youtube premium', 'youtube music premium'], 'Apple Music': ['apple music'],
@@ -319,5 +313,7 @@ const merchants = {
   },
 };
 
-const aliases = new Map(Object.entries(merchants).map(([category, entries]) => [category, Object.values(entries).flat()]));
+const categories = new Set([...Object.keys(merchants), ...Object.keys(serviceMerchants)]);
+const aliases = new Map([...categories].map(category =>
+  [category, [...Object.values(merchants[category] ?? {}), ...Object.values(serviceMerchants[category] ?? {})].flat()]));
 export const merchantAliases = category => aliases.get(category) ?? [];

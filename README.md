@@ -89,7 +89,9 @@ Run `npm test`. The tests use synthetic bank responses and SQLite to exercise tr
 
 ## Merchant directory sources
 
-The bundled directory adapts public business records from Barcelona, Terrassa, other municipalities in the Barcelona province, the Catalan tourism register, Madrid, Banco de España, and Overture Places. The build normalizes names, assigns supported spending categories, and removes placeholders and conflicting categories. Existing records from official sources take priority over the supplemental Overture data, which uses a minimum confidence score of 0.98. The browser matches bank descriptions locally. The generated directory contains only trading names and categories.
+The bundled directory adapts public business records and regulatory registers. It groups real-estate agencies, property management and portals separately from rent. Energy and telecom companies use the specific service where the statement identifies it, with combined categories for mixed providers. Online services include hosting, storage, AI, security, software, media, courses, memberships and marketplaces. The browser matches bank descriptions locally.
+
+The build keeps company names and categories from the regulatory registers. It uses registration numbers to join company activities and omits those numbers and contact details from the browser asset. Official records take priority over Overture Places. For supplemental property businesses, a name that corroborates the property activity can qualify at confidence 0.85. Other supplemental names require 0.98.
 
 - [Barcelona commercial census, 2024](https://datos.gob.es/es/catalogo/l01080193-censo-locales-en-planta-baja-destinados-a-actividad-economica-de-la-ciudad-de-barcelona) · [CSV](https://opendata-ajuntament.barcelona.cat/data/dataset/fe177673-0f83-42e7-b35a-ddea901be8bc/resource/38babeec-5c47-43d3-84e7-b13a4b89004f/download) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 - [Barcelona sports facilities](https://datos.gob.es/es/catalogo/l01080193-listado-de-equipamientos-de-deportes-de-la-ciudad-de-barcelona) · [CSV](https://opendata-ajuntament.barcelona.cat/data/dataset/13cbdd2a-fbb8-406f-a0f1-8e7f3d52103b/resource/6409e71a-6c79-4d21-9c14-373dbd01f26d/download) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
@@ -98,12 +100,17 @@ The bundled directory adapts public business records from Barcelona, Terrassa, o
 - [Ajuntament de Madrid business activities census](https://datos.madrid.es/dataset/200085-0-censo-locales) · [Activities CSV](https://datos.madrid.es/dataset/200085-0-censo-locales/resource/200085-5-censo-locales/download/200085-5-censo-locales.csv) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 - [Generalitat de Catalunya tourism register](https://datos.gob.es/ca/catalogo/a09002970-establecimientos-de-alojamiento-turistico-inscritos-en-el-registro-de-turismo-de-catalunya) · [CSV](https://analisi.transparenciacatalunya.cat/api/v3/views/t2h3-cgys/export.csv?accessType=DOWNLOAD) · [Reuse terms](https://administraciodigital.gencat.cat/ca/dades/dades-obertes/informacio-practica/llicencies/)
 - Fuente: elaboración propia a partir de datos del sitio web del Banco de España (www.bde.es). [Spanish insurance company list](https://www.bde.es/webbe/es/estadisticas/otras-clasificaciones/clasificacion-entidades/listas-instituciones-financieras/listas-empresas-seguros-pais/lista-ic-es.html) · [CSV](https://www.bde.es/webbe/es/estadisticas/otras-clasificaciones/clasificacion-entidades/listas-instituciones-financieras/listas-empresas-seguros-pais/lista-ic-es.csv)
+- CNMC energy registers, snapshot 2 December 2026. [Electricity suppliers](https://sede.cnmc.gob.es/listado/censo/2) · [Gas suppliers](https://sede.cnmc.gob.es/listado/censo/4) · [Electricity distributors](https://sede.cnmc.gob.es/listado/censo/1) · [Gas distributors](https://sede.cnmc.gob.es/listado/censo/3)
+- CNMC national register of electronic communications operators, snapshot 2 December 2026. [Register](https://numeracionyoperadores.cnmc.es/operadores) · [ZIP](https://numeracionyoperadores.cnmc.es/rosce.zip)
+- Comunidad de Madrid property agents register, company records, snapshot 2 December 2026. [RAIN open data](https://datos.comunidad.madrid/dataset/registro_agentes_inmobiliarios)
+- Red.es accredited domain registrars, snapshot 2 December 2026. [Registrar directory](https://www.dominios.es/es/agentes-registradores/nuestros-agentes-registradores)
 - Overture Maps Foundation and its Places data providers, release 2026-11-18.0. [Source attribution](https://docs.overturemaps.org/attribution/#places) · [CDLA Permissive 2.0](licenses/cdla-permissive-2.0.md) · [Apache 2.0](licenses/apache-2.0.txt) · [CC0](https://creativecommons.org/publicdomain/zero/1.0/)
 
-Save the source CSVs under the paths below, or substitute your own paths, and regenerate the browser asset.
+Save the source exports under the paths below. Save the Red.es listing pages as `red-es-registrars-0.html` through the final page in `.build`.
 
 ```sh
 python -m pip install duckdb==2.0.1
 python tools/extract_overture_places.py 2026-11-18.0 .build/overture-es-places.csv
-python tools/build_merchant_directory.py .build/bcn-census-2024.csv .build/bcn-sports.csv .build/terrassa-census.csv .build/diba-establiments.csv .build/madrid-actividades.csv .build/cat-turisme.csv .build/insurance-es.csv .build/overture-es-places.csv public/merchant-directory-data.js
+python tools/build_merchant_directory.py .build/bcn-census-2024.csv .build/bcn-sports.csv .build/terrassa-census.csv .build/diba-establiments.csv .build/madrid-actividades.csv .build/cat-turisme.csv .build/insurance-es.csv .build/overture-es-places.csv public/merchant-directory-data.js --energy .build/cnmc-electric.html .build/cnmc-gas.html .build/cnmc-electric-network.html .build/cnmc-gas-network.html --telecom .build/cnmc-telecom.zip --property-register .build/rain-madrid.csv --domains .build
+python -B -m unittest discover -s test -p "*_test.py"
 ```

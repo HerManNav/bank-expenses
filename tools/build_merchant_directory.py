@@ -8,6 +8,7 @@ import unicodedata
 from collections import defaultdict
 from pathlib import Path
 
+from service_registers import domain_companies, energy_companies, property_companies, telecom_companies
 
 BARCELONA_CODES = {
     'Groceries': '1000020 1002000 1003000 1005000 1007000',
@@ -28,6 +29,7 @@ BARCELONA_CODES = {
     'Books & stationery': '5003000',
     'Beauty & personal care': '1600600 1600700 2001000',
     'Department stores': '7000000',
+    'Real estate agencies': '8000000',
 }
 TERRASSA_CODES = {
     'Groceries': '641 6421 6422 6423 6424 6425 6426 6431 6432 6471 6472 6473 6474',
@@ -44,6 +46,10 @@ TERRASSA_CODES = {
     'Clothing & footwear': '6512 6513 6514 6515 6516',
     'Books & stationery': '6594',
     'Beauty & personal care': '6523 9721 9722',
+    'Real estate agencies': '834',
+    'Energy networks': '1515',
+    'Mobile providers': '7691',
+    'Phone & internet': '769',
 }
 ACTIVITY_CODES = {
     'Groceries': '4711 472 4721 4722 4723 4725 4729',
@@ -67,6 +73,11 @@ ACTIVITY_CODES = {
     'Gyms & fitness': '9313',
     'Events, fairs & festivals': '9004',
     'Insurance': '6511 6512 6520 6622',
+    'Real estate agencies': '6831',
+    'Property management': '6832',
+    'Phone & internet': '61 611 6110 612 6120 613 6130 619 6190',
+    'Web & IT services': '6201 6202 6203 6209',
+    'Hosting & domains': '6311',
 }
 PLACE_TYPES = {
     'Bars & cafés': 'restaurant bar cafe coffee_shop casual_eatery dance_club',
@@ -103,6 +114,14 @@ PLACE_DETAIL_TYPES = {
     'Opticians': 'optician eyewear_and_opticians eyewear_store',
     'Musical instruments': 'musical_instrument_store',
     'Events, fairs & festivals': 'concert_hall music_venue performing_arts_venue festival',
+    'Real estate agencies': 'real_estate_agent apartment_agent commercial_real_estate',
+    'Property management': 'property_management',
+    'Phone & internet': 'telecommunications_company telecommunications_service',
+    'Internet & fiber': 'internet_service_provider',
+    'Electricity & gas': 'electric_utility_provider natural_gas_utility_provider',
+    'Water': 'water_utility_provider',
+    'Web & IT services': 'web_designer software_development internet_marketing_service',
+    'Hosting & domains': 'web_hosting_service',
 }
 NON_MERCHANT_TYPES = {
     'private_lodging', 'vacation_rental', 'vacation_home_rental', 'holiday_home', 'apartment_rental', 'tobacco_shop',
@@ -119,6 +138,8 @@ LOCAL_ACTIVITY_LABELS = {
     'Clothing & footwear': r'\b(?:botiga de roba|sabateria|reparacio de calcat)\b',
     'Pharmacy': r'\bfarmacia\b',
     'Driving schools': r'\bautoescola\b',
+    'Real estate agencies': r'\b(?:agencia immobiliaria|agencia inmobiliaria|intermediacio immobiliaria|intermediacion inmobiliaria)\b',
+    'Property management': r'\b(?:administracio de finques|administracion de fincas)\b',
 }
 GENERIC = set('''bar bars cafe cafeteria coffee restaurant restaurante restaurantes rest restoracio food take away
     menjar comer catering tap tapas tapes tapasbar taverna taberna local privat bcn barcelona terrassa catalunya
@@ -141,6 +162,22 @@ DRIVING = re.compile(r'\b(?:auto ?escol(?:a|es)|auto ?escuel(?:a|as)|escola de c
 FITNESS = re.compile(r'\b(?:gimnas(?:os|io|ios)?|climbing|rocodrom(?:o|s)?|boulder|crossfit|fitness|centre esportiu|centro deportivo)\b')
 MUSIC_STORE = re.compile(r'\b(?:disc[os]+|disqueria|vinils?|vinil[oa]s?|vinyl|records?|record shop)\b')
 LEGAL_SUFFIX = re.compile(r' (?:s l u|s l|s a|slu|sl|sccp|scp|s a u|sau)$')
+REGISTER_SUFFIX = re.compile(r' (?:(?:s ?l|s ?a)(?: ?u| unipersonal)?|sociedad (?:limitada|anonima)(?: unipersonal)?)$')
+PROPERTY_TYPES = {'real_estate_agent', 'real_estate_service', 'apartment_agent', 'commercial_real_estate', 'property_management'}
+PROPERTY_AGENCY = re.compile(r'\b(?:inmobiliari(?:a|as)|immobiliari(?:a|es)|immobiliaris|real estate agency|realtors?)\b')
+PROPERTY_MANAGEMENT = re.compile(r'\b(?:administracion de fincas|administracio de finques|property management)\b')
+SERVICE_CATEGORIES = {
+    'Real estate agencies', 'Property management', 'Electricity suppliers', 'Natural gas suppliers',
+    'Electricity & gas', 'Energy networks', 'Mobile providers', 'Internet & fiber', 'Phone & internet', 'Telecom networks',
+    'Web & IT services', 'Hosting & domains', 'Water',
+}
+SERVICE_GENERIC = set('''agencia agenci es inmobiliaria inmobiliarias immobiliaria immobiliaries inmo immobles
+    inmuebles serveis servicios service services finques fincas estate property properties real gestion gestio
+    administracion administracio company compania companyia societat sociedad grupo grup energy energia energias
+    electric electricity electrica electrico electricitat electricidad gas natural luz comercializadora
+    comercialitzadora distribuidora distribucio distribucion xarxa red redes network networks telecom
+    telecomunicaciones telecomunicacions telecommunication telecommunications movil mobile fibra internet
+    tecnologia technology consulting consultoria espana spain espanya madrid barcelona local oficina loading'''.split())
 
 
 def normalized(value):
@@ -154,6 +191,22 @@ def usable_name(name):
     distinctive = [word for word in parts if word not in GENERIC and any(ch.isalpha() for ch in word)]
     return (5 <= len(name) <= 80 and len(parts) <= 9 and not PLACEHOLDER.search(name) and
             any(len(word) >= 3 for word in distinctive) and (len(parts) > 1 or len(name) >= 6))
+
+
+def service_name(name):
+    cleaned = REGISTER_SUFFIX.sub('', re.sub(r' extinguid[ao]$', '', name))
+    distinctive = [word for word in cleaned.split() if word not in SERVICE_GENERIC and any(ch.isalpha() for ch in word)]
+    return cleaned if distinctive and usable_name(cleaned) else None
+
+
+def named_property_service(name, detail, score):
+    if detail not in PROPERTY_TYPES or score < 0.85:
+        return None
+    if PROPERTY_MANAGEMENT.search(name):
+        return 'Property management'
+    if detail != 'property_management' and PROPERTY_AGENCY.search(name):
+        return 'Real estate agencies'
+    return None
 
 
 def rows(path, fields, delimiter=','):
@@ -171,11 +224,14 @@ def code_lookup(groups):
     return {code: category for category, codes in groups.items() for code in codes.split()}
 
 
-def build(barcelona, sports, terrassa, diba, madrid, tourism, insurers, places, confidence):
+def build(barcelona, sports, terrassa, diba, madrid, tourism, insurers, places, confidence,
+          energy=None, telecom=None, property_register=None, domains=None):
     candidates = defaultdict(set)
 
     def add(name, category):
-        if category and usable_name(name):
+        if category in SERVICE_CATEGORIES:
+            name = service_name(name)
+        if category and name and usable_name(name):
             candidates[LEGAL_SUFFIX.sub('', name)].add(category)
 
     categories = code_lookup(BARCELONA_CODES)
@@ -227,14 +283,26 @@ def build(barcelona, sports, terrassa, diba, madrid, tourism, insurers, places, 
     broad = code_lookup(PLACE_TYPES)
     specific = code_lookup(PLACE_DETAIL_TYPES)
     for raw, detail, kind, score in rows(places, ('name', 'category', 'basic_category', 'confidence')):
-        if float(score) < confidence or detail in NON_MERCHANT_TYPES or kind in NON_MERCHANT_TYPES:
+        if detail in NON_MERCHANT_TYPES or kind in NON_MERCHANT_TYPES:
             continue
-        category = specific.get(detail) or broad.get(kind)
+        score = float(score)
+        candidate = specific.get(detail) or broad.get(kind) if score >= confidence else None
+        if not candidate and (detail not in PROPERTY_TYPES or score < 0.85):
+            continue
+        name = normalized(raw)
+        category = named_property_service(name, detail, score) or candidate
         if category:
+            add(name, category)
+
+    combined = candidates | vetted
+    candidates = defaultdict(set)
+    for source in (energy_companies(energy) if energy else (), telecom_companies(telecom) if telecom else (),
+                   property_companies(property_register) if property_register else (), domain_companies(domains) if domains else ()):
+        for raw, category in source:
             add(normalized(raw), category)
 
     grouped = defaultdict(list)
-    for name, assigned in sorted((candidates | vetted).items()):
+    for name, assigned in sorted((combined | candidates).items()):
         if len(assigned) == 1:
             grouped[next(iter(assigned))].append(name)
     return grouped
@@ -262,9 +330,13 @@ if __name__ == '__main__':
     for name in ('barcelona', 'sports', 'terrassa', 'diba', 'madrid', 'tourism', 'insurers', 'places', 'output'):
         cli.add_argument(name, type=Path)
     cli.add_argument('--confidence', type=float, default=0.98, help='Minimum Overture confidence (0 to 1).')
+    cli.add_argument('--energy', nargs=4, type=Path, metavar=('ELECTRICITY', 'GAS', 'ELECTRIC_NETWORK', 'GAS_NETWORK'))
+    cli.add_argument('--telecom', type=Path, help='CNMC public telecom ZIP export.')
+    cli.add_argument('--property-register', type=Path, help='Madrid RAIN CSV.')
+    cli.add_argument('--domains', type=Path, help='Directory containing the public Red.es registrar pages.')
     args = cli.parse_args()
     directory = build(args.barcelona, args.sports, args.terrassa, args.diba, args.madrid, args.tourism,
-                      args.insurers, args.places, args.confidence)
+                      args.insurers, args.places, args.confidence, args.energy, args.telecom, args.property_register, args.domains)
     if sum(map(len, directory.values())) < 150_000:
         raise ValueError('The directory has fewer than 150,000 distinct categorized merchant names.')
     write(directory, args.output)

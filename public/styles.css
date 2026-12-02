@@ -10,8 +10,14 @@ p,span{color:var(--soft)}
 .workspace-picker{display:flex;flex-wrap:wrap;align-items:center;gap:.55rem;margin-bottom:1.15rem}
 .workspace-picker label{font-weight:600}.workspace-controls{display:flex;align-items:center;gap:.55rem;min-width:0;max-width:100%}
 .workspace-picker select{min-width:0;max-width:19rem}
-.workspace-picker .workspace-icon{display:inline-grid;place-items:center;flex:none;width:2.55rem;padding:0;font-size:1.2rem;line-height:1}
-.workspace-icon span{color:inherit}#workspace-bank{max-width:40%;font-size:.92rem;overflow-wrap:anywhere}
+.workspace-picker .workspace-icon{display:inline-grid;place-items:center;flex:none;width:2.55rem;height:2.55rem;padding:0}
+.workspace-icon span{display:block;position:relative;width:1rem;height:1rem;color:inherit}
+.workspace-icon span::before,.workspace-icon span::after{content:"";position:absolute;background:currentColor}
+.workspace-plus::before{inset:calc(50% - 1px) 1px;border-radius:1px}
+.workspace-plus::after{inset:1px calc(50% - 1px);border-radius:1px}
+.workspace-pencil::before{inset:0;clip-path:polygon(6% 94%,11% 70%,62% 19%,81% 38%,30% 89%)}
+.workspace-pencil::after{inset:0;clip-path:polygon(69% 12%,75% 6%,94% 25%,88% 31%)}
+#workspace-bank{max-width:40%;font-size:.92rem;overflow-wrap:anywhere}
 #workspace-name{width:100%}#workspace-status:empty{display:none}
 .signin{max-width:38rem}.signin p,.signin form{margin-top:1rem}.signin form,.signin form div{display:grid;gap:.6rem}.signin label{font-weight:600}.signin #signin-status:empty{display:none}
 .metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;margin-bottom:1.15rem}

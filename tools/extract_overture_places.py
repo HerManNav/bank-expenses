@@ -5,6 +5,7 @@ from pathlib import Path
 
 import duckdb
 
+from build_merchant_directory import PROPERTY_TYPES
 
 SPAIN = ((-10, 4.5, 35, 44), (-19, -13, 27, 30))
 
@@ -27,6 +28,7 @@ def main(release, output, extension_dir):
             raise ValueError(f'No Overture Places files found for Spain in {release}.')
 
         bounded = ' OR '.join('(bbox.xmin BETWEEN ? AND ? AND bbox.ymin BETWEEN ? AND ?)' for _ in SPAIN)
+        property_types = ', '.join('?' for _ in PROPERTY_TYPES)
         extract = connection.sql(
             f"""
             SELECT names.primary AS name, taxonomy.primary AS category, basic_category, confidence
@@ -35,9 +37,9 @@ def main(release, output, extension_dir):
               AND list_contains(list_transform(addresses, lambda address: address.country), 'ES')
               AND names.primary IS NOT NULL
               AND COALESCE(operating_status, '') NOT IN ('closed', 'permanently_closed')
-              AND confidence >= 0.98
+              AND (confidence >= 0.98 OR (confidence >= 0.85 AND taxonomy.primary IN ({property_types})))
             """,
-            params=[[filename for (filename,) in files], *coordinates],
+            params=[[filename for (filename,) in files], *coordinates, *sorted(PROPERTY_TYPES)],
         )
         extract.write_csv(str(output))
 

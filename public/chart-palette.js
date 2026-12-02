@@ -9,7 +9,7 @@ const colors = [
 const groups = new Map([
   ['Food & drink', colors[0]], ['Transport', colors[1]], ['Housing & bills', colors[2]],
   ['Shopping', colors[3]], ['Health', colors[4]], ['Entertainment', colors[5]], ['Travel', colors[6]],
-  ['Payment services', colors[7]], ['Taxes', colors[8]], ['Technology', colors[9]],
+  ['Payment services', colors[7]], ['Taxes', colors[8]], ['Technology', colors[9]], ['Education', colors[12]],
 ]);
 
 const categories = new Map();
