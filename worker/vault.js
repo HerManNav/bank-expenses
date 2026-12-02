@@ -37,9 +37,13 @@ export async function readVault(db, key, name, fallback = null) {
   return entry ? unseal(key, `vault:${name}`, entry.payload) : fallback;
 }
 
-export async function writeVault(db, key, name, value) {
+export async function vaultWrite(db, key, name, value) {
   const payload = await seal(key, `vault:${name}`, value);
-  await db.prepare('INSERT INTO vault VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET payload = excluded.payload').bind(name, payload).run();
+  return db.prepare('INSERT INTO vault VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET payload = excluded.payload').bind(name, payload);
+}
+
+export async function writeVault(db, key, name, value) {
+  await (await vaultWrite(db, key, name, value)).run();
 }
 
 export async function lease(db, action, {table = 'sync_state', id = 1} = {}) {

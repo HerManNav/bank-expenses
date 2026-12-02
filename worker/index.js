@@ -1,4 +1,5 @@
 import { BankApprovalError, limitedJson, sameBank } from './banking.js';
+import { assignBankAccounts, bankAssignments, finishBankApproval, startBankApproval } from './bank-connect.js';
 import { bankClient, guestProfile, prepareCertificate, saveApplication } from './bank-profile.js';
 import { AppError, vaultKey } from './vault.js';
 import { madrid, sync, validMonth } from './sync.js';
@@ -97,6 +98,12 @@ async function api(request, env, url, userId) {
     if (path !== primary.callbackPath || method !== 'GET') return text('Access required.', 403);
     const state = url.searchParams.get('state') ?? '';
     const parts = state.split('.');
+    if (parts.length === 2 && parts[0] === 'bank' && guestId.test(parts[1])) {
+      try {
+        const {outcome, returnId} = await finishBankApproval(env, primary, url);
+        return approval({accountId: returnId}, outcome);
+      } catch { return approval(primary, 'retry'); }
+    }
     let target = primary;
     if (parts.length === 2 && parts.every(part => guestId.test(part))) {
       const scope = await ownedWorkspace(env.DB, userId, parts[0]);
@@ -118,6 +125,7 @@ async function api(request, env, url, userId) {
       listWorkspaces(env.DB, userId),
     ]);
     return json({expires: connection?.uid ? connection.expires : null, bank: connection ? connection.bank ?? 'ING' : null,
+      extendedHistory: connection?.extendedHistory === true,
       lastSync: registry.last_sync, status: registry.status, owner: primary.owner, bankReady: primary.owner || Boolean(profile?.applicationId),
       selection: selection ? {nonce: selection.nonce, labels: selection.accounts.map(account => account.label)} : null,
       months, workspaces, callback: `${env.APP_ORIGIN}${primary.callbackPath}`});
@@ -140,12 +148,17 @@ async function api(request, env, url, userId) {
   if (path === '/api/banks' && method === 'GET') {
     const client = await bankClient(env, primary);
     await client.check();
-    const previous = await store.read('connection');
+    const previous = url.searchParams.get('all') === '1' ? null : await store.read('connection');
     const options = await client.banks();
     return json({banks: previous ? options.filter(name => sameBank(name, previous.bank ?? 'ING')) : options});
   }
   if (path === '/api/connect' && method === 'POST') {
     const input = request.body ? await limitedJson(request, 512) : {};
+    if (input?.bankFirst === true) {
+      if (typeof input.bank !== 'string' || !input.bank || input.bank.length > 160)
+        throw new AppError('Choose a Spanish bank from the list.');
+      return json(await startBankApproval(env, primary, input.bank, store.accountId));
+    }
     return store.lease(async () => {
       const previous = await store.read('connection');
       const selected = input?.bank ?? previous?.bank ?? 'ING';
@@ -164,6 +177,9 @@ async function api(request, env, url, userId) {
   }
   if (path === '/api/bank-account' && method === 'POST')
     return json(await selectAccount(env, primary, store, userId, await limitedJson(request, 512)));
+  if (path === '/api/bank-assignments')
+    return json(method === 'GET' ? await bankAssignments(env, primary, userId) :
+      await assignBankAccounts(env, primary, userId, await limitedJson(request, 4096)));
   if (path === '/api/sync' && method === 'POST') {
     const input = request.body ? await limitedJson(request, 512) : {};
     return json(await sync(env, key, null, () => bankClient(env, primary), {

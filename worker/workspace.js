@@ -1,4 +1,4 @@
-import { AppError, lease, readVault, seal, unseal, vaultKey, writeVault } from './vault.js';
+import { AppError, lease, readVault, seal, unseal, vaultKey, vaultWrite, writeVault } from './vault.js';
 
 export const guestId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const accountPrefix = 'workspace:';
@@ -15,6 +15,7 @@ export function workspace(db, key, scope = 'owner') {
   const activeLease = `EXISTS (SELECT 1 FROM ${table} WHERE id = ? AND lease = ?)`;
   const monthKey = month => `${prefix}${month}`;
   const vaultName = name => `${prefix}${name}`;
+  const remove = name => db.prepare('DELETE FROM vault WHERE name = ?').bind(vaultName(name));
 
   return {
     owner,
@@ -22,7 +23,9 @@ export function workspace(db, key, scope = 'owner') {
     callbackPath: additional ? null : owner ? '/auth/callback' : `/auth/bank/${id}`,
     read: (name, fallback) => readVault(db, key, vaultName(name), fallback),
     write: (name, value) => writeVault(db, key, vaultName(name), value),
-    clear: name => db.prepare('DELETE FROM vault WHERE name = ?').bind(vaultName(name)).run(),
+    put: (name, value) => vaultWrite(db, key, vaultName(name), value),
+    remove,
+    clear: name => remove(name).run(),
     lease: action => lease(db, action, {table, id}),
     state: () => db.prepare(`SELECT last_sync, last_day, status${owner ? ', nightly' : ''} FROM ${table} WHERE id = ?`).bind(id).first(),
     async months() {
@@ -91,6 +94,29 @@ export async function otherWorkspaceAccounts(env, userId, accountId) {
   }));
   return new Set(connections.flatMap(connection => [connection.account, ...(connection.hashes ?? [])]));
 }
+
+export async function assignmentWorkspaces(env, primary, userId) {
+  const [registry, months, connection, {results}] = await Promise.all([
+    primary.state(), primary.months(), primary.read('connection'),
+    env.DB.prepare(`
+      SELECT w.id, w.name, v.payload,
+        w.last_sync IS NOT NULL OR EXISTS (SELECT 1 FROM months
+          WHERE month BETWEEN 'workspace:' || w.id || ':0000-01' AND 'workspace:' || w.id || ':9999-12') AS history
+      FROM account_workspaces w LEFT JOIN vault v ON v.name = 'workspace:' || w.id || ':connection'
+      WHERE w.user_id = ? ORDER BY w.name
+    `).bind(userId).all(),
+  ]);
+  const mainName = results.find(item => item.id === mainWorkspaceId(userId))?.name ?? mainWorkspaceName;
+  const additional = await Promise.all(results.filter(item => guestId.test(item.id)).map(async ({id, name, payload, history}) => {
+    const scope = accountPrefix + id;
+    return {id, name, history: Boolean(history), connection: payload ?
+      await unseal(await vaultKey(env, scope), `vault:${scope}:connection`, payload) : null};
+  }));
+  return [{id: '', name: mainName, history: Boolean(registry?.last_sync || months.length), connection}, ...additional];
+}
+
+export const insertWorkspace = (db, userId, id, name) =>
+  db.prepare('INSERT INTO account_workspaces (id, user_id, name) VALUES (?, ?, ?)').bind(id, userId, name);
 
 function workspaceName(value, primary = false) {
   const name = typeof value === 'string' ? value.normalize('NFC').trim() : '';

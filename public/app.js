@@ -36,6 +36,7 @@ let investmentLimit = pageSize;
 let trendVisible = false;
 let trendGeneration = 0;
 let trendData;
+let bankAssignment;
 
 function show(message, error = false, target = 'status') {
   const element = byId(target);
@@ -43,11 +44,11 @@ function show(message, error = false, target = 'status') {
   element.classList.toggle('error', error);
 }
 
-async function request(path, data) {
+async function request(path, data, accountWorkspace = workspaceId) {
   const options = data === undefined ? {} : {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(data)};
   const url = new URL(path, location.origin);
-  if (workspaceId && url.pathname !== '/api/workspaces') {
-    url.pathname = `/api/workspace/${workspaceId}/${url.pathname.slice('/api/'.length)}`;
+  if (accountWorkspace && url.pathname !== '/api/workspaces') {
+    url.pathname = `/api/workspace/${accountWorkspace}/${url.pathname.slice('/api/'.length)}`;
   }
   const response = await fetch(url, {...options, cache: 'no-store', credentials: 'same-origin'});
   if (response.status === 403 || response.redirected) throw new Error('Your sign-in may have expired. Reload the page to sign in again.');
@@ -71,6 +72,9 @@ function updateButtons() {
   byId('review-filter').disabled = busy || !currentRecords.length;
   byId('authorize').disabled = busy || !state?.bankReady || !byId('bank-name').value;
   byId('confirm-bank-account').disabled = busy || !state?.selection || !byId('bank-account').value;
+  for (const select of byId('bank-assignments').querySelectorAll('select')) select.disabled = busy || select.dataset.blocked === 'true';
+  byId('save-bank-assignments').disabled = busy || !selectedAssignments().length;
+  byId('choose-other-bank').disabled = busy;
   byId('copy-callback').disabled = !state;
   byId('month').disabled = busy || !state?.months.length;
   byId('tag-filter').disabled = busy || byId('tag-filter').options.length < 2;
@@ -582,16 +586,11 @@ byId('workspace-form').addEventListener('submit', event => {
 
 async function loadBankOptions() {
   const select = byId('bank-name');
-  select.replaceChildren(new Option(state.bank ? 'Select your linked bank' : 'Choose a Spanish bank', ''));
-  const availability = byId('bank-availability');
-  availability.hidden = false;
-  byId('link-bank-account').hidden = !workspaceId || Boolean(state.bank);
-  availability.textContent = state.bank
-    ? `This workspace is linked to ${state.bank}. Choose another workspace to connect or view another account.`
-    : 'This list includes Spanish personal banks offering read-only access through Enable Banking.';
-  const {banks} = await request('/api/banks');
+  select.replaceChildren(new Option('Choose a Spanish bank', ''));
+  const {banks} = await request('/api/banks?all=1');
   for (const bank of banks) select.add(new Option(bank, bank));
-  if (banks.length === 1) select.value = banks[0];
+  if (banks.includes(state.bank)) select.value = state.bank;
+  else if (banks.length === 1) select.value = banks[0];
   if (!banks.length) show('No Spanish bank is available for this application right now.', true, 'connect-status');
 }
 
@@ -604,18 +603,73 @@ function showAccountSelection() {
   byId('bank-account-dialog').showModal();
 }
 
-byId('open-connect').addEventListener('click', () => {
-  if (state.selection) { showAccountSelection(); return; }
+function selectedAssignments() {
+  return [...byId('bank-assignments').querySelectorAll('select')].filter(select => select.value).map(select =>
+    ({index: Number(select.dataset.index), destination: select.value === 'new' ? 'new' : select.value.slice('workspace:'.length)}));
+}
+
+function showBankAssignment(assignment) {
+  bankAssignment = assignment;
+  byId('bank-assignment-title').textContent = `Assign ${assignment.bank} accounts`;
+  const currentAvailable = assignment.workspaces.some(slot => slot.id === workspaceId);
+  let useCurrent = currentAvailable;
+  const rows = assignment.accounts.map(({label, index, existing, blocked}) => {
+    const row = element('div', undefined, 'bank-assignment');
+    const caption = element('label', label);
+    const select = document.createElement('select');
+    select.id = caption.htmlFor = `bank-destination-${index}`;
+    select.dataset.index = index;
+    select.dataset.blocked = blocked;
+    select.add(new Option(blocked ? 'Workspace match needs review' : 'Skip this account', ''));
+    if (existing) {
+      select.add(new Option(`Keep in ${existing.name}`, `workspace:${existing.id}`));
+      select.value = `workspace:${existing.id}`;
+    } else if (!blocked) {
+      for (const {id, name} of assignment.workspaces) select.add(new Option(name, `workspace:${id}`));
+      select.add(new Option('Create a workspace', 'new'));
+      select.value = useCurrent ? `workspace:${workspaceId}` : 'new';
+      useCurrent = false;
+    }
+    select.addEventListener('change', updateButtons);
+    row.append(caption, select);
+    return row;
+  });
+  byId('bank-assignments').replaceChildren(...rows);
+  show('', false, 'bank-assignment-status');
+  updateButtons();
+  byId('bank-assignment-dialog').showModal();
+}
+
+function openBankMenu(resume = true) {
   byId('bank-setup').hidden = state.bankReady;
   byId('bank-choice').hidden = !state.bankReady;
   byId('authorize').hidden = !state.bankReady;
   byId('connection-details').open = !state.bankReady;
+  byId('bank-setup-guide').open = !state.bank;
   show('', false, 'connect-status');
-  byId('connect-dialog').showModal();
+  const dialog = byId('connect-dialog');
+  dialog.showModal();
   if (state.bankReady) work('Loading Spanish banks…', async () => {
     show('', false, 'connect-status');
+    if (resume) {
+      const {assignment} = await request('/api/bank-assignments');
+      if (assignment) {
+        dialog.close();
+        showBankAssignment(assignment);
+        return;
+      }
+    }
     await loadBankOptions();
   }, 'connect-status');
+}
+
+byId('open-connect').addEventListener('click', () => {
+  if (state.selection) showAccountSelection();
+  else openBankMenu();
+});
+byId('choose-other-bank').addEventListener('click', () => {
+  byId('bank-assignment-dialog').close();
+  openBankMenu(false);
 });
 byId('sign-out').addEventListener('click', () => work('Signing out…', async () => {
   const response = await fetch('/auth/passkey/logout', {method: 'POST'});
@@ -623,7 +677,7 @@ byId('sign-out').addEventListener('click', () => work('Signing out…', async ()
   location.replace('/');
 }));
 byId('authorize').addEventListener('click', () => work('Opening bank approval…', async () => {
-  const {url} = await request('/api/connect', {bank: byId('bank-name').value});
+  const {url} = await request('/api/connect', {bank: byId('bank-name').value, bankFirst: true});
   window.location.assign(url);
 }, 'connect-status'));
 async function copyField(field, target, label) {
@@ -671,6 +725,17 @@ byId('confirm-bank-account').addEventListener('click', () => work('Saving this a
   });
   location.replace(workspaceLocation(workspaceId, extendedHistory ? 'history' : 'connected'));
 }, 'bank-account-status'));
+byId('save-bank-assignments').addEventListener('click', () => work('Saving account assignments…', async () => {
+  const {assigned} = await request('/api/bank-assignments', {nonce: bankAssignment.nonce, assignments: selectedAssignments()});
+  let failed = false;
+  for (const [index, slot] of assigned.entries()) {
+    show(`Importing ${slot.name} (${index + 1} of ${assigned.length})…`, false, 'bank-assignment-status');
+    try { await request('/api/sync', {extendedHistory: slot.extendedHistory}, slot.id); }
+    catch { failed = true; }
+  }
+  const destination = assigned.some(slot => slot.id === workspaceId) ? workspaceId : assigned[0].id;
+  location.replace(workspaceLocation(destination, failed ? 'assigned-partial' : 'assigned'));
+}, 'bank-assignment-status'));
 byId('month').addEventListener('change', event => {
   navigateCharts({...chartView, month: event.currentTarget.value}, {source: 'pie'});
 });
@@ -761,7 +826,8 @@ async function syncFromBank(options = {}) {
     button.removeAttribute('aria-busy');
   }
 }
-byId('sync').addEventListener('click', () => work('', () => syncFromBank()));
+byId('sync').addEventListener('click', () => work('', () => syncFromBank(
+  !state.lastSync && state.extendedHistory ? {extendedHistory: true} : {})));
 byId('download').addEventListener('click', () => work('Preparing your Excel workbook…', async () => {
   const {workbook} = await import('./excel.js');
   const months = [];
@@ -788,12 +854,12 @@ const trendObserver = new IntersectionObserver(entries => {
 trendObserver.observe(byId('trend-panel'));
 
 const approvalErrors = new Map([
-  ['retry', 'Approval could not be completed. Open Connect bank to try again.'],
-  ['choose', 'Approval could not be completed. Open Connect bank to try again.'],
-  ['link-account', 'Enable Banking returned no accounts. Use Link accounts in its Control Panel to add this account, then open Connect bank again.'],
-  ['used-account', 'The accounts returned are already in your other workspaces. In Enable Banking, use Link accounts to add the new account, then open Connect bank and approve it here.'],
-  ['wrong-account', 'Approve the account already linked to this workspace. Open Connect bank to try again.'],
-  ['no-eligible-account', 'The bank returned no eligible personal euro accounts. Open Connect bank to approve a different account.'],
+  ['retry', 'Approval could not be completed. Open Connect your bank to try again.'],
+  ['choose', 'Approval could not be completed. Open Connect your bank to try again.'],
+  ['link-account', 'Enable Banking returned no accounts. Use Link accounts in its Control Panel, then open Connect your bank again.'],
+  ['used-account', 'These accounts are already assigned. Link a new account in Enable Banking, then open Connect your bank.'],
+  ['wrong-account', 'Approve the account already linked to this workspace. Open Connect your bank to try again.'],
+  ['no-eligible-account', 'The bank returned no eligible personal euro accounts. Open Connect your bank to try another account.'],
 ]);
 
 work('', async () => {
@@ -803,6 +869,12 @@ work('', async () => {
   saveChartView(true);
   if (approval === 'history') {
     await syncFromBank({extendedHistory: true});
+  } else if (approval === 'assign-bank') {
+    const {assignment} = await request('/api/bank-assignments');
+    if (assignment) showBankAssignment(assignment);
+    else show('This approval expired. Open Connect your bank to approve again.', true);
+  } else if (approval === 'assigned-partial') {
+    show('Accounts saved. An import failed. Select its workspace and choose Sync now to retry.', true);
   } else if (approval === 'choose' && state.selection) showAccountSelection();
   else if (approval === 'connected') show('Bank approved. Select Sync now to fetch transactions.');
   else if (approvalErrors.has(approval)) show(approvalErrors.get(approval), true);

@@ -15,7 +15,7 @@
         <p>Personal spending from Spanish banks</p>
       </div>
       <div class="top-actions">
-        <button id="open-connect">Connect bank</button>
+        <button id="open-connect">Connect your bank</button>
         <button id="open-invite" type="button" hidden disabled>Invite someone</button>
         <button id="sign-out">Sign out</button>
       </div>
@@ -143,12 +143,11 @@
   <dialog id="connect-dialog" aria-labelledby="connect-title">
     <h2 id="connect-title">Connect your bank</h2>
     <section id="bank-setup" hidden>
-      <p>Register your own Enable Banking application. BankExpenses creates the signing key and stores it encrypted for your sign-in.</p>
+      <p>Set up your own free Enable Banking application once.</p>
       <ol class="connect-steps">
-        <li>Create your public certificate below and open <a href="https://enablebanking.com/cp/applications" target="_blank" rel="noopener noreferrer">your Enable Banking Control Panel</a>.</li>
-        <li>Choose <strong>Production</strong> and <strong>Generate outside the browser and import public certificate</strong>. Copy the certificate into a plain-text file named <code>bankexpenses.crt</code> and select it in Enable Banking.</li>
-        <li>Register the exact redirect URL shown below. Use <strong>Account Information (AIS)</strong> only and activate the application by linking your own account.</li>
-        <li>Paste the application ID shown by Enable Banking, then choose your bank.</li>
+        <li>Create a public certificate below. Copy it into a plain-text file named <code>bankexpenses.crt</code>.</li>
+        <li>In <a href="https://enablebanking.com/cp/applications" target="_blank" rel="noopener noreferrer">your Enable Banking Control Panel</a>, register a <strong>Production</strong> application. Choose <strong>Generate outside the browser and import public certificate</strong>, upload the file, and enter the redirect URL below. Select <strong>Account Information (AIS)</strong> only.</li>
+        <li>Choose <strong>Activate by linking accounts</strong> and link your own accounts. Paste the application ID here and select <strong>Save application ID</strong>.</li>
       </ol>
       <button id="prepare-certificate" type="button">Create public certificate</button>
       <div id="certificate-fields" hidden>
@@ -160,11 +159,16 @@
       <div class="field-row"><input id="application-id" maxlength="36" autocomplete="off" spellcheck="false"><button id="save-application" type="button" class="primary">Save application ID</button></div>
     </section>
     <section id="bank-choice" hidden>
-      <p>Choose your bank and approve read-only access on its website. BankExpenses imports up to 12 months of available transactions when you return.</p>
+      <details class="connection-setup" id="bank-setup-guide">
+        <summary>Setup guide</summary>
+        <ol class="connect-steps">
+          <li>For each new account, open your application in the <a href="https://enablebanking.com/cp/applications" target="_blank" rel="noopener noreferrer">Enable Banking Control Panel</a> and choose <strong>Link accounts</strong>. Keep any accounts you linked before.</li>
+          <li>Come back here, choose your bank, and select <strong>Open bank approval</strong>. Approve read-only access to the accounts you want to import.</li>
+          <li>Assign each account returned by your bank to a workspace. New accounts import up to 12 months of available transactions.</li>
+        </ol>
+      </details>
       <label class="field-label" for="bank-name">Bank</label>
       <select id="bank-name"><option value="">Choose a Spanish bank</option></select>
-      <p id="bank-availability" hidden></p>
-      <p id="link-bank-account" hidden>In your <a href="https://enablebanking.com/cp/applications" target="_blank" rel="noopener noreferrer">Enable Banking Control Panel</a>, open your application and select <strong>Link accounts</strong> to add this account before approving it here.</p>
     </section>
     <details id="connection-details" class="connection-setup">
       <summary>Enable Banking registration details</summary>
@@ -177,6 +181,18 @@
     <div class="dialog-actions">
       <button data-close="connect-dialog">Close</button>
       <button id="authorize" class="primary" disabled>Open bank approval</button>
+    </div>
+  </dialog>
+
+  <dialog id="bank-assignment-dialog" aria-labelledby="bank-assignment-title">
+    <h2 id="bank-assignment-title">Assign bank accounts</h2>
+    <p>Choose one workspace per account. An account already linked to a workspace can renew access there.</p>
+    <div id="bank-assignments"></div>
+    <p id="bank-assignment-status" role="status" aria-live="polite"></p>
+    <div class="dialog-actions">
+      <button id="choose-other-bank" type="button">Choose another bank</button>
+      <button data-close="bank-assignment-dialog">Close</button>
+      <button id="save-bank-assignments" type="button" class="primary" disabled>Save and import</button>
     </div>
   </dialog>
 

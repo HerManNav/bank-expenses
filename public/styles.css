@@ -121,6 +121,9 @@ button.trend-segment:not(:disabled):hover{background:var(--segment-color);filter
 .connect-steps{padding-inline-start:1.35rem;margin:1rem 0}.connect-steps li+li{margin-top:.65rem}
 .connection-setup{border-top:1px solid var(--line);padding-top:.75rem}.connection-setup summary{cursor:pointer;font-weight:600}
 #bank-choice{margin-bottom:1rem}#bank-name,#bank-account{max-width:100%}#bank-setup{margin-bottom:1rem}
+#bank-assignment-dialog .dialog-actions{flex-wrap:wrap}
+.bank-assignment{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:center;gap:.45rem .8rem;padding:.65rem 0;border-bottom:1px solid var(--line)}
+.bank-assignment select{min-width:0;width:100%}.bank-assignment label{font-weight:600}
 #public-certificate{width:100%;margin-bottom:.4rem;padding:.45rem;border:1px solid var(--line);border-radius:.5rem;resize:vertical;font: .8rem/1.5 monospace}
 dialog{width:min(650px,calc(100vw - 2rem));max-height:calc(100dvh - 2rem);padding:1.6rem;border:1px solid var(--line);border-radius:1rem;color:var(--text);background:var(--panel)}dialog::backdrop{background:#152b27a1}dialog p{margin:.75rem 0}dialog a{color:var(--accent)}
 .field-label{display:block;margin:1.2rem 0 .4rem;font-weight:600}.field-row,.dialog-actions{display:flex;gap:.6rem}.field-row input{min-width:0;flex:1}.dialog-actions{justify-content:flex-end;margin-top:1.15rem}
@@ -128,3 +131,4 @@ dialog{width:min(650px,calc(100vw - 2rem));max-height:calc(100dvh - 2rem);paddin
 @media(max-width:940px){.chart-layout{grid-template-columns:1fr}.chart-ring{max-width:14rem}.chart-center strong{font-size:1.45rem}}
 @media(max-width:740px){main{padding-top:1.5rem}.workspace{grid-template-columns:1fr}.metrics{gap:.5rem}.metric{padding:.75rem}.metric span,.metric strong{font-size:.84rem}}
 @media(max-width:460px){.top{align-items:flex-start}.top button{font-size:.87rem;padding:.4rem}.section-title{flex-wrap:wrap}.chart-key{gap:.38rem}}
+@media(max-width:460px){.bank-assignment{grid-template-columns:1fr}}

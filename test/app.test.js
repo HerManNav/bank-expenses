@@ -426,6 +426,87 @@ test('a second ING workspace requires a linked account that is unused in that si
   assert.equal((await send(`/api/workspace/${otherId}/bank-account`, {index: 1, nonce: selection.nonce})).status, 200);
 });
 
+test('one bank approval renews an existing ING account and assigns a second without replacing archived history', async t => {
+  const {env, DB} = fixture();
+  const {privateKey} = generateKeyPairSync('rsa', {modulusLength: 2048, privateKeyEncoding: {type: 'pkcs8', format: 'pem'}});
+  env.ENABLE_BANKING_APP_ID = crypto.randomUUID();
+  env.ENABLE_BANKING_PRIVATE_KEY = privateKey;
+  const owner = token();
+  await DB.prepare('INSERT INTO auth_sessions (token_hash, challenge, expires, user_id) VALUES (?, ?, ?, ?)')
+    .bind(hash(owner).toString('hex'), token(), Date.now() + 60_000, 'owner').run();
+  const send = (path, body) => Worker.fetch(new Request(origin + path, {method: body ? 'POST' : 'GET',
+    headers: {cookie: `${sessionName}=${owner}`, origin}, body: body && JSON.stringify(body)}), env);
+  const json = async response => {
+    const result = await response;
+    assert.equal(result.status, 200);
+    return result.json();
+  };
+  const key = await vaultKey(env);
+  const month = '2025-11';
+  const payload = new Uint8Array(await seal(key, `month:${month}`,
+    [['old', ['2025-11-05', -123, 'Old merchant', '', {category: 'Groceries'}]]]));
+  await DB.prepare('INSERT INTO months (month, payload) VALUES (?, ?)').bind(month, payload).run();
+  const ends = '9998-12-31T23:59:59Z';
+  await writeVault(DB, key, 'connection', {account: 'old-ing', uid: crypto.randomUUID(), expires: ends});
+  const savings = await json(send('/api/workspaces', {name: 'Savings'}));
+  const archive = await json(send('/api/workspaces', {name: 'Legacy archive'}));
+  const archiveScope = `workspace:${archive.id}:${month}`;
+  await DB.prepare('INSERT INTO months (month, payload) VALUES (?, ?)').bind(archiveScope, Uint8Array.of(0)).run();
+  const account = (hash, lastFour, alternate) => ({uid: crypto.randomUUID(), identification_hash: hash,
+    identification_hashes: alternate ? [alternate] : [], currency: 'EUR', account_id: {iban: `ES0000${lastFour}`}});
+  const main = account('new-hash', 1111, 'old-ing');
+  const other = account('new-ing', 2222);
+  let state;
+  let approvals = 0;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (url.pathname === '/application') return Response.json({environment: 'PRODUCTION', active: true,
+      services: ['AIS'], redirect_urls: [`${origin}/auth/callback`]});
+    if (url.pathname === '/aspsps') return Response.json({aspsps: ['ING', 'BBVA'].map(name =>
+      ({name, country: 'ES', psu_types: ['personal'], maximum_consent_validity: 86400}))});
+    if (url.pathname === '/auth') {
+      const request = JSON.parse(init.body);
+      state = request.state;
+      assert.deepEqual(request.aspsp, {name: 'ING', country: 'ES'});
+      assert.equal(request.access.transactions, true);
+      assert.equal(request.access.balances, false);
+      return Response.json({url: 'https://auth.enablebanking.com/ais/start?sessionid=synthetic'});
+    }
+    assert.equal(url.pathname, '/sessions');
+    approvals++;
+    return Response.json({aspsp: {name: 'ING Direct', country: 'ES'}, psu_type: 'personal', access: {
+      transactions: true, valid_until: ends,
+    }, accounts: [main, other, {...other, uid: crypto.randomUUID(), identification_hash: 'another-form',
+      identification_hashes: [other.identification_hash]}]});
+  });
+  assert.deepEqual((await json(send('/api/banks?all=1'))).banks, ['BBVA', 'ING']);
+  await json(send(`/api/workspace/${savings.id}/connect`, {bank: 'ING', bankFirst: true}));
+  const callback = () => send(`/auth/callback?code=approved&state=${state}`);
+  assert.equal((await callback()).headers.get('location'), `/?approval=assign-bank&workspace=${savings.id}`);
+  assert.match((await callback()).headers.get('location'), /approval=retry/);
+  assert.equal(approvals, 1);
+  const {assignment} = await json(send('/api/bank-assignments'));
+  assert.deepEqual(assignment.workspaces, [savings]);
+  assert.deepEqual(assignment.accounts.map(({label, existing}) => ({label, existing})), [
+    {label: 'Account ending in 1111', existing: {id: '', name: 'Main workspace'}},
+    {label: 'Account ending in 2222', existing: null},
+  ]);
+  const assign = destination => send('/api/bank-assignments', {nonce: assignment.nonce, assignments: [
+    {index: 0, destination: ''}, {index: 1, destination},
+  ]});
+  for (const invalid of ['', archive.id, crypto.randomUUID()]) assert.equal((await assign(invalid)).status, 400);
+  assert.notEqual((await readVault(DB, key, 'connection')).uid, main.uid);
+  assert.deepEqual((await json(assign(savings.id))).assigned, [
+    {id: '', name: 'Main workspace', extendedHistory: false}, {...savings, extendedHistory: true},
+  ]);
+  assert.equal((await assign(savings.id)).status, 400);
+  const renewed = await readVault(DB, key, 'connection');
+  assert.equal(renewed.account, 'old-ing');
+  assert.equal(renewed.uid, main.uid);
+  const second = `workspace:${savings.id}`;
+  assert.equal((await readVault(DB, await vaultKey(env, second), `${second}:connection`)).uid, other.uid);
+  assert.deepEqual((await DB.prepare('SELECT payload FROM months WHERE month=?').bind(month).first()).payload, payload);
+});
+
 test('invited browser-only banking keeps certificates, approved accounts, and imports in their own workspaces', async t => {
   const {env, DB} = fixture();
   const key = await vaultKey(env);
@@ -545,8 +626,10 @@ test('invited browser-only banking keeps certificates, approved accounts, and im
       return Response.json({aspsp: {name: app.bank, country: 'ES'}, psu_type: 'personal', access: {transactions: true,
         valid_until: new Date(Date.now() + 60_000).toISOString()}, accounts: app.accounts});
     }
-    assert.equal(url.pathname, `/accounts/${app.accounts[0].uid}/transactions`);
-    return Response.json({transactions: [row(date, {remittance_information: [app.merchant], entry_reference: 'same-reference'})]});
+    const accountIndex = app.accounts.findIndex(account => url.pathname === `/accounts/${account.uid}/transactions`);
+    assert.notEqual(accountIndex, -1);
+    const merchant = accountIndex ? `${app.merchant} second account` : app.merchant;
+    return Response.json({transactions: [row(date, {remittance_information: [merchant], entry_reference: 'same-reference'})]});
   });
   const setup = async (session, bank, merchant, multiple = false) => {
     const cert = await post('/api/bank-certificate', {}, session);
@@ -600,6 +683,24 @@ test('invited browser-only banking keeps certificates, approved accounts, and im
   assert.equal((await monthly(bob.cookie))[0][4], undefined);
   assert.equal((await monthly(ownerCookie))[0][4], undefined);
   assert.notEqual((await status(alice.cookie)).lastSync, ownerSync);
+
+  assert.equal((await post('/api/connect', {bank: 'CaixaBank', bankFirst: true}, alice.cookie)).status, 200);
+  assert.equal((await get(approvalPath(aliceApp), alice.cookie)).headers.get('location'), '/?approval=assign-bank');
+  assert.equal((await get(approvalPath(aliceApp), bob.cookie)).status, 403);
+  const {assignment} = await (await get('/api/bank-assignments', alice.cookie)).json();
+  assert.equal((await (await get('/api/bank-assignments', bob.cookie)).json()).assignment, null);
+  assert.equal((await (await get('/api/bank-assignments', ownerCookie)).json()).assignment, null);
+  const destinations = {nonce: assignment.nonce, assignments: [{index: 0, destination: ''}, {index: 1, destination: 'new'}]};
+  assert.equal((await post('/api/bank-assignments', destinations, bob.cookie)).status, 400);
+  const saved = await post('/api/bank-assignments', destinations, alice.cookie);
+  assert.equal(saved.status, 200);
+  const {assigned: [, created]} = await saved.json();
+  assert.equal(created.name, 'CaixaBank · 2222');
+  assert.equal((await post(`/api/workspace/${created.id}/sync`, {extendedHistory: true}, alice.cookie)).status, 200);
+  assert.deepEqual(await (await get(`/api/workspace/${created.id}/month?month=${month}`, alice.cookie)).json(),
+    [[date, -2649, '', 'Alice merchant second account']]);
+  assert.equal((await get(`/api/workspace/${created.id}/status`, bob.cookie)).status, 400);
+  assert.equal((await monthly(alice.cookie))[0][4].category, 'Gas');
 
   await passkey('logout', {}, alice.cookie);
   assert.equal((await get('/api/status', alice.cookie)).status, 403);
