@@ -10,7 +10,7 @@ import { workbook } from '../public/excel.js';
 import { DEFAULT_RULES, spendingGroups, summarize } from '../public/spending.js';
 import { directoryData } from '../public/merchant-directory-data.js';
 import { findMerchantCategory } from '../public/merchant-directory.js';
-import { lastTwelveMonths, summarizeTrend } from '../public/trend.js';
+import { lastTwelveMonths, summarizeTrend, trendScale } from '../public/trend.js';
 import { transferEvidence } from '../worker/transfers.js';
 import { banking } from '../worker/banking.js';
 
@@ -21,7 +21,7 @@ const sessionName = '__Host-bankexpenses-session';
 
 function fixture() {
   const sqlite = new DatabaseSync(':memory:');
-  for (const migration of ['0001_init.sql', '0002_owner_auth.sql'])
+  for (const migration of ['0001_init.sql', '0002_owner_auth.sql', '0003_shared_workspaces.sql'])
     sqlite.exec(readFileSync(new URL(`../migrations/${migration}`, import.meta.url), 'utf8'));
   const DB = {
     prepare(sql) {
@@ -125,6 +125,26 @@ test('runs at 01:00 Madrid in both seasons', () => {
   assert.deepEqual(madrid(new Date('2026-07-01T23:00:00Z')), {day: '2026-07-02', hour: 1});
   assert.equal(madrid(new Date('2026-07-02T00:00:00Z')).hour, 2);
   assert.equal(madrid(new Date('2026-12-01T23:00:00Z')).hour, 0);
+});
+
+test('overnight sync is paused even when the previous preference was enabled', async () => {
+  const {env, DB} = fixture();
+  await DB.prepare('UPDATE sync_state SET nightly = 1 WHERE id = 1').run();
+  await Worker.scheduled({scheduledTime: Date.parse('2026-12-01T00:00:00Z')}, {...env, DATA_KEY: undefined});
+  const state = await DB.prepare('SELECT status, last_sync FROM sync_state WHERE id = 1').first();
+  assert.equal(state.status, null);
+  assert.equal(state.last_sync, null);
+});
+
+test('histogram scale rounds to a nearby ceiling while keeping readable intervals', () => {
+  assert.deepEqual(trendScale(210_000), {step: 75_000, intervals: 3, upper: 225_000});
+  assert.equal(trendScale(299_900).upper, 300_000);
+  assert.deepEqual(trendScale(0), {step: 100, intervals: 3, upper: 300});
+  for (const maximum of [301, 800, 2300, 9000, 21_001, 38_004, 189_005, 310_006, 999_999]) {
+    const scale = trendScale(maximum);
+    assert.ok(scale.upper >= maximum && scale.upper <= maximum * 1.33);
+    assert.ok(scale.intervals >= 3 && scale.intervals <= 6);
+  }
 });
 
 test('authenticated ciphertext cannot be moved between records', async () => {
@@ -239,6 +259,131 @@ test('a standard ING connection requests extended history and returns to the aut
   assert.equal(approved.headers.get('location'), '/?approval=history');
   const connection = await readVault(DB, await vaultKey(env), 'connection');
   assert.equal(connection.extendedHistory, true);
+});
+
+test('invites enroll separate passkeys and one-time connector imports stay in their own workspaces', async t => {
+  const {env, DB} = fixture();
+  t.mock.method(globalThis, 'fetch', () => { throw new Error('The shared Worker must never make bank requests for a guest.'); });
+  const key = await vaultKey(env);
+  const date = new Date().toISOString().slice(0, 10);
+  const month = date.slice(0, 7);
+  const ownerSync = new Date(Date.now() - 3_600_000).toISOString();
+  await DB.prepare('INSERT INTO owner_auth VALUES (1, ?, ?, 0)').bind(token(), 'owner-public-key').run();
+  await DB.prepare('UPDATE sync_state SET last_sync = ? WHERE id = 1').bind(ownerSync).run();
+  await DB.prepare('INSERT INTO months (month, payload) VALUES (?, ?)').bind(month,
+    await seal(key, `month:${month}`, [['owner-reference', [date, -500, 'Original owner merchant', '']]])).run();
+  await writeVault(DB, key, 'connection', {account: 'owner-account', uid: 'owner-secret-uid', expires: '9998-12-31T23:59:59Z'});
+  const ownerSecret = token();
+  // Pre-migration callers inserted sessions without a tenant field.
+  await DB.prepare('INSERT INTO auth_sessions (token_hash, challenge, expires) VALUES (?, ?, ?)')
+    .bind(hash(ownerSecret).toString('hex'), token(), Date.now() + 60_000).run();
+  const ownerCookie = `${sessionName}=${ownerSecret}`;
+  const get = (path, cookie) => Worker.fetch(new Request(`${origin}${path}`, {headers: {cookie: cookie ?? ''}}), env);
+  const post = (path, body, cookie = '', headers = {}) => Worker.fetch(new Request(`${origin}${path}`, {
+    method: 'POST', headers: {origin, cookie, ...headers}, body: JSON.stringify(body),
+  }), env);
+  const passkey = (path, body, cookie) => post(`/auth/passkey/${path}`, body, cookie);
+  const cookie = response => response.headers.getSetCookie()[0].split(';', 1)[0];
+  const clientData = (type, challenge) => Buffer.from(JSON.stringify({type, challenge, origin}));
+  const authenticator = () => {
+    const pair = generateKeyPairSync('ec', {namedCurve: 'prime256v1'});
+    const {x, y} = pair.publicKey.export({format: 'jwk'});
+    const id = token();
+    const rp = hash('bank-expenses.test');
+    const identity = {id, rawId: id, type: 'public-key', clientExtensionResults: {}};
+    return {
+      registration(challenge) {
+        const cose = Buffer.concat([Buffer.from('a5010203262001215820', 'hex'), Buffer.from(x, 'base64url'),
+          Buffer.from('225820', 'hex'), Buffer.from(y, 'base64url')]);
+        const data = Buffer.concat([rp, Buffer.from([0x45]), Buffer.alloc(20), Buffer.from([0, 32]), Buffer.from(id, 'base64url'), cose]);
+        const attestation = Buffer.concat([Buffer.from('a363666d74646e6f6e656761747453746d74a068617574684461746158', 'hex'),
+          Buffer.from([data.length]), data]);
+        return {...identity, response: {clientDataJSON: clientData('webauthn.create', challenge).toString('base64url'),
+          attestationObject: attestation.toString('base64url')}};
+      },
+      assertion(challenge) {
+        const data = Buffer.concat([rp, Buffer.from([0x05]), Buffer.alloc(4)]);
+        const client = clientData('webauthn.get', challenge);
+        const signature = sign('sha256', Buffer.concat([data, hash(client)]), pair.privateKey);
+        return {...identity, response: {clientDataJSON: client.toString('base64url'), authenticatorData: data.toString('base64url'),
+          signature: signature.toString('base64url')}};
+      },
+    };
+  };
+
+  const takeInvite = async () => {
+    const response = await post('/api/invite', {}, ownerCookie);
+    const {url} = await response.json();
+    return new URLSearchParams(new URL(url).hash.slice(1)).get('invite');
+  };
+  const firstInvite = await takeInvite();
+  const secondInvite = await takeInvite();
+  const enroll = async (invite, wrongInvite) => {
+    const device = authenticator();
+    const options = await passkey('options', {invite});
+    const {publicKey: {challenge}, register} = await options.json();
+    assert.equal(register, true);
+    const response = device.registration(challenge);
+    if (wrongInvite) assert.equal((await passkey('verify', {response, invite: wrongInvite}, cookie(options))).status, 403);
+    const accepted = await passkey('verify', {response, invite}, cookie(options));
+    assert.equal(accepted.status, 204);
+    assert.equal((await passkey('options', {invite})).status, 403);
+    return {cookie: cookie(accepted), device};
+  };
+  const alice = await enroll(firstInvite, secondInvite);
+  const bob = await enroll(secondInvite);
+  assert.equal((await post('/api/invite', {}, alice.cookie)).status, 404);
+  assert.equal((await post('/api/connector-grant', {}, ownerCookie)).status, 404);
+  assert.equal((await post('/api/connect', {}, bob.cookie)).status, 404);
+  assert.equal((await post('/api/sync', {}, alice.cookie)).status, 404);
+  assert.equal((await post('/api/nightly', {enabled: true}, ownerCookie)).status, 404);
+  const status = async session => (await (await get('/api/status?user=owner', session)).json());
+  assert.deepEqual((await status(alice.cookie)).months, []);
+  assert.equal((await status(ownerCookie)).connector, false);
+  assert.ok((await status(bob.cookie)).connector);
+  const aliceCallback = new URL((await status(alice.cookie)).callback).pathname;
+  assert.equal((await get(aliceCallback, bob.cookie)).status, 403);
+  assert.equal((await get(aliceCallback, ownerCookie)).status, 403);
+  assert.match(await (await get(`${aliceCallback}?code=synthetic&state=state`, alice.cookie)).text(), /Copy/);
+  const download = await get('/bank-connector.mjs', alice.cookie);
+  assert.match(download.headers.get('content-disposition'), /attachment/);
+  assert.match(await download.text(), new RegExp(origin.replaceAll('.', '\\.')));
+  assert.equal((await get('/bank-connector.mjs')).status, 403);
+
+  const makeGrant = async session => (await (await post('/api/connector-grant', {}, session)).json()).code;
+  const call = (path, code, body) => post(path, body ?? {}, '', {authorization: `Bearer ${code}`});
+  const rotated = await makeGrant(alice.cookie);
+  const aliceGrant = await makeGrant(alice.cookie);
+  const bobGrant = await makeGrant(bob.cookie);
+  assert.equal((await call('/connector/status', rotated)).status, 403);
+  assert.equal((await call('/connector/status', token())).status, 403);
+  assert.equal((await (await call('/connector/status', aliceGrant)).json()).callback, `${origin}${aliceCallback}`);
+  const upload = (label, account) => ({revision: null, account, applicationId: crypto.randomUUID(), extendedHistory: true,
+    expires: new Date(Date.now() + 60_000).toISOString(), rows: [row(date, {remittance_information: [label], entry_reference: 'same-reference'})]});
+  const aliceImport = upload('Alice merchant', 'alice-account');
+  assert.equal((await call('/connector/import', aliceGrant, {...aliceImport, revision: ownerSync})).status, 400);
+  assert.equal((await call('/connector/import', aliceGrant, aliceImport)).status, 200);
+  assert.equal((await call('/connector/import', aliceGrant, aliceImport)).status, 403);
+  assert.equal((await call('/connector/import', bobGrant, upload('Bob merchant', 'bob-account'))).status, 200);
+  const monthly = async session => (await (await get(`/api/month?month=${month}`, session)).json());
+  assert.deepEqual(await monthly(alice.cookie), [[date, -2649, '', 'Alice merchant']]);
+  assert.deepEqual(await monthly(bob.cookie), [[date, -2649, '', 'Bob merchant']]);
+  assert.deepEqual(await monthly(ownerCookie), [[date, -500, 'Original owner merchant', '']]);
+  const guestChange = {month, revision: (await status(alice.cookie)).lastSync, index: 0, category: 'Gas'};
+  assert.equal((await post('/api/category-review', {...guestChange, revision: ownerSync}, alice.cookie)).status, 400);
+  assert.equal((await post('/api/category-review', guestChange, alice.cookie)).status, 200);
+  assert.equal((await monthly(alice.cookie))[0][4].category, 'Gas');
+  assert.equal((await monthly(bob.cookie))[0][4], undefined);
+  assert.equal((await monthly(ownerCookie))[0][4], undefined);
+  assert.notEqual((await status(alice.cookie)).lastSync, ownerSync);
+
+  await passkey('logout', {}, alice.cookie);
+  assert.equal((await get('/api/status', alice.cookie)).status, 403);
+  const login = await passkey('options', {});
+  const {publicKey: {challenge}} = await login.json();
+  const signedIn = await passkey('verify', {response: alice.device.assertion(challenge)}, cookie(login));
+  assert.equal(signedIn.status, 204);
+  assert.equal((await monthly(cookie(signedIn)))[0][3], 'Alice merchant');
 });
 
 test('retries deduplicate references while preserving identical unreferenced purchases', () => {

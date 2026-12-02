@@ -1,4 +1,4 @@
-import { AppError, lease, readVault, seal, unseal, writeVault } from './vault.js';
+import { AppError } from './vault.js';
 import { transferCandidate, transferLabel } from '../public/transaction-text.js';
 
 export function transferEvidence(row) {
@@ -11,10 +11,10 @@ export function transferEvidence(row) {
 
 const reviewKey = month => `transfer-review:${month}`;
 
-export async function reportRows(db, key, month, payload) {
+export async function reportRows(store, month, payload) {
   const [entries, decisions] = await Promise.all([
-    unseal(key, `month:${month}`, payload),
-    readVault(db, key, reviewKey(month), {}),
+    store.decode(month, payload),
+    store.read(reviewKey(month), {}),
   ]);
   return entries.map(([id, record]) => {
     const origin = record[4];
@@ -25,42 +25,38 @@ export async function reportRows(db, key, month, payload) {
   });
 }
 
-async function reviewedDebit(db, key, {month, revision, index}) {
-  const current = await db.prepare('SELECT s.last_sync, m.payload FROM sync_state s LEFT JOIN months m ON m.month = ? WHERE s.id = 1')
-    .bind(month).first();
+async function reviewedDebit(store, {month, revision, index}) {
+  const current = await store.snapshot(month);
   if (current.last_sync !== revision || !current.payload) throw new AppError('The month changed. Reload it before reviewing charges.');
-  const entries = await unseal(key, `month:${month}`, current.payload);
+  const entries = await store.decode(month, current.payload);
   if (!entries[index] || entries[index][1][1] >= 0) throw new AppError('Choose a debit in this month.');
   return entries;
 }
 
-export async function reviewTransfer(db, key, input) {
-  return lease(db, async () => {
+export async function reviewTransfer(store, input) {
+  return store.lease(async () => {
     const {month, index, decision} = input;
-    const entries = await reviewedDebit(db, key, input);
+    const entries = await reviewedDebit(store, input);
     const id = entries[index][0];
-    const decisions = await readVault(db, key, reviewKey(month), {});
+    const decisions = await store.read(reviewKey(month), {});
     if (decision === null) delete decisions[id];
     else decisions[id] = decision;
-    await writeVault(db, key, reviewKey(month), decisions);
+    await store.write(reviewKey(month), decisions);
     return {message: 'Transfer review saved.'};
   });
 }
 
-export async function reviewCategory(db, key, input) {
-  return lease(db, async token => {
+export async function reviewCategory(store, input) {
+  return store.lease(async token => {
     const {month, index, category} = input;
-    const entries = await reviewedDebit(db, key, input);
+    const entries = await reviewedDebit(store, input);
     const [, record] = entries[index];
     const evidence = {...record[4]};
     if (category === null) delete evidence.category;
     else evidence.category = category;
     if (Object.keys(evidence).length) record[4] = evidence;
     else record.length = 4;
-    const payload = await seal(key, `month:${month}`, entries);
-    const result = await db.prepare('UPDATE months SET payload = ? WHERE month = ? AND EXISTS (SELECT 1 FROM sync_state WHERE id = 1 AND lease = ?)')
-      .bind(payload, month, token).run();
-    if (!result.meta.changes) throw new AppError('The review window ended. Reload the page and try again.');
+    await store.replaceMonth(month, entries, token);
     return {message: category ? `Saved as ${category}.` : 'Automatic category restored.'};
   });
 }

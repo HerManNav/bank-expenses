@@ -36,10 +36,16 @@ function node(tag, className, value) {
   return element;
 }
 
-function scaleStep(maximum) {
-  const target = Math.max(100, maximum / 4);
-  const power = 10 ** Math.floor(Math.log10(target));
-  return [1, 2, 2.5, 5, 10].find(value => value * power >= target) * power;
+export function trendScale(maximum) {
+  if (maximum <= 300) return {step: 100, intervals: 3, upper: 300};
+  const power = 10 ** Math.floor(Math.log10(Math.max(100, maximum / 5)));
+  const candidates = [1, 2, 2.5, 3, 4, 5, 6, 7.5, 8, 10].map(value => {
+    const step = Math.round(value * power / 100) * 100;
+    const intervals = Math.ceil(maximum / step);
+    return {step, intervals, upper: step * intervals};
+  });
+  return candidates.filter(({intervals}) => intervals >= 3 && intervals <= 6)
+    .sort((a, b) => a.upper - b.upper || Math.abs(a.intervals - 4) - Math.abs(b.intervals - 4))[0];
 }
 
 export function highlightTrendMonth(columns, selectedMonth) {
@@ -54,9 +60,10 @@ export function renderTrend(view, {points, legend}, onMonth, selectedMonth) {
   const start = fullMonth.format(monthDate(points[0].month));
   const end = fullMonth.format(monthDate(points.at(-1).month));
   period.textContent = `${start} to ${end}`;
-  const step = scaleStep(Math.max(...points.map(point => point.cash)));
-  const upper = 4 * step;
-  scale.replaceChildren(...Array.from({length: 5}, (_, index) => node('span', '', ticks.format((4 - index) * step / 100))));
+  const {step, intervals, upper} = trendScale(Math.max(...points.map(point => point.cash)));
+  columns.style.setProperty('--trend-grid-step', `${100 / intervals}%`);
+  scale.replaceChildren(...Array.from({length: intervals + 1}, (_, index) =>
+    node('span', '', ticks.format((intervals - index) * step / 100))));
   legendNode.replaceChildren(...legend.map(name => {
     const item = node('li');
     const swatch = node('span', 'chart-swatch');

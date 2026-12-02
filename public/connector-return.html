@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ING approval · BankExpenses</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/connector-return.js"></script>
+</head>
+<body>
+  <main class="signin">
+    <section class="card">
+      <h1>ING approval</h1>
+      <p id="approval-status" role="status">Checking the approval address…</p>
+      <div id="approval-result" hidden>
+        <label class="field-label" for="approval-address">Approval address</label>
+        <div class="field-row">
+          <input id="approval-address" readonly>
+          <button id="copy-approval" type="button">Copy</button>
+        </div>
+      </div>
+      <p><a href="/">Back to BankExpenses</a></p>
+    </section>
+  </main>
+</body>
+</html>

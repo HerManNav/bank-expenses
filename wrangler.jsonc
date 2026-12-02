@@ -7,6 +7,6 @@
   "preview_urls": false,
   "observability": {"enabled": false},
   "build": {"command": "node tools/build-assets.mjs"},
-  "triggers": {"crons": ["0 0,23 * * *"]},
+  "triggers": {"crons": []},
   "d1_databases": [{"binding": "DB", "database_name": "bank-expenses", "database_id": "d58e052a-98d1-44bc-8971-ab0121069b80"}]
 }

@@ -12,11 +12,11 @@ const encoded = /^[A-Za-z0-9_-]{43}$/;
 const encoder = new TextEncoder();
 const base64 = {alphabet: 'base64url', omitPadding: true};
 
-function randomToken() {
+export function randomToken() {
   return crypto.getRandomValues(new Uint8Array(32)).toBase64(base64);
 }
 
-async function digest(value) {
+export async function digest(value) {
   return new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(value))).toHex();
 }
 
@@ -37,7 +37,24 @@ async function signingKey(secret) {
 }
 
 function owner(db) {
-  return db.prepare('SELECT credential_id, public_key, counter FROM owner_auth WHERE id = 1').first();
+  return db.prepare("SELECT 'owner' AS id, credential_id, public_key, counter FROM owner_auth WHERE id = 1").first();
+}
+
+export async function inviteGuest(db, origin) {
+  const code = randomToken();
+  const now = Date.now();
+  await db.batch([
+    db.prepare('DELETE FROM guest_invites WHERE expires <= ?').bind(now),
+    db.prepare('INSERT INTO guest_invites (token_hash, user_id, expires) VALUES (?, ?, ?)')
+      .bind(await digest(code), crypto.randomUUID(), now + 48 * 60 * 60_000),
+  ]);
+  return {url: `${origin}/#invite=${code}`};
+}
+
+async function guestInvitation(db, code) {
+  if (!encoded.test(typeof code === 'string' ? code : '')) return undefined;
+  return db.prepare('SELECT user_id, token_hash FROM guest_invites WHERE token_hash = ? AND expires > ?')
+    .bind(await digest(code), Date.now()).first();
 }
 
 function activeSetup(env) {
@@ -56,9 +73,10 @@ async function setupAllowed(env, code) {
 
 export async function signedIn(request, env) {
   const token = cookieValue(request, SESSION);
-  return encoded.test(token ?? '') && Boolean(await env.DB.prepare(
-    'SELECT 1 FROM auth_sessions WHERE token_hash = ? AND revoked = 0 AND expires > ?',
-  ).bind(await digest(token), Date.now()).first());
+  if (!encoded.test(token ?? '')) return undefined;
+  const session = await env.DB.prepare('SELECT user_id FROM auth_sessions WHERE token_hash = ? AND revoked = 0 AND expires > ?')
+    .bind(await digest(token), Date.now()).first();
+  return session?.user_id;
 }
 
 export async function signInMode(env) {
@@ -67,67 +85,92 @@ export async function signInMode(env) {
 }
 
 async function options(request, env) {
-  const {code} = await limitedJson(request, 512);
-  const register = !await owner(env.DB);
-  if (register && !await setupAllowed(env, code)) return {status: 403};
+  const {code, invite} = await limitedJson(request, 512);
+  const existing = await owner(env.DB);
+  const guest = invite === undefined ? undefined : await guestInvitation(env.DB, invite);
+  if (invite !== undefined && (!existing || !guest)) return {status: 403};
+  if (!existing && !await setupAllowed(env, code)) return {status: 403};
+  const mode = guest ? 'g' : existing ? 'a' : 'r';
+  const register = mode !== 'a';
   const rpID = new URL(env.APP_ORIGIN).hostname;
   const publicKey = register ? await generateRegistrationOptions({
-    rpID, rpName: 'BankExpenses', userName: 'owner', userDisplayName: 'BankExpenses owner',
+    rpID, rpName: 'BankExpenses', userName: guest ? `guest-${guest.user_id}` : 'owner',
+    userDisplayName: guest ? 'BankExpenses personal workspace' : 'BankExpenses owner',
+    ...(guest ? {userID: encoder.encode(guest.user_id)} : {}),
     attestationType: 'none', supportedAlgorithmIDs: [-7], timeout: CHALLENGE_SECONDS * 1000,
     authenticatorSelection: {residentKey: 'required', userVerification: 'required'},
   }) : await generateAuthenticationOptions({
     rpID, userVerification: 'required', timeout: CHALLENGE_SECONDS * 1000,
   });
-  const value = `${register ? 'r' : 'a'}.${publicKey.challenge}.${Date.now() + CHALLENGE_SECONDS * 1000}`;
-  const signature = new Uint8Array(await crypto.subtle.sign('HMAC', await signingKey(env.AUTH_KEY), encoder.encode(value)));
+  const value = `${mode}.${publicKey.challenge}.${Date.now() + CHALLENGE_SECONDS * 1000}`;
+  const signature = new Uint8Array(await crypto.subtle.sign('HMAC', await signingKey(env.AUTH_KEY), encoder.encode(`${value}.${guest?.user_id ?? ''}`)));
   return {body: {publicKey, register}, cookies: [
     cookie(CHALLENGE, `${value}.${signature.toBase64(base64)}`, CHALLENGE_SECONDS, 'Strict'),
   ]};
 }
 
-async function confirmedChallenge(request, env, register) {
+async function confirmedChallenge(request, env, modeExpected, userId = '') {
   const [mode, challenge, expires, signature, extra] = (cookieValue(request, CHALLENGE) ?? '').split('.');
-  if (mode !== (register ? 'r' : 'a') || !encoded.test(challenge ?? '') || !encoded.test(signature ?? '') ||
+  if (mode !== modeExpected || !encoded.test(challenge ?? '') || !encoded.test(signature ?? '') ||
       !/^\d{13}$/.test(expires ?? '') || Number(expires) <= Date.now() || extra !== undefined) return null;
   const valid = await crypto.subtle.verify('HMAC', await signingKey(env.AUTH_KEY),
-    Uint8Array.fromBase64(signature, base64), encoder.encode(`${mode}.${challenge}.${expires}`));
+    Uint8Array.fromBase64(signature, base64), encoder.encode(`${mode}.${challenge}.${expires}.${userId}`));
   return valid ? challenge : null;
 }
 
 async function verify(request, env) {
-  const {response, code} = await limitedJson(request, 24_000);
-  const existing = await owner(env.DB);
-  const expectedChallenge = await confirmedChallenge(request, env, !existing);
-  if (!expectedChallenge || !response || (!existing && !await setupAllowed(env, code))) return {status: 403};
+  const {response, code, invite} = await limitedJson(request, 24_000);
+  if (typeof response?.id !== 'string' || response.id.length > 1024) return {status: 403};
+  const existingOwner = await owner(env.DB);
+  const guest = invite === undefined ? undefined : await guestInvitation(env.DB, invite);
+  if (invite !== undefined && (!existingOwner || !guest)) return {status: 403};
+  if (!existingOwner && !await setupAllowed(env, code)) return {status: 403};
+  const mode = guest ? 'g' : existingOwner ? 'a' : 'r';
+  const expectedChallenge = await confirmedChallenge(request, env, mode, guest?.user_id);
+  if (!expectedChallenge) return {status: 403};
 
   const expected = {response, expectedChallenge, expectedOrigin: env.APP_ORIGIN,
     expectedRPID: new URL(env.APP_ORIGIN).hostname, requireUserVerification: true};
-  let enrollment;
-  if (existing) {
-    if (response.id !== existing.credential_id) return {status: 403};
+  let userId = guest?.user_id ?? 'owner';
+  const enrollment = [];
+  if (mode === 'a') {
+    const existing = response.id === existingOwner.credential_id ? existingOwner : await env.DB.prepare(
+      'SELECT id, credential_id, public_key, counter FROM guest_auth WHERE credential_id = ?',
+    ).bind(response.id).first();
+    if (!existing) return {status: 403};
+    userId = existing.id;
     const result = await verifyAuthenticationResponse({...expected, credential: {
       id: existing.credential_id, publicKey: Uint8Array.fromBase64(existing.public_key), counter: existing.counter,
     }});
     if (!result.verified) return {status: 403};
-    const updated = await env.DB.prepare(
-      'UPDATE owner_auth SET counter = ? WHERE id = 1 AND counter = ?',
-    ).bind(result.authenticationInfo.newCounter, existing.counter).run();
+    const isOwner = userId === 'owner';
+    const updated = await env.DB.prepare(`UPDATE ${isOwner ? 'owner_auth' : 'guest_auth'} SET counter = ? WHERE id = ? AND counter = ?`)
+      .bind(result.authenticationInfo.newCounter, isOwner ? 1 : userId, existing.counter).run();
     if (updated.meta.changes !== 1) return {status: 403};
   } else {
     const result = await verifyRegistrationResponse({...expected, supportedAlgorithmIDs: [-7]});
     if (!result.verified) return {status: 403};
     const {id, publicKey, counter} = result.registrationInfo.credential;
-    enrollment = env.DB.prepare(
-      'INSERT INTO owner_auth (id, credential_id, public_key, counter) VALUES (1, ?, ?, ?)',
-    ).bind(id, publicKey.toBase64(), counter);
+    if (guest) {
+      if (id === existingOwner.credential_id) return {status: 403};
+      enrollment.push(
+        env.DB.prepare('INSERT INTO guest_auth (id, credential_id, public_key, counter) VALUES (?, ?, ?, ?)')
+          .bind(userId, id, publicKey.toBase64(), counter),
+        env.DB.prepare('INSERT INTO guest_sync_state (id) VALUES (?)').bind(userId),
+        env.DB.prepare('DELETE FROM guest_invites WHERE token_hash = ?').bind(guest.token_hash),
+      );
+    } else {
+      enrollment.push(env.DB.prepare('INSERT INTO owner_auth (id, credential_id, public_key, counter) VALUES (1, ?, ?, ?)')
+        .bind(id, publicKey.toBase64(), counter));
+    }
   }
 
   // The unique challenge constraint consumes it even when a session is signed out.
   const token = randomToken();
   const cleanup = env.DB.prepare('DELETE FROM auth_sessions WHERE expires <= ?').bind(Date.now());
-  const session = env.DB.prepare('INSERT INTO auth_sessions (token_hash, challenge, expires) VALUES (?, ?, ?)')
-    .bind(await digest(token), expectedChallenge, Date.now() + SESSION_SECONDS * 1000);
-  await env.DB.batch(enrollment ? [enrollment, cleanup, session] : [cleanup, session]);
+  const session = env.DB.prepare('INSERT INTO auth_sessions (token_hash, challenge, expires, user_id) VALUES (?, ?, ?, ?)')
+    .bind(await digest(token), expectedChallenge, Date.now() + SESSION_SECONDS * 1000, userId);
+  await env.DB.batch([...enrollment, cleanup, session]);
   return {cookies: [cookie(SESSION, token, SESSION_SECONDS, 'Lax'), cookie(CHALLENGE, '', 0, 'Strict')]};
 }
 

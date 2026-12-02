@@ -3,6 +3,8 @@ const input = document.getElementById('setup-code');
 const note = document.getElementById('signin-note');
 const status = document.getElementById('signin-status');
 const submit = document.getElementById('submit');
+const invite = new URLSearchParams(location.hash.slice(1)).get('invite') ?? undefined;
+if (invite) history.replaceState(null, '', '/');
 
 async function post(operation, body) {
   const response = await fetch(`/auth/passkey/${operation}`, {
@@ -19,11 +21,12 @@ if (document.body.dataset.mode !== 'locked') {
   if (!credentials?.parseCreationOptionsFromJSON || !credentials.parseRequestOptionsFromJSON) {
     note.textContent = 'Open BankExpenses in a current browser with passkey support.';
   } else {
-    note.textContent = setup ? 'Create your personal passkey using the code from the Windows launcher.'
+    note.textContent = invite ? 'Create a passkey for your private BankExpenses workspace.'
+      : setup ? 'Create your personal passkey using the code from the Windows launcher.'
       : 'Use your passkey to open your spending summary.';
     document.getElementById('setup').hidden = !setup;
     input.required = setup;
-    if (setup) submit.textContent = 'Create my passkey';
+    if (setup || invite) submit.textContent = 'Create my passkey';
     form.hidden = false;
     submit.disabled = false;
     form.addEventListener('submit', async event => {
@@ -32,11 +35,11 @@ if (document.body.dataset.mode !== 'locked') {
       status.textContent = 'Waiting for passkey confirmation…';
       const code = setup ? input.value.trim() : undefined;
       try {
-        const {publicKey, register} = await post('options', {code});
+        const {publicKey, register} = await post('options', {code, invite});
         const passkey = register
           ? await navigator.credentials.create({publicKey: credentials.parseCreationOptionsFromJSON(publicKey)})
           : await navigator.credentials.get({publicKey: credentials.parseRequestOptionsFromJSON(publicKey)});
-        await post('verify', {response: passkey, code});
+        await post('verify', {response: passkey, code, invite});
         input.value = '';
         location.replace('/');
       } catch (error) {

@@ -1,7 +1,9 @@
 import { banking, limitedJson } from './banking.js';
-import { AppError, lease, readVault, vaultKey, writeVault } from './vault.js';
+import { AppError, vaultKey } from './vault.js';
 import { madrid, sync, validMonth } from './sync.js';
-import { passkey, signedIn, signInMode } from './auth.js';
+import { inviteGuest, passkey, signedIn, signInMode } from './auth.js';
+import { connectorRequest, grantSync } from './connector.js';
+import { workspace } from './workspace.js';
 import { categoryRule } from '../public/categories.js';
 import { reportRows, reviewCategory, reviewTransfer } from './transfers.js';
 import { assets } from './assets.generated.js';
@@ -20,63 +22,62 @@ function page(asset, method, content = asset[1]) {
   });
 }
 
-async function callback(env, key, url) {
-  return lease(env.DB, async () => {
-    const pending = await readVault(env.DB, key, 'pending');
+async function callback(env, store, url) {
+  return store.lease(async () => {
+    const pending = await store.read('pending');
     const codes = url.searchParams.getAll('code');
     const states = url.searchParams.getAll('state');
     if (!pending || states.length !== 1 || states[0] !== pending.state || Date.now() - pending.created > 900_000 ||
         codes.length !== 1 || !codes[0] || codes[0].length > 4096 || url.searchParams.has('error'))
       return jump('/?approval=retry');
-    await env.DB.prepare('DELETE FROM vault WHERE name = ?').bind('pending').run();
+    await store.clear('pending');
     const client = await banking(env);
     await client.check();
-    const previous = await readVault(env.DB, key, 'connection');
+    const previous = await store.read('connection');
     const connection = await client.finish(codes[0], pending.bank, previous);
     const extendedHistory = pending.extendedHistory === true;
-    await writeVault(env.DB, key, 'connection', {...connection, extendedHistory});
+    await store.write('connection', {...connection, extendedHistory});
     return jump(extendedHistory ? '/?approval=history' : '/?approval=connected');
   });
 }
 
-async function api(request, env, url) {
+async function api(request, env, url, userId) {
   const {pathname: path} = url;
   const method = request.method;
   if (method === 'POST' && request.headers.get('origin') !== env.APP_ORIGIN) return text('Invalid request origin.', 403);
   if (!['GET', 'POST'].includes(method)) return text('Method not allowed.', 405);
-  const key = await vaultKey(env);
-  if (path === '/auth/callback' && method === 'GET') return callback(env, key, url);
+  const key = await vaultKey(env, userId);
+  const store = workspace(env.DB, key, userId);
+  if (path === '/auth/callback' && method === 'GET' && store.owner) return callback(env, store, url);
   if (path === '/api/status' && method === 'GET') {
     const [connection, registry, months] = await Promise.all([
-      readVault(env.DB, key, 'connection'),
-      env.DB.prepare('SELECT last_sync, status, nightly FROM sync_state WHERE id = 1').first(),
-      env.DB.prepare('SELECT month FROM months ORDER BY month DESC').all(),
+      store.read('connection'), store.state(), store.months(),
     ]);
     return json({expires: connection?.expires ?? null, lastSync: registry.last_sync, status: registry.status,
-      nightly: Boolean(registry.nightly), months: months.results.map(item => item.month),
-      callback: `${env.APP_ORIGIN}/auth/callback`});
+      connector: !store.owner, months, callback: `${env.APP_ORIGIN}${store.callbackPath}`});
   }
   if (path === '/api/month' && method === 'GET') {
     const month = url.searchParams.get('month');
     if (!validMonth(month)) throw new AppError('Choose a valid month.');
-    const stored = await env.DB.prepare('SELECT s.last_sync, m.payload FROM sync_state s LEFT JOIN months m ON m.month = ? WHERE s.id = 1')
-      .bind(month).first();
+    const stored = await store.snapshot(month);
     if (url.searchParams.has('revision') && url.searchParams.get('revision') !== stored.last_sync)
       return json({error: 'A new sync finished. Reload the page before downloading the workbook.'}, 409);
-    const rows = stored.payload ? await reportRows(env.DB, key, month, stored.payload) : [];
+    const rows = stored.payload ? await reportRows(store, month, stored.payload) : [];
     return json(rows);
   }
-  if (path === '/api/connect' && method === 'POST') {
-    return lease(env.DB, async () => {
+  if (path === '/api/invite' && method === 'POST' && store.owner) return json(await inviteGuest(env.DB, env.APP_ORIGIN));
+  if (path === '/api/connector-grant' && method === 'POST' && !store.owner) return json(await grantSync(env.DB, userId));
+  if (path === '/api/connect' && method === 'POST' && store.owner) {
+    return store.lease(async () => {
       const client = await banking(env);
       await client.check();
       const state = crypto.randomUUID();
       const {url, bank} = await client.start(state);
-      await writeVault(env.DB, key, 'pending', {state, bank, extendedHistory: true, created: Date.now()});
+      await store.write('pending', {state, bank, extendedHistory: true, created: Date.now()});
       return json({url});
     });
   }
-  if (path === '/api/sync' && method === 'POST') {
+  if (path === '/api/sync' && method === 'POST' && store.owner) {
     const input = request.body ? await limitedJson(request, 512) : {};
     return json(await sync(env, key, null, banking, {
       refreshHistory: input?.refreshHistory === true, extendedHistory: input?.extendedHistory === true,
@@ -88,16 +89,16 @@ async function api(request, env, url) {
         !Number.isSafeInteger(input.index) || input.index < 0) throw new AppError('Choose a transaction in this month.');
     if (path === '/api/category-review') {
       if (input.category !== null && !categoryRule(input.category)) throw new AppError('Choose a category from the list.');
-      return json(await reviewCategory(env.DB, key, input));
+      return json(await reviewCategory(store, input));
     }
     if (![null, true, false].includes(input.decision)) throw new AppError('Choose a transfer decision.');
-    return json(await reviewTransfer(env.DB, key, input));
+    return json(await reviewTransfer(store, input));
   }
-  if (path === '/api/nightly' && method === 'POST') {
+  if (path === '/api/nightly' && method === 'POST' && store.owner && env.ENABLE_NIGHTLY_SYNC === 'true') {
     const {enabled} = await limitedJson(request, 512);
     if (typeof enabled !== 'boolean') throw new AppError('Choose whether to enable nightly updates.');
     if (enabled) {
-      const connection = await readVault(env.DB, key, 'connection');
+      const connection = await store.read('connection');
       const state = await env.DB.prepare('SELECT last_sync FROM sync_state WHERE id = 1').first();
       if (!connection || Date.parse(connection.expires) <= Date.now() || !state.last_sync)
         throw new AppError('Connect ING and complete a successful sync first.');
@@ -123,23 +124,40 @@ export default {
         for (const header of cookies ?? []) response.headers.append('set-cookie', header);
         return response;
       }
+      if (path.startsWith('/connector/')) {
+        const {status, body} = await connectorRequest(request, env, path);
+        return status ? json({error: 'The sync code is invalid or expired.'}, status) : json(body);
+      }
       if (read && ['/styles.css', '/signin.js', '/privacy.html'].includes(path)) return page(assets.get(path), method);
       if (!env.AUTH_KEY) return text('Access required.', 403);
-      if (!await signedIn(request, env)) {
+      const userId = await signedIn(request, env);
+      if (!userId) {
         if (path !== '/' || !read) return text('Access required.', 403);
         const asset = assets.get('/signin.html');
         return page(asset, method, asset[1].replace('data-mode="locked"', `data-mode="${await signInMode(env)}"`));
       }
-      if (path.startsWith('/api/') || path === '/auth/callback') return await api(request, env, url);
+      if (path.startsWith('/api/') || path === '/auth/callback') return await api(request, env, url, userId);
       if (!read) return text('Method not allowed.', 405);
+      if (path.startsWith('/auth/local/')) {
+        if (userId === 'owner' || path !== `/auth/local/${userId}`) return text('Access required.', 403);
+        return page(assets.get('/connector-return.html'), method);
+      }
+      if (path === '/bank-connector.mjs') {
+        if (userId === 'owner') return text('Not found.', 404);
+        const [, source] = assets.get(path);
+        return new Response(method === 'HEAD' ? null : source.replaceAll('__BANK_EXPENSES_ORIGIN__', url.origin),
+          {headers: {...security, 'content-type': 'text/javascript; charset=utf-8',
+            'content-disposition': 'attachment; filename="bank-connector.mjs"'}});
+      }
       const asset = assets.get(path);
-      return asset && path !== '/signin.html' ? page(asset, method) : text('Not found.', 404);
+      return asset && !['/signin.html', '/connector-return.html'].includes(path) ? page(asset, method) : text('Not found.', 404);
     } catch (error) {
       if (url.pathname === '/auth/callback') return jump('/?approval=retry');
       return json({error: error instanceof AppError ? error.message : 'BankExpenses could not finish this action.'}, error instanceof AppError ? 400 : 500);
     }
   },
   async scheduled(controller, env) {
+    if (env.ENABLE_NIGHTLY_SYNC !== 'true') return;
     if (madrid(controller.scheduledTime).hour !== 1) return;
     // Expose only a fixed job error in Cloudflare's invocation status.
     try { await sync(env, await vaultKey(env), controller.scheduledTime); }

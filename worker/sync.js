@@ -1,5 +1,6 @@
 import { banking } from './banking.js';
-import { AppError, lease, readVault, seal, unseal } from './vault.js';
+import { AppError } from './vault.js';
+import { workspace } from './workspace.js';
 import { transferEvidence } from './transfers.js';
 
 const local = new Intl.DateTimeFormat('en-GB', {
@@ -55,84 +56,82 @@ export function collect(pages, start, end, collected = new Map(), repeated = new
 }
 
 export async function sync(env, key, scheduledTime = null, clientFactory = banking, {refreshHistory, extendedHistory} = {}) {
-  const db = env.DB;
+  const store = workspace(env.DB, key);
   const period = madrid(scheduledTime ?? Date.now());
   if (scheduledTime !== null && period.hour !== 1) return;
-  return lease(db, async token => {
-    const state = await db.prepare('SELECT last_sync, last_day, nightly FROM sync_state WHERE id = 1').first();
+  return store.lease(async token => {
+    const state = await store.state();
     if (scheduledTime !== null && (!state.nightly || state.last_day === period.day)) return;
     try {
-      const connection = await readVault(db, key, 'connection');
+      const connection = await store.read('connection');
       if (!connection) throw new AppError('Connect ING before syncing.');
       if (Date.parse(connection.expires) <= Date.now()) throw new AppError('Your consent expired. Renew it from Connect ING.');
       if (extendedHistory && !connection.extendedHistory) throw new AppError('Approve older history in Connect ING first.');
-      const today = new Date().toISOString().slice(0, 10);
-      const previous = state.last_sync?.slice(0, 10);
-      const historyStart = Date.parse(today) - (extendedHistory ? 365 : 90) * 86_400_000;
-      const normalStart = previous ? Date.parse(previous) - 7 * 86_400_000 : historyStart;
-      const start = extendedHistory ? historyStart : refreshHistory ? Math.min(historyStart, normalStart) : normalStart;
-      const from = new Date(start).toISOString().slice(0, 10);
+      const {from, today, until} = importWindow(state.last_sync, {refreshHistory, extendedHistory});
       const client = await clientFactory(env);
       await client.check();
       const collected = new Map();
       const repeated = new Map();
-      for await (const page of client.pages(connection.uid, from, previous && !extendedHistory ? today : null))
+      for await (const page of client.pages(connection.uid, from, until))
         collect(page, from, today, collected, repeated);
 
-      const existing = await db.prepare('SELECT month, payload FROM months WHERE month >= ? AND month <= ?')
-        .bind(from.slice(0, 7), today.slice(0, 7)).all();
-      const months = new Map(await Promise.all(existing.results.map(async ({month, payload}) =>
-        [month, new Map(await unseal(key, `month:${month}`, payload))])));
-      // Remove matched IDs in the overlap before adding corrected booking dates.
-      const changed = new Set();
-      const movedCategories = new Map();
-      for (const [month, entries] of months) {
-        for (const [id, archived] of entries) {
-          const record = collected.get(id);
-          if (!record || record[0].startsWith(month)) continue;
-          const previousCategory = archived[4]?.category;
-          if (previousCategory) movedCategories.set(id, previousCategory);
-          entries.delete(id);
-          changed.add(month);
-        }
-      }
-      for (const [id, record] of collected) {
-        const month = record[0].slice(0, 7);
-        if (!months.has(month)) months.set(month, new Map());
-        const entries = months.get(month);
-        const previousRecord = entries.get(id);
-        const previousEvidence = previousRecord?.[4];
-        if (!record[4] && (previousEvidence?.internal || previousEvidence?.transfer) &&
-            JSON.stringify(previousRecord.slice(0, 4)) === JSON.stringify(record))
-          record[4] = {internal: previousEvidence.internal, transfer: previousEvidence.transfer};
-        const category = previousEvidence?.category ?? movedCategories.get(id);
-        if (category) record[4] = {...record[4], category};
-        if (JSON.stringify(previousRecord) !== JSON.stringify(record)) {
-          entries.set(id, record);
-          changed.add(month);
-        }
-      }
-      const inserts = await Promise.all([...changed].map(async month => {
-        const entries = months.get(month);
-        if (!entries.size) return db.prepare('DELETE FROM months WHERE month = ? AND EXISTS (SELECT 1 FROM sync_state WHERE id = 1 AND lease = ?)').bind(month, token);
-        return db.prepare(`INSERT INTO months SELECT ?, ? WHERE EXISTS (SELECT 1 FROM sync_state WHERE id = 1 AND lease = ?)
-          ON CONFLICT(month) DO UPDATE SET payload = excluded.payload`).bind(month, await seal(key, `month:${month}`, [...entries]), token);
-      }));
-      let status = 'Transactions updated.';
-      if (extendedHistory) {
-        let earliest;
-        for (const [date] of collected.values()) if (!earliest || date < earliest) earliest = date;
-        status = earliest ? `Transactions imported. Earliest transaction returned: ${earliest}.` :
-          'ING returned no transactions for this history import.';
-      }
-      const results = await db.batch([...inserts, db.prepare('UPDATE sync_state SET last_sync = ?, last_day = ?, status = ? WHERE id = 1 AND lease = ?')
-        .bind(new Date().toISOString(), period.day, status, token)]);
-      if (!results.at(-1).meta.changes) throw new AppError('The sync window ended. The previous report is still available.');
-      return {message: status};
+      return await mergeTransactions(store, token, collected, from, today, period.day, extendedHistory);
     } catch (error) {
       const message = error instanceof AppError ? error.message : 'Sync failed. The previous report is still available.';
-      await db.prepare('UPDATE sync_state SET status = ? WHERE id = 1 AND lease = ?').bind(message, token).run();
+      await store.failure(message, token);
       throw new AppError(message);
     }
   });
+}
+
+export function importWindow(lastSync, {refreshHistory, extendedHistory} = {}, now = new Date()) {
+  const today = now.toISOString().slice(0, 10);
+  const previous = lastSync?.slice(0, 10);
+  const historyStart = Date.parse(today) - (extendedHistory ? 365 : 90) * 86_400_000;
+  const normalStart = previous ? Date.parse(previous) - 7 * 86_400_000 : historyStart;
+  const start = extendedHistory ? historyStart : refreshHistory ? Math.min(historyStart, normalStart) : normalStart;
+  return {from: new Date(start).toISOString().slice(0, 10), today, until: previous && !extendedHistory ? today : null};
+}
+
+export async function mergeTransactions(store, token, collected, from, today, day, extendedHistory, connection) {
+  const months = await store.readRange(from.slice(0, 7), today.slice(0, 7));
+  // Remove matched IDs in the overlap before adding corrected booking dates.
+  const changed = new Set();
+  const movedCategories = new Map();
+  for (const [month, entries] of months) {
+    for (const [id, archived] of entries) {
+      const record = collected.get(id);
+      if (!record || record[0].startsWith(month)) continue;
+      const previousCategory = archived[4]?.category;
+      if (previousCategory) movedCategories.set(id, previousCategory);
+      entries.delete(id);
+      changed.add(month);
+    }
+  }
+  for (const [id, record] of collected) {
+    const month = record[0].slice(0, 7);
+    if (!months.has(month)) months.set(month, new Map());
+    const entries = months.get(month);
+    const previousRecord = entries.get(id);
+    const previousEvidence = previousRecord?.[4];
+    if (!record[4] && (previousEvidence?.internal || previousEvidence?.transfer) &&
+        JSON.stringify(previousRecord.slice(0, 4)) === JSON.stringify(record))
+      record[4] = {internal: previousEvidence.internal, transfer: previousEvidence.transfer};
+    const category = previousEvidence?.category ?? movedCategories.get(id);
+    if (category) record[4] = {...record[4], category};
+    if (JSON.stringify(previousRecord) !== JSON.stringify(record)) {
+      entries.set(id, record);
+      changed.add(month);
+    }
+  }
+  let status = 'Transactions updated.';
+  if (extendedHistory) {
+    let earliest;
+    for (const [date] of collected.values()) if (!earliest || date < earliest) earliest = date;
+    status = earliest ? `Transactions imported. Earliest transaction returned: ${earliest}.` :
+      'ING returned no transactions for this history import.';
+  }
+  await store.commit(new Map([...changed].map(month => [month, months.get(month)])), token,
+    new Date().toISOString(), day, status, connection);
+  return {message: status};
 }

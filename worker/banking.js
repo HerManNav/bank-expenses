@@ -9,18 +9,26 @@ const bankName = /^ING(?: (?:Bank|Direct))?$/i;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const encode = data => data.toBase64({alphabet: 'base64url', omitPadding: true});
 
-export async function banking(env) {
+export async function banking(env, redirectUrl = `${env.APP_ORIGIN}/auth/callback`) {
   if (!uuid.test(env.ENABLE_BANKING_APP_ID ?? '')) throw new AppError('Set the Enable Banking application ID first.');
   const pem = env.ENABLE_BANKING_PRIVATE_KEY ?? '';
   if (!pem.trim().startsWith('-----BEGIN PRIVATE KEY-----')) throw new AppError('Set the Enable Banking PKCS#8 private key as a Worker secret.');
   const key = await crypto.subtle.importKey('pkcs8', Uint8Array.fromBase64(pem.replace(/-----[^-]+-----|\s/g, '')),
     {name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256'}, false, ['sign']);
-  const started = Math.floor(Date.now() / 1000);
   const head = {typ: 'JWT', alg: 'RS256', kid: env.ENABLE_BANKING_APP_ID};
-  const claims = {iss: 'enablebanking.com', aud: 'api.enablebanking.com', iat: started, exp: started + 300};
-  const content = [head, claims].map(part => encode(encoder.encode(JSON.stringify(part)))).join('.');
-  const signature = new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, encoder.encode(content)));
-  const authorization = `Bearer ${content}.${encode(signature)}`;
+  let token;
+  let expiry = 0;
+
+  async function authorization() {
+    const now = Math.floor(Date.now() / 1000);
+    if (now < expiry - 30) return token;
+    const claims = {iss: 'enablebanking.com', aud: 'api.enablebanking.com', iat: now, exp: now + 300};
+    const content = [head, claims].map(part => encode(encoder.encode(JSON.stringify(part)))).join('.');
+    const signature = new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, encoder.encode(content)));
+    token = `Bearer ${content}.${encode(signature)}`;
+    expiry = claims.exp;
+    return token;
+  }
 
   async function request(method, path, query, body) {
     const allowed = method === 'GET' && (path === '/application' || path === '/aspsps' || endpoint.test(path)) ||
@@ -28,7 +36,7 @@ export async function banking(env) {
     if (!allowed) throw new AppError('BankExpenses only allows account information requests.');
     const url = new URL(API + path);
     if (query) url.search = new URLSearchParams(query);
-    const headers = {authorization, accept: 'application/json'};
+    const headers = {authorization: await authorization(), accept: 'application/json'};
     if (body) headers['content-type'] = 'application/json';
     let response;
     try { response = await fetch(url, {method, headers, body: body && JSON.stringify(body), redirect: 'manual', signal: AbortSignal.timeout(20_000)}); }
@@ -44,7 +52,7 @@ export async function banking(env) {
   async function check() {
     const app = await request('GET', '/application');
     if (app.environment !== 'PRODUCTION' || app.active !== true || JSON.stringify(app.services) !== '["AIS"]') throw new AppError(scopeError);
-    if (JSON.stringify(app.redirect_urls) !== JSON.stringify([`${env.APP_ORIGIN}/auth/callback`]))
+    if (JSON.stringify(app.redirect_urls) !== JSON.stringify([redirectUrl]))
       throw new AppError('Register only the exact callback URL shown in Connect ING.');
   }
 
@@ -59,7 +67,7 @@ export async function banking(env) {
       if (!Number.isSafeInteger(duration) || duration <= 0) throw new AppError('ING did not offer a valid consent period.');
       const {url} = await request('POST', '/auth', null, {
         aspsp: {name: bank.name, country: 'ES'}, psu_type: 'personal', state,
-        redirect_url: `${env.APP_ORIGIN}/auth/callback`, access: {
+        redirect_url: redirectUrl, access: {
           valid_until: new Date(Date.now() + duration * 1000).toISOString(),
           transactions: true, balances: false, transactions_extended_history: extendedHistory,
         },

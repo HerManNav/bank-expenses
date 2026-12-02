@@ -16,6 +16,7 @@
       </div>
       <div class="top-actions">
         <button id="open-connect">Connect ING</button>
+        <button id="open-invite" type="button" hidden>Invite someone</button>
         <button id="sign-out">Sign out</button>
       </div>
     </header>
@@ -23,9 +24,7 @@
     <section class="metrics" aria-label="Bank sync status">
       <div class="metric"><span>ING connection</span><strong id="connection">Loading…</strong></div>
       <div class="metric"><span>Last bank sync</span><strong id="last-sync">Loading…</strong></div>
-      <div class="metric"><span>Nightly updates</span><strong id="nightly">Loading…</strong></div>
     </section>
-    <p id="status" class="status" aria-live="polite" role="status"></p>
 
     <div class="workspace">
       <section class="card spending" aria-labelledby="spending-title">
@@ -54,46 +53,15 @@
           <ul id="category-transactions" class="transaction-list"></ul>
           <button id="show-category-rows" class="subtle" type="button" hidden>Show more transactions</button>
         </section>
-        <section class="charge-review" aria-labelledby="review-title">
-          <header class="review-heading">
-            <div>
-              <h3 id="review-title">Review charges</h3>
-              <p id="review-summary-status" aria-live="polite">Loading charges…</p>
-            </div>
-            <button id="open-review" type="button" class="subtle" aria-controls="review-panel" hidden>Show review</button>
-            <button id="close-review" type="button" class="subtle icon-close" aria-label="Close charge review" aria-controls="review-panel">×</button>
-          </header>
-          <div id="review-panel">
-            <div class="review-controls">
-              <label for="review-filter" class="visually-hidden">Show transactions</label>
-              <select id="review-filter">
-                <option value="all">All charges</option>
-                <option value="uncategorized">Needs review</option>
-                <option value="possible">Possible transfers</option>
-                <option value="internal">Internal transfers</option>
-              </select>
-              <button id="refresh-history" type="button">Refresh recent history</button>
-            </div>
-            <p id="transferred" class="review-note"></p>
-            <p id="pending-transfers" class="review-note"></p>
-            <p id="review-status" class="status" role="status" aria-live="polite"></p>
-            <p id="review-empty" hidden></p>
-            <ul id="review-rows" class="transaction-list"></ul>
-            <button id="show-review-rows" class="subtle" type="button" hidden>Show more transactions</button>
-          </div>
-        </section>
+        <button id="open-review" type="button" class="subtle" aria-haspopup="dialog" disabled>Review charges <span id="review-count" hidden></span></button>
       </section>
 
-      <aside class="card controls" aria-label="Workbook and automation controls">
+      <aside class="card controls" aria-label="Workbook and sync controls">
         <h2>Excel workbook</h2>
         <p>Monthly Summary and Transactions</p>
         <button id="download" class="primary" disabled>Download Excel</button>
-        <button id="sync" disabled>Sync now</button>
-        <div class="automation">
-          <h3>Automation</h3>
-          <p>Runs nightly at 01:00 Madrid time.</p>
-          <button id="schedule" disabled>Enable nightly updates</button>
-        </div>
+        <button id="sync" type="button" aria-live="polite" disabled>Sync now</button>
+        <p id="status" class="sync-note" aria-live="polite" role="status"></p>
       </aside>
     </div>
     <section class="card trend-panel" id="trend-panel" aria-labelledby="trend-title">
@@ -136,6 +104,65 @@
     <div class="dialog-actions">
       <button data-close="connect-dialog">Close</button>
       <button id="authorize" class="primary" disabled>Open ING approval</button>
+    </div>
+  </dialog>
+  <dialog id="review-dialog" class="review-dialog" aria-labelledby="review-title">
+    <header class="review-heading">
+      <div>
+        <h2 id="review-title">Review charges</h2>
+        <p id="review-summary-status" aria-live="polite"></p>
+      </div>
+      <button id="close-review" type="button" class="subtle icon-close" aria-label="Close charge review" data-close="review-dialog">×</button>
+    </header>
+    <div class="review-controls">
+      <label for="review-filter" class="visually-hidden">Show transactions</label>
+      <select id="review-filter">
+        <option value="all">Needs review and internal transfers</option>
+        <option value="uncategorized">Needs review</option>
+        <option value="internal">Internal transfers</option>
+      </select>
+      <button id="refresh-history" type="button">Refresh recent history</button>
+    </div>
+    <p id="transferred" class="review-note"></p>
+    <p id="pending-transfers" class="review-note"></p>
+    <p id="review-status" class="status" role="status" aria-live="polite"></p>
+    <p id="review-empty" hidden></p>
+    <ul id="review-rows" class="transaction-list"></ul>
+    <button id="show-review-rows" class="subtle" type="button" hidden>Show more transactions</button>
+  </dialog>
+
+  <dialog id="invite-dialog" aria-labelledby="invite-title">
+    <h2 id="invite-title">Invite someone</h2>
+    <p>This link lets one person create a passkey for their own workspace. It expires in 48 hours.</p>
+    <label class="field-label" for="invite-link">Invitation link</label>
+    <div class="field-row"><input id="invite-link" readonly><button id="copy-invite" type="button" disabled>Copy</button></div>
+    <p id="invite-status" role="status" aria-live="polite"></p>
+    <div class="dialog-actions">
+      <button data-close="invite-dialog">Close</button>
+      <button id="generate-invite" class="primary" type="button">Create invite</button>
+    </div>
+  </dialog>
+
+  <dialog id="connector-dialog" aria-labelledby="connector-title">
+    <h2 id="connector-title">Sync ING from your computer</h2>
+    <details id="connector-setup" class="connection-setup">
+      <summary>First-time setup</summary>
+      <ol class="connect-steps">
+        <li>Create a restricted Production application in <a href="https://enablebanking.com/cp/applications" target="_blank" rel="noopener noreferrer">your Enable Banking Control Panel</a>. Select Account Information (AIS), generate a key, and save the private key file on this computer.</li>
+        <li>Register the redirect URL below and activate the application by linking your own personal ING account.</li>
+        <li>Install <a href="https://nodejs.org/en/download" target="_blank" rel="noopener noreferrer">Node.js 24 or later</a> and <a href="/bank-connector.mjs" download>download the BankExpenses connector</a>.</li>
+      </ol>
+      <label class="field-label" for="connector-callback">Allowed redirect URL</label>
+      <div class="field-row"><input id="connector-callback" readonly><button id="copy-connector-callback" type="button">Copy</button></div>
+    </details>
+    <p>Run <code>node bank-connector.mjs</code> from the download folder and paste the sync code below. The connector guides you through ING approval on the first run. Your Enable Banking private key stays on your computer.</p>
+    <label class="field-label" for="connector-code">Sync code</label>
+    <div class="field-row"><input id="connector-code" readonly><button id="copy-connector-code" type="button" disabled>Copy</button></div>
+    <p id="connector-status" role="status" aria-live="polite"></p>
+    <div class="dialog-actions">
+      <button data-close="connector-dialog">Close</button>
+      <button id="reload-connector" type="button">Check import</button>
+      <button id="generate-connector" class="primary" type="button">Get sync code</button>
     </div>
   </dialog>
 </body>
