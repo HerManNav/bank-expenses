@@ -2,14 +2,14 @@ import { AppError, lease, readVault, seal, unseal, vaultKey, vaultWrite, writeVa
 
 export const guestId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const accountPrefix = 'workspace:';
-const mainWorkspaceName = 'Main workspace';
+const mainAccountName = 'Main account';
 const mainWorkspaceId = userId => `main:${userId}`;
 
 export function workspace(db, key, scope = 'owner') {
   const owner = scope === 'owner';
   const additional = scope.startsWith(accountPrefix);
   const id = owner ? 1 : additional ? scope.slice(accountPrefix.length) : scope;
-  if (!owner && !guestId.test(id)) throw new AppError('Invalid workspace.');
+  if (!owner && !guestId.test(id)) throw new AppError('Invalid account.');
   const prefix = owner ? '' : additional ? `${scope}:` : `guest:${id}:`;
   const table = owner ? 'sync_state' : additional ? 'account_workspaces' : 'guest_sync_state';
   const activeLease = `EXISTS (SELECT 1 FROM ${table} WHERE id = ? AND lease = ?)`;
@@ -67,18 +67,26 @@ export function workspace(db, key, scope = 'owner') {
 }
 
 export async function ownedWorkspace(db, userId, id) {
-  if (typeof id !== 'string' || !guestId.test(id)) throw new AppError('Choose an available workspace.');
+  if (typeof id !== 'string' || !guestId.test(id)) throw new AppError('Choose an available account.');
   const stored = await db.prepare('SELECT id FROM account_workspaces WHERE user_id = ? AND id = ?').bind(userId, id).first();
-  if (!stored) throw new AppError('Choose an available workspace.');
+  if (!stored) throw new AppError('Choose an available account.');
   return accountPrefix + stored.id;
+}
+
+function firstAccountName(registry, userId) {
+  const saved = registry.find(item => item.id === mainWorkspaceId(userId));
+  if (saved) return saved.name;
+  const names = new Set(registry.map(item => item.name.toLowerCase()));
+  let name = mainAccountName;
+  for (let count = 2; names.has(name.toLowerCase()); count++) name = `${mainAccountName} (${count})`;
+  return name;
 }
 
 export async function listWorkspaces(db, userId) {
   const {results} = await db.prepare('SELECT id, name FROM account_workspaces WHERE user_id = ? ORDER BY name')
     .bind(userId).all();
   const primaryId = mainWorkspaceId(userId);
-  const primary = results.find(item => item.id === primaryId);
-  return [{id: '', name: primary?.name ?? mainWorkspaceName}, ...results.filter(item => item.id !== primaryId)];
+  return [{id: '', name: firstAccountName(results, userId)}, ...results.filter(item => item.id !== primaryId)];
 }
 
 export async function otherWorkspaceAccounts(env, userId, accountId) {
@@ -106,7 +114,7 @@ export async function assignmentWorkspaces(env, primary, userId) {
       WHERE w.user_id = ? ORDER BY w.name
     `).bind(userId).all(),
   ]);
-  const mainName = results.find(item => item.id === mainWorkspaceId(userId))?.name ?? mainWorkspaceName;
+  const mainName = firstAccountName(results, userId);
   const additional = await Promise.all(results.filter(item => guestId.test(item.id)).map(async ({id, name, payload, history}) => {
     const scope = accountPrefix + id;
     return {id, name, history: Boolean(history), connection: payload ?
@@ -121,9 +129,9 @@ export const insertWorkspace = (db, userId, id, name) =>
 function workspaceName(value, primary = false) {
   const name = typeof value === 'string' ? value.normalize('NFC').trim() : '';
   if (!name || name.length > 48 || /[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(name))
-    throw new AppError('Choose a workspace name from 1 to 48 characters.');
-  if (!primary && name.toLowerCase() === mainWorkspaceName.toLowerCase())
-    throw new AppError('Main workspace is reserved for your first workspace.');
+    throw new AppError('Choose an account name from 1 to 48 characters.');
+  if (!primary && name.toLowerCase() === mainAccountName.toLowerCase())
+    throw new AppError('Main account is reserved for your first account.');
   return name;
 }
 
@@ -133,7 +141,7 @@ export async function createWorkspace(db, userId, value) {
     .bind(crypto.randomUUID(), userId, name).run();
   const account = await db.prepare('SELECT id, name FROM account_workspaces WHERE user_id = ? AND name = ?')
     .bind(userId, name).first();
-  if (!account || !guestId.test(account.id)) throw new AppError('You already use that workspace name.');
+  if (!account || !guestId.test(account.id)) throw new AppError('You already use that account name.');
   return account;
 }
 
@@ -145,6 +153,6 @@ export async function renameWorkspace(db, userId, accountId, value) {
       .bind(name, userId, id).run()
     : await db.prepare('INSERT OR IGNORE INTO account_workspaces (id, user_id, name) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name WHERE NOT EXISTS (SELECT 1 FROM account_workspaces WHERE user_id = ? AND name = ? AND id <> ?)')
       .bind(id, userId, name, userId, name, id).run();
-  if (!changed.meta.changes) throw new AppError('You already use that workspace name.');
+  if (!changed.meta.changes) throw new AppError('You already use that account name.');
   return {id: accountId, name};
 }

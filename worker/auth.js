@@ -95,7 +95,7 @@ async function options(request, env) {
   const rpID = new URL(env.APP_ORIGIN).hostname;
   const publicKey = register ? await generateRegistrationOptions({
     rpID, rpName: 'BankExpenses', userName: guest ? `guest-${guest.user_id}` : 'owner',
-    userDisplayName: guest ? 'BankExpenses personal workspace' : 'BankExpenses owner',
+    userDisplayName: guest ? 'BankExpenses personal account' : 'BankExpenses owner',
     ...(guest ? {userID: encoder.encode(guest.user_id)} : {}),
     attestationType: 'none', supportedAlgorithmIDs: [-7], timeout: CHALLENGE_SECONDS * 1000,
     authenticatorSelection: {residentKey: 'required', userVerification: 'required'},

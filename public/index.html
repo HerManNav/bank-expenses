@@ -12,7 +12,6 @@
     <header class="top">
       <div>
         <h1>BankExpenses</h1>
-        <p>Personal spending from Spanish banks</p>
       </div>
       <div class="top-actions">
         <button id="open-connect">Connect your bank</button>
@@ -22,11 +21,10 @@
     </header>
 
     <div class="workspace-picker">
-      <label for="active-workspace">Workspace</label>
       <div class="workspace-controls">
-        <select id="active-workspace" disabled><option value="">Main workspace</option></select>
-        <button id="rename-workspace" class="workspace-icon" type="button" aria-label="Rename workspace" title="Rename workspace" disabled><span class="workspace-pencil" aria-hidden="true"></span></button>
-        <button id="new-workspace" class="workspace-icon" type="button" aria-label="New workspace" title="New workspace" disabled><span class="workspace-plus" aria-hidden="true"></span></button>
+        <select id="active-workspace" aria-label="Account" disabled><option value="">Main account</option></select>
+        <button id="rename-workspace" class="workspace-icon" type="button" aria-label="Rename account" title="Rename account" disabled><span class="workspace-pencil" aria-hidden="true"></span></button>
+        <button id="new-workspace" class="workspace-icon" type="button" aria-label="Add account" title="Add account" disabled><span class="workspace-plus" aria-hidden="true"></span></button>
         <span id="workspace-bank"></span>
       </div>
     </div>
@@ -120,22 +118,21 @@
           </div>
         </div>
         <ul class="trend-legend" id="trend-legend" aria-label="Spending categories and inclusion controls"></ul>
-        <p class="trend-note">Select a category name to drill down. Click a segment or its swatch to toggle it. Grey segments are excluded from totals and averages.</p>
+        <p class="trend-note">Select a bar segment to filter both charts. Select a category in the legend to include or exclude it from totals and averages.</p>
         <p class="trend-note">Dashed bars indicate months without imported data.</p>
       </div>
     </section>
   </main>
 
   <dialog id="workspace-dialog" aria-labelledby="workspace-title">
-    <h2 id="workspace-title">New workspace</h2>
-    <p id="workspace-help">Use a separate workspace for each bank account.</p>
+    <h2 id="workspace-title">New account</h2>
     <form id="workspace-form">
-      <label class="field-label" for="workspace-name">Workspace name</label>
+      <label class="field-label" for="workspace-name">Account name</label>
       <input id="workspace-name" maxlength="48" required placeholder="e.g. Savings">
       <p id="workspace-status" role="status" aria-live="polite"></p>
       <div class="dialog-actions">
         <button type="button" data-close="workspace-dialog">Cancel</button>
-        <button id="create-workspace" type="submit" class="primary">Create workspace</button>
+        <button id="create-workspace" type="submit" class="primary">Create account</button>
       </div>
     </form>
   </dialog>
@@ -164,7 +161,7 @@
         <ol class="connect-steps">
           <li>For each new account, open your application in the <a href="https://enablebanking.com/cp/applications" target="_blank" rel="noopener noreferrer">Enable Banking Control Panel</a> and choose <strong>Link accounts</strong>. Keep any accounts you linked before.</li>
           <li>Come back here, choose your bank, and select <strong>Open bank approval</strong>. Approve read-only access to the accounts you want to import.</li>
-          <li>Assign each account returned by your bank to a workspace. New accounts import up to 12 months of available transactions.</li>
+          <li>Choose where to import each bank account. New accounts import up to 12 months of available transactions.</li>
         </ol>
       </details>
       <label class="field-label" for="bank-name">Bank</label>
@@ -186,7 +183,7 @@
 
   <dialog id="bank-assignment-dialog" aria-labelledby="bank-assignment-title">
     <h2 id="bank-assignment-title">Assign bank accounts</h2>
-    <p>Choose one workspace per account. An account already linked to a workspace can renew access there.</p>
+    <p>Choose where to import each bank account. For an existing connection, select its current account to renew access.</p>
     <div id="bank-assignments"></div>
     <p id="bank-assignment-status" role="status" aria-live="polite"></p>
     <div class="dialog-actions">
@@ -198,7 +195,7 @@
 
   <dialog id="bank-account-dialog" aria-labelledby="bank-account-title">
     <h2 id="bank-account-title">Choose your spending account</h2>
-    <p>Your bank shared more than one eligible account. Choose the account you want to use in this workspace.</p>
+    <p>Your bank shared more than one eligible account. Choose which one to import here.</p>
     <label class="field-label" for="bank-account">Account</label>
     <select id="bank-account"><option value="">Choose an account</option></select>
     <p id="bank-account-status" role="status" aria-live="polite"></p>
@@ -235,7 +232,7 @@
 
   <dialog id="invite-dialog" aria-labelledby="invite-title">
     <h2 id="invite-title">Invite someone</h2>
-    <p>This link lets one person create a passkey for their own workspace. It expires in 48 hours.</p>
+    <p>This link lets one person create a BankExpenses passkey. It expires in 48 hours.</p>
     <label class="field-label" for="invite-link">Invitation link</label>
     <div class="field-row"><input id="invite-link" readonly><button id="copy-invite" type="button" disabled>Copy</button></div>
     <p id="invite-status" role="status" aria-live="polite"></p>

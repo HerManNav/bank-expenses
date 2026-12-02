@@ -21,7 +21,7 @@ if (document.body.dataset.mode !== 'locked') {
   if (!credentials?.parseCreationOptionsFromJSON || !credentials.parseRequestOptionsFromJSON) {
     note.textContent = 'Open BankExpenses in a current browser with passkey support.';
   } else {
-    note.textContent = invite ? 'Create a passkey for your private BankExpenses workspace.'
+    note.textContent = invite ? 'Create a passkey for your private BankExpenses account.'
       : setup ? 'Create your personal passkey using the code from the Windows launcher.'
       : 'Use your passkey to open your spending summary.';
     document.getElementById('setup').hidden = !setup;

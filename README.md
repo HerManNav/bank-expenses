@@ -1,6 +1,6 @@
 # BankExpenses
 
-BankExpenses is a private web app for personal EUR accounts at Spanish banks supported by Enable Banking. One passkey can open multiple workspaces. Each workspace has its own approved account, transaction archive, and spending summary. Select **Download Excel** to generate a workbook with **Monthly Summary** and **Transactions** for the selected workspace.
+BankExpenses is a private web app for personal EUR accounts at Spanish banks supported by Enable Banking. One passkey can open multiple accounts, each with its own bank connection, transaction archive, and spending summary. Select **Download Excel** to generate a workbook with **Monthly Summary** and **Transactions** for the selected account.
 
 ## Deploy on Cloudflare Free
 
@@ -43,11 +43,11 @@ Double-click `Open BankExpenses.cmd`. If prompted, paste the deployed Worker URL
 ## Invite a friend
 
 1. The owner’s **Invite someone** button is temporarily disabled. Existing invite links expire after 48 hours and work once.
-2. The invited person opens the link, chooses **Create my passkey**, and enters their own workspace.
+2. The invited person opens the link, chooses **Create my passkey**, and signs in to BankExpenses.
 3. Open **Connect your bank** and follow the setup guide. Create a public certificate, register an **Account Information (AIS)** production application in your own Enable Banking account, and activate it by linking your own accounts. Save the application ID in BankExpenses. [Enable Banking registration](https://enablebanking.com/docs/api/control-panel/) · [Restricted activation](https://enablebanking.com/docs/api/linked-accounts/)
-4. Choose a Spanish bank and approve read-only access. Assign each account the bank returns to a workspace. For later imports, use **Sync now** in that workspace.
+4. Choose a Spanish bank and approve read-only access. Choose where to import each bank account. For later imports, select the account and use **Sync now**.
 
-BankExpenses stores the generated private signing key encrypted for the invited person’s sign-in. Each workspace stores its own encrypted bank session. The Cloudflare operator controls the server and its encryption keys. Each invitee registers and activates their own Enable Banking application. Someone moving from the old local setup registers a fresh application with the generated certificate and reapproves the same bank account. The existing transaction archive stays in their workspace. [Enable Banking terms](https://enablebanking.com/terms/)
+BankExpenses stores the generated private signing key encrypted for the invited person’s sign-in. Each account stores its own encrypted bank session. The Cloudflare operator controls the server and its encryption keys. Each invitee registers and activates their own Enable Banking application. Someone moving from the old local setup registers a fresh application with the generated certificate and reapproves the same bank account. The existing transaction archive stays with that account. [Enable Banking terms](https://enablebanking.com/terms/)
 
 ## Connect the owner’s bank account
 
@@ -62,30 +62,30 @@ BankExpenses stores the generated private signing key encrypted for the invited 
 
 2. Open **Connect your bank** in BankExpenses and copy its **Allowed redirect URL**. In [Enable Banking](https://enablebanking.com/cp/applications), create a **Production** application, upload the public certificate, and register the displayed callback as the only redirect URL. If the Control Panel offers a services choice, select **Account Information (AIS)** only. In restricted personal mode, use **Activate by linking accounts**, choose Spain and your bank, and select your spending account. The same Worker’s `/privacy.html` provides the app’s privacy and personal-use text if the portal asks for links. Use your own email for its data protection contact. [Enable Banking restricted setup](https://enablebanking.com/docs/api/linked-accounts)
 
-3. Add the application UUID to the Worker as `ENABLE_BANKING_APP_ID`. In BankExpenses, select your bank and choose **Open bank approval**. Approve read-only account information access on your bank’s site. Assign the returned accounts and select **Save and import**. BankExpenses imports up to 12 months of available transactions for new workspaces. Use **Sync now** for later updates.
+3. Add the application UUID to the Worker as `ENABLE_BANKING_APP_ID`. In BankExpenses, select your bank and choose **Open bank approval**. Approve read-only account information access on your bank’s site. Assign the returned accounts and select **Save and import**. BankExpenses imports up to 12 months of available transactions for new accounts. Use **Sync now** for later updates.
 
 ## Add another account
 
-1. In the [Enable Banking Control Panel](https://enablebanking.com/cp/applications), open your existing application and choose **Link accounts**. Add the additional personal account, even if it is at the same bank. Keep the existing account linked. Your application ID, signing certificate, and redirect URL carry over to the new workspace. [Enable Banking account linking](https://enablebanking.com/docs/api/linked-accounts)
-2. From any workspace, open **Connect your bank**, choose the bank, and approve read-only access for the accounts you want to use. BankExpenses lists the accounts returned in that approval.
-3. Keep existing accounts in their workspaces to renew access and preserve history. For each new account, choose an empty workspace or **Create a workspace**, then select **Save and import**. Use the **Workspace** menu to switch and the pencil to rename a workspace.
+1. In the Enable Banking Control Panel, open your existing application and choose **Link accounts**. Add the additional personal bank account and keep existing accounts linked. [Enable Banking Control Panel](https://enablebanking.com/cp/applications) · [Account linking guide](https://enablebanking.com/docs/api/linked-accounts)
+2. Open **Connect your bank**, choose the bank, and approve read-only access for the accounts you want to use. BankExpenses lists the accounts returned in that approval.
+3. For an existing connection, select its current account to renew access and preserve history. For a new connection, choose an empty account or **Create an account**, then select **Save and import**. Use the account dropdown to switch and the pencil to rename an account.
 
 ## Daily use and safety
 
 - The bank connection requests up to 12 months of available history automatically. Your bank may ask for extra confirmation and controls which dates it makes available. Later syncs refresh recent activity and keep the imported history. Use **Connect your bank** to renew expired approval. Failed syncs preserve the last completed dataset. [Enable Banking history FAQ](https://enablebanking.com/docs/faq/#why-is-only-90-days-of-transactions-history-available)
-- The pie chart and 12-month chart share category, tag, and exclusion filters. Select a pie slice or a category name to drill down. Select a month label to view that month in the pie chart. The browser’s Back and Forward buttons restore both charts’ filters.
-- Click a segment or its legend swatch to exclude it across all months. Click again to include it. Grey segments show excluded spending. **Monthly average** is on by default and counts only included spending across imported months, including imported months with zero included spending.
+- The pie chart and 12-month chart share category, tag, and exclusion filters. Select a pie slice to open its group, then select a subcategory to highlight it and show its charges below the pie. Select a histogram segment to filter both charts by its category. Select a month label to view that month in the pie chart. The browser’s Back and Forward buttons restore chart selections and filters.
+- Select a category in the histogram legend to exclude it across all months. Select it again to include it. Grey segments show excluded spending. **Monthly average** is on by default and counts only included spending across imported months, including imported months with zero included spending.
 - **Charges pending review** shows the number and value of uncategorized charges. It opens a dialog with those charges first and internal transfers below. Use it to assign a category, mark a charge as an internal transfer, or correct an automatic transfer exclusion. Category and transfer decisions update the dashboard and the next Excel download.
 - The dashboard and new Excel exports apply the current catalog to every imported month, including Spanish and Catalan statement descriptions. Saved category and transfer decisions take priority.
 - Uncertain outgoing transfers enter **Charges pending review** even when their recipient resembles a merchant. Choose **Mark as internal** for a transfer between your accounts. Insurance premiums and recognized insurers appear under **Taxes → Insurance**.
 - **Investments** shows recognized outgoing and incoming investment transactions for the selected month. Brokerage, pension, and cryptocurrency cash flows are excluded from spending totals. Investment transactions, refunds, and excluded transfers remain visible in the Excel transaction detail.
 - The Worker rejects bank applications with payment permissions. It encrypts the connection, archived transactions and review decisions in D1. Cloudflare runs the Worker and holds its secrets. Enable Banking handles the read-only bank connection. The Excel download is an ordinary readable file. [Revoke consent through Enable Banking](https://enablebanking.com/data-sharing-consents/)
-- The app supports one personal account per workspace on Workers Free. The browser calculates categories and generates the workbook. Cloudflare limits and bank availability apply to each import. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) · [D1 Free plan](https://developers.cloudflare.com/d1/reference/faq/)
+- Each account in BankExpenses connects to one personal bank account. The browser calculates categories and generates the workbook. Cloudflare limits and bank availability apply to each import. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) · [D1 Free plan](https://developers.cloudflare.com/d1/reference/faq/)
 - If you previously enabled a Windows Task Scheduler job for this project, disable it there. The new deployment needs a new consent and starts its own archive in D1.
 
 ## Local checks
 
-Run `npm test`. The tests use synthetic bank responses and SQLite to exercise transaction import, encryption, passkey authorization, workspace isolation, and the Excel export without bank credentials. Verify your actual passkey, bank approval, and first sync in the deployed app.
+Run `npm test`. The tests use synthetic bank responses and SQLite to exercise transaction import, encryption, passkey authorization, account isolation, and the Excel export. Verify your actual passkey, bank approval, and first sync in the deployed app.
 
 ## Merchant directory sources
 

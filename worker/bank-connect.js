@@ -90,7 +90,7 @@ export function assignBankAccounts(env, primary, userId, input) {
       throw new AppError('This approval expired. Open Connect your bank to approve again.');
     const {accounts, workspaces, bank} = selection;
     if (!Array.isArray(input.assignments) || !input.assignments.length || input.assignments.length > accounts.length)
-      throw new AppError('Choose a workspace for at least one account.');
+      throw new AppError('Choose where to import at least one bank account.');
     const usedAccounts = new Set();
     const usedWorkspaces = new Set();
     const names = new Set(workspaces.map(slot => slot.name.toLowerCase()));
@@ -105,7 +105,7 @@ export function assignBankAccounts(env, primary, userId, input) {
       const slot = creating ? {id: crypto.randomUUID(), name: unusedName(names, bank, account.label)} :
         workspaces.find(item => item.id === destination);
       if (!slot || usedWorkspaces.has(slot.id) || (account.existing ? account.existing.id !== slot.id : !available(slot)))
-        throw new AppError('Keep existing accounts in their workspace and choose a separate empty workspace for each new account.');
+        throw new AppError('Choose an empty account for each new connection and use the current account to renew a connection.');
       usedAccounts.add(index);
       usedWorkspaces.add(slot.id);
       const scope = slot.id && `workspace:${slot.id}`;

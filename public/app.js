@@ -15,7 +15,7 @@ const categoryOptions = Map.groupBy([...DEFAULT_RULES].sort((a, b) =>
   a.group.localeCompare(b.group) || a.category.localeCompare(b.category)), rule => rule.group);
 const monthRequests = new Map();
 const donut = byId('donut');
-const defaultView = {month: '', tag: '', group: undefined, category: undefined, excluded: [], average: true};
+const defaultView = {month: '', tag: '', group: undefined, category: undefined, selectedCategory: undefined, excluded: [], average: true};
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const workspaceId = new URLSearchParams(location.search).get('workspace') ?? '';
 history.scrollRestoration = 'manual';
@@ -37,6 +37,7 @@ let trendVisible = false;
 let trendGeneration = 0;
 let trendData;
 let bankAssignment;
+const selectedLeaf = () => chartView.selectedCategory ?? chartView.category;
 
 function show(message, error = false, target = 'status') {
   const element = byId(target);
@@ -86,7 +87,7 @@ async function load(view = chartView) {
   const selector = byId('month');
   state = await request('/api/status');
   const workspaces = byId('active-workspace');
-  workspaces.replaceChildren(...(state.workspaces ?? [{id: '', name: 'Main workspace'}])
+  workspaces.replaceChildren(...(state.workspaces ?? [{id: '', name: 'Main account'}])
     .map(({id, name}) => new Option(name, id)));
   workspaces.value = workspaceId;
   byId('workspace-bank').textContent = state.bank ?? 'No bank linked';
@@ -200,18 +201,18 @@ function renderCharts() {
   renderTrendView();
 }
 
-function trendEntry(name, control = '.trend-drill') {
-  return [...byId('trend-legend').children].find(item => item.dataset.name === name)?.querySelector(control);
+function trendEntry(name) {
+  return [...byId('trend-legend').children].find(item => item.dataset.name === name)?.querySelector('.trend-toggle');
 }
 
-function toggleTrendSegment(name, include, control) {
+function toggleTrendSegment(name, include) {
   const excluded = new Set(chartView.excluded);
   const names = chartView.group ? [name] : DEFAULT_RULES.filter(rule => rule.group === name).map(rule => rule.category);
   for (const category of names) {
     if (include) excluded.delete(category);
     else excluded.add(category);
   }
-  navigateCharts({...chartView, excluded: [...excluded]}, {source: 'trend', focus: () => trendEntry(name, control)});
+  navigateCharts({...chartView, excluded: [...excluded]}, {source: 'trend', focus: () => trendEntry(name)});
 }
 
 function renderTrendView() {
@@ -236,6 +237,7 @@ function renderTrendView() {
     onDrill: category ? null : name => selectSegment(name, 'trend'),
     onToggle: toggleTrendSegment,
   });
+  markHighlighted(chartHighlight);
 }
 
 async function updateTrend() {
@@ -274,25 +276,26 @@ function element(tag, value, className) {
 }
 
 function renderChart() {
-  const {tag, group, category, excluded} = chartView;
+  const {tag, group, category: filter, excluded} = chartView;
+  const category = selectedLeaf();
   const segments = spendingSegments(report, chartView);
   const chartTotal = segments.reduce((sum, item) => sum + item.cents, 0);
   byId('all-groups').hidden = !group;
-  byId('all-groups').title = category ? `Back to ${group}` : 'Back to all categories';
+  byId('all-groups').title = filter ? `Back to ${group}` : category ? 'Clear charge selection' : 'Back to all categories';
   byId('all-groups').setAttribute('aria-label', byId('all-groups').title);
-  byId('spending-title').textContent = category ?? group ?? 'Spending by category';
+  byId('spending-title').textContent = filter ?? group ?? 'Spending by category';
   byId('spending-chart').hidden = segments.length === 0 && !group;
   byId('empty').hidden = !byId('spending-chart').hidden;
   byId('empty').textContent = state.lastSync ? 'No categorized spending to show for this month and filter.' : 'Connect your bank to see your spending.';
-  byId('chart-caption').textContent = category ?? group ?? (tag || 'Categorized spending');
+  byId('chart-caption').textContent = filter ?? group ?? (tag || 'Categorized spending');
   byId('chart-amount').textContent = amount(chartTotal);
   chartSlices = donutSlices(segments.filter(item => item.cents).map(item => ({
     ...item, color: chartColor(item.name, Boolean(group)),
   })));
-  chartHighlight = undefined;
+  chartHighlight = category;
   donut.style.cursor = '';
   cancelAnimationFrame(donutFrame);
-  donutStyles = new Map();
+  donutStyles = sliceStyles(category);
   drawDonut(donut, chartSlices, donutStyles);
   const legend = byId('chart-legend');
   legend.replaceChildren();
@@ -300,6 +303,10 @@ function renderChart() {
     const item = element('li');
     const button = element('button', undefined, segment.cents ? 'chart-key' : 'chart-key muted');
     button.dataset.name = segment.name;
+    if (group) {
+      button.setAttribute('aria-controls', 'category-details');
+      button.setAttribute('aria-expanded', String(Boolean(segment.cents) && segment.name === category));
+    }
     if (segment.excludedCents) button.title = `${amount(segment.excludedCents)} excluded`;
     const swatch = element('span', undefined, 'chart-swatch');
     swatch.style.backgroundColor = segment.cents ? chartColor(segment.name, Boolean(group)) : '#aab1b0';
@@ -311,6 +318,7 @@ function renderChart() {
     item.append(button);
     legend.append(item);
   }
+  markHighlighted(category);
   const categoryRows = category && !excluded.includes(category) ? report.transactions.filter(item =>
     item.kind === 'spending' && item.group === group && item.category === category &&
     (!tag || item.tags.includes(tag))).sort(byDate) : [];
@@ -360,18 +368,27 @@ function legendButton(name) {
   return [...byId('chart-legend').querySelectorAll('button')].find(button => button.dataset.name === name);
 }
 
-function highlightSlice(name) {
-  if (chartHighlight === name) return;
-  chartHighlight = name;
+function markHighlighted(name) {
   for (const entry of document.querySelectorAll('#chart-legend [data-name], #trend-legend [data-name], .trend-segment')) {
     entry.classList.toggle('highlighted', Boolean(name) && (entry.dataset.name ?? entry.dataset.category) === name);
   }
-  cancelAnimationFrame(donutFrame);
-  const from = donutStyles;
-  const target = new Map(chartSlices.map(slice => [slice.name, {
-    alpha: name && slice.name !== name && chartSlices.some(item => item.name === name) ? 0.36 : 1,
+}
+
+function sliceStyles(name) {
+  const hasSlice = chartSlices.some(slice => slice.name === name);
+  return new Map(chartSlices.map(slice => [slice.name, {
+    alpha: hasSlice && slice.name !== name ? 0.36 : 1,
     emphasis: slice.name === name ? 1 : 0,
   }]));
+}
+
+function highlightSlice(name = selectedLeaf()) {
+  if (chartHighlight === name) return;
+  chartHighlight = name;
+  markHighlighted(name);
+  cancelAnimationFrame(donutFrame);
+  const from = donutStyles;
+  const target = sliceStyles(name);
   const started = performance.now();
   function animate(now) {
     const progress = reduceMotion.matches ? 1 : Math.min(1, (now - started) / 160);
@@ -395,16 +412,21 @@ function sliceAt(event) {
 
 function selectSegment(name, source) {
   const {group, category} = chartView;
-  if (category) return drillUp(source);
-  const next = group ? {...chartView, category: name} : {...chartView, group: name};
-  navigateCharts(next, {source, focus: () => byId(source === 'trend' ? 'trend-back' : 'all-groups')});
+  if (group && selectedLeaf() === name && (source === 'pie' || category)) return drillUp(source);
+  const next = group ? {...chartView, category: source === 'trend' ? name : undefined,
+    selectedCategory: source === 'pie' ? name : undefined} : {...chartView, group: name};
+  navigateCharts(next, {source, focus: () => {
+    if (source === 'trend') return byId('trend-back');
+    return group ? legendButton(name) : byId('all-groups');
+  }});
 }
 
 function drillUp(source) {
   const {group, category} = chartView;
   if (!group) return;
-  const previous = category ?? group;
-  navigateCharts({...chartView, category: undefined, group: category ? group : undefined}, {
+  const leaf = source === 'trend' ? category : selectedLeaf();
+  const previous = leaf ?? group;
+  navigateCharts({...chartView, category: undefined, selectedCategory: undefined, group: leaf ? group : undefined}, {
     source, focus: () => source === 'trend' ? trendEntry(previous) : legendButton(previous),
   });
 }
@@ -560,9 +582,8 @@ function showWorkspaceForm(rename) {
   const form = byId('workspace-form');
   form.reset();
   form.dataset.mode = rename ? 'rename' : 'create';
-  byId('workspace-title').textContent = rename ? 'Rename workspace' : 'New workspace';
-  byId('workspace-help').hidden = rename;
-  byId('create-workspace').textContent = rename ? 'Save name' : 'Create workspace';
+  byId('workspace-title').textContent = rename ? 'Rename account' : 'New account';
+  byId('create-workspace').textContent = rename ? 'Save name' : 'Create account';
   if (rename) byId('workspace-name').value = byId('active-workspace').selectedOptions[0].textContent;
   show('', false, 'workspace-status');
   byId('workspace-dialog').showModal();
@@ -574,7 +595,7 @@ byId('rename-workspace').addEventListener('click', () => showWorkspaceForm(true)
 byId('workspace-form').addEventListener('submit', event => {
   event.preventDefault();
   const rename = event.currentTarget.dataset.mode === 'rename';
-  work(rename ? 'Saving workspace name…' : 'Creating workspace…', async () => {
+  work(rename ? 'Saving account name…' : 'Creating account…', async () => {
     const {id, name} = await request(rename ? '/api/workspace-name' : '/api/workspaces',
       {name: byId('workspace-name').value});
     if (rename) {
@@ -620,13 +641,13 @@ function showBankAssignment(assignment) {
     select.id = caption.htmlFor = `bank-destination-${index}`;
     select.dataset.index = index;
     select.dataset.blocked = blocked;
-    select.add(new Option(blocked ? 'Workspace match needs review' : 'Skip this account', ''));
+    select.add(new Option(blocked ? 'Account match needs review' : 'Skip this account', ''));
     if (existing) {
       select.add(new Option(`Keep in ${existing.name}`, `workspace:${existing.id}`));
       select.value = `workspace:${existing.id}`;
     } else if (!blocked) {
       for (const {id, name} of assignment.workspaces) select.add(new Option(name, `workspace:${id}`));
-      select.add(new Option('Create a workspace', 'new'));
+      select.add(new Option('Create an account', 'new'));
       select.value = useCurrent ? `workspace:${workspaceId}` : 'new';
       useCurrent = false;
     }
@@ -858,7 +879,7 @@ const approvalErrors = new Map([
   ['choose', 'Approval could not be completed. Open Connect your bank to try again.'],
   ['link-account', 'Enable Banking returned no accounts. Use Link accounts in its Control Panel, then open Connect your bank again.'],
   ['used-account', 'These accounts are already assigned. Link a new account in Enable Banking, then open Connect your bank.'],
-  ['wrong-account', 'Approve the account already linked to this workspace. Open Connect your bank to try again.'],
+  ['wrong-account', 'Open Connect your bank and approve the bank account already linked here.'],
   ['no-eligible-account', 'The bank returned no eligible personal euro accounts. Open Connect your bank to try another account.'],
 ]);
 
@@ -874,7 +895,7 @@ work('', async () => {
     if (assignment) showBankAssignment(assignment);
     else show('This approval expired. Open Connect your bank to approve again.', true);
   } else if (approval === 'assigned-partial') {
-    show('Accounts saved. An import failed. Select its workspace and choose Sync now to retry.', true);
+    show('Accounts saved. Switch to the account that failed to import and choose Sync now to retry.', true);
   } else if (approval === 'choose' && state.selection) showAccountSelection();
   else if (approval === 'connected') show('Bank approved. Select Sync now to fetch transactions.');
   else if (approvalErrors.has(approval)) show(approvalErrors.get(approval), true);

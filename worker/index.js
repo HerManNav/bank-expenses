@@ -70,11 +70,11 @@ function selectAccount(env, primary, store, userId, input) {
       throw new AppError('The account selection expired. Open Connect bank and approve again.');
     const previous = await store.read('connection');
     if (previous && previous.account !== account.connection.account)
-      throw new AppError('Use the bank account already linked to this workspace.');
+      throw new AppError('Choose the bank account already linked here.');
     if (!previous) {
       const occupied = await otherWorkspaceAccounts(env, userId, store.accountId);
       if ([account.connection.account, ...(account.connection.hashes ?? [])].some(hash => occupied.has(hash)))
-        throw new AppError('This account is already used in another workspace. Select a different account.');
+        throw new AppError('You already use that bank account in BankExpenses. Select a different one.');
     }
     await store.write('connection', {...account.connection, extendedHistory: selection.extendedHistory});
     await store.clear('account-selection');
@@ -164,7 +164,7 @@ async function api(request, env, url, userId) {
       const selected = input?.bank ?? previous?.bank ?? 'ING';
       if (typeof selected !== 'string' || selected.length > 160 || !selected ||
           (previous && !sameBank(selected, previous.bank ?? 'ING')))
-        throw new AppError('Choose the Spanish bank associated with this workspace.');
+        throw new AppError('Choose the Spanish bank already linked here.');
       const client = await bankClient(env, primary);
       await client.check();
       const nonce = crypto.randomUUID();

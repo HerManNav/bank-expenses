@@ -111,10 +111,10 @@ export async function banking(env, redirectUrl = `${env.APP_ORIGIN}/auth/callbac
           Array.isArray(account.identification_hashes) && account.identification_hashes.includes(previous.account)));
       const unique = [...new Map(accounts.map(account => [account.identification_hash, account])).values()];
       if (!unique.length) throw new BankApprovalError(previous ? 'wrong-account' : 'no-eligible-account',
-        previous ? 'Select the bank account already linked to this workspace.' : 'The bank returned no eligible personal EUR accounts.');
+        previous ? 'Select the bank account already linked here.' : 'The bank returned no eligible personal EUR accounts.');
       const available = previous ? unique : unique.filter(account => !occupied.has(account.identification_hash) &&
         !(Array.isArray(account.identification_hashes) && account.identification_hashes.some(hash => occupied.has(hash))));
-      if (!available.length) throw new BankApprovalError('used-account', 'The approved accounts are already used in other workspaces.');
+      if (!available.length) throw new BankApprovalError('used-account', 'The approved bank accounts are already linked in BankExpenses.');
       if (available.length > 20 || (previous && available.length !== 1)) throw new AppError('Approve only the spending account you want to use.');
       return available.map((account, index) => {
         const iban = account.account_id?.iban;

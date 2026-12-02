@@ -89,15 +89,11 @@ export function renderTrend(view, summary, {onMonth, onDrill, onToggle, selected
     toggle.setAttribute('aria-label', `Count ${name} in totals`);
     toggle.setAttribute('aria-pressed', total.excludedCents && included ? 'mixed' : String(included));
     toggle.title = `${included ? 'Exclude' : 'Include'} ${name}`;
-    toggle.addEventListener('click', () => onToggle(name, !included, '.trend-toggle'));
+    toggle.addEventListener('click', () => onToggle(name, !included));
     const swatch = node('span', 'chart-swatch');
     swatch.style.backgroundColor = chartColor(name, subgroup);
-    toggle.append(swatch);
-    const label = node('button', 'trend-drill', name);
-    label.type = 'button';
-    label.title = onDrill && included ? `Show ${name}` : `${included ? 'Exclude' : 'Include'} ${name}`;
-    label.addEventListener('click', () => onDrill && included ? onDrill(name) : onToggle(name, !included, '.trend-drill'));
-    item.append(toggle, label);
+    toggle.append(swatch, name);
+    item.append(toggle);
     return item;
   }));
   const describe = ({month, cash, groups, reviewTotal}) => {
@@ -129,15 +125,15 @@ export function renderTrend(view, summary, {onMonth, onDrill, onToggle, selected
           const group = groups.find(item => item.name === name);
           const cents = muted ? group?.excludedCents : group?.cents;
           if (!cents) continue;
-          const segment = node('button', muted ? 'trend-segment muted' : 'trend-segment');
-          const description = `${monthName} · ${name} · ${amount(cents)} · ${muted ? 'click to include' : 'click to exclude'}`;
-          segment.type = 'button';
-          segment.tabIndex = -1;
-          segment.title = description;
-          segment.setAttribute('aria-label', description);
-          segment.setAttribute('aria-pressed', String(!muted));
+          const segment = node(onDrill ? 'button' : 'span', muted ? 'trend-segment muted' : 'trend-segment');
+          const description = `${monthName} · ${name} · ${amount(cents)}${muted ? ' excluded' : ''}`;
+          segment.title = onDrill ? `${description} · Show ${name}` : description;
           segment.dataset.category = name;
-          segment.addEventListener('click', event => { event.stopPropagation(); onToggle(name, muted, '.trend-toggle'); });
+          if (onDrill) {
+            segment.type = 'button';
+            segment.setAttribute('aria-label', `Show ${name} · ${monthName} · ${amount(cents)}${muted ? ' excluded' : ''}`);
+            segment.addEventListener('click', event => { event.stopPropagation(); onDrill(name); });
+          }
           segment.style.flexBasis = `${100 * cents / displayed}%`;
           segment.style.setProperty('--segment-color', chartColor(name, subgroup));
           stack.append(segment);
@@ -157,8 +153,12 @@ export function renderTrend(view, summary, {onMonth, onDrill, onToggle, selected
     line.setAttribute('aria-hidden', 'true');
     columns.append(line);
   }
-  averageNote.textContent = showAverage ? (average === null ? 'Monthly average unavailable'
-    : `Monthly average ${amount(average)} across ${monthCount} imported ${monthCount === 1 ? 'month' : 'months'}`) : '';
+  if (showAverage && average !== null) {
+    averageNote.replaceChildren('Monthly average ', node('strong', '', amount(average)),
+      ` across ${monthCount} imported ${monthCount === 1 ? 'month' : 'months'}`);
+  } else {
+    averageNote.textContent = showAverage ? 'Monthly average unavailable' : '';
+  }
   highlightTrendMonth(columns, selectedMonth);
   const latest = points.find(point => point.month === selectedMonth && point.groups) ?? points.findLast(point => point.groups);
   if (latest) describe(latest);

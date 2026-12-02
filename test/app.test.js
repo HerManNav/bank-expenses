@@ -13,6 +13,7 @@ import { findMerchantCategory } from '../public/merchant-directory.js';
 import { lastTwelveMonths, summarizeTrend, trendScale } from '../public/trend.js';
 import { transferEvidence } from '../worker/transfers.js';
 import { banking } from '../worker/banking.js';
+import { listWorkspaces } from '../worker/workspace.js';
 
 const origin = 'https://bank-expenses.test';
 const hash = value => createHash('sha256').update(value).digest();
@@ -296,9 +297,9 @@ test('one passkey can import and review distinct accounts without moving the ori
   const bbva = await json(post('/api/workspaces', {name: 'Savings'}));
   assert.deepEqual(await json(post('/api/workspaces', {name: ' savings '})), bbva);
   const primary = await json(get('/api/status'));
-  assert.deepEqual(primary.workspaces, [{id: '', name: 'Main workspace'}, caixa, bbva]);
+  assert.deepEqual(primary.workspaces, [{id: '', name: 'Main account'}, caixa, bbva]);
   assert.equal(primary.bank, 'ING');
-  assert.deepEqual(await json(get('/api/status', guest)).then(result => result.workspaces), [{id: '', name: 'Main workspace'}]);
+  assert.deepEqual(await json(get('/api/status', guest)).then(result => result.workspaces), [{id: '', name: 'Main account'}]);
   const scoped = (slot, endpoint) => `/api/workspace/${slot.id}/${endpoint}`;
   assert.equal((await get(scoped(caixa, 'status'), guest)).status, 400);
   assert.equal((await post(scoped(caixa, 'sync'), {}, guest)).status, 400);
@@ -365,6 +366,18 @@ test('one passkey can import and review distinct accounts without moving the ori
     [...new Uint8Array(archived)]);
 });
 
+test('default account naming preserves custom names added before the terminology change', async () => {
+  const {DB} = fixture();
+  const saved = {id: crypto.randomUUID(), name: 'Main account'};
+  const insert = (id, name) => DB.prepare('INSERT INTO account_workspaces (id, user_id, name) VALUES (?, ?, ?)')
+    .bind(id, 'owner', name).run();
+  const accounts = async () => (await listWorkspaces(DB, 'owner')).map(item => ({...item}));
+  await insert(saved.id, saved.name);
+  assert.deepEqual(await accounts(), [{id: '', name: 'Main account (2)'}, saved]);
+  await insert('main:owner', 'Day-to-day banking');
+  assert.deepEqual(await accounts(), [{id: '', name: 'Day-to-day banking'}, saved]);
+});
+
 test('a second ING workspace requires a linked account that is unused in that sign-in', async t => {
   const {env, DB} = fixture();
   const {privateKey} = generateKeyPairSync('rsa', {
@@ -422,7 +435,7 @@ test('a second ING workspace requires a linked account that is unused in that si
   assert.deepEqual(await readVault(DB, key, 'connection'), original);
   const duplicate = await send(`/api/workspace/${otherId}/bank-account`, {index: 0, nonce: selection.nonce});
   assert.equal(duplicate.status, 400);
-  assert.match((await duplicate.json()).error, /already used/);
+  assert.match((await duplicate.json()).error, /already use/);
   assert.equal((await send(`/api/workspace/${otherId}/bank-account`, {index: 1, nonce: selection.nonce})).status, 200);
 });
 
@@ -487,7 +500,7 @@ test('one bank approval renews an existing ING account and assigns a second with
   const {assignment} = await json(send('/api/bank-assignments'));
   assert.deepEqual(assignment.workspaces, [savings]);
   assert.deepEqual(assignment.accounts.map(({label, existing}) => ({label, existing})), [
-    {label: 'Account ending in 1111', existing: {id: '', name: 'Main workspace'}},
+    {label: 'Account ending in 1111', existing: {id: '', name: 'Main account'}},
     {label: 'Account ending in 2222', existing: null},
   ]);
   const assign = destination => send('/api/bank-assignments', {nonce: assignment.nonce, assignments: [
@@ -496,7 +509,7 @@ test('one bank approval renews an existing ING account and assigns a second with
   for (const invalid of ['', archive.id, crypto.randomUUID()]) assert.equal((await assign(invalid)).status, 400);
   assert.notEqual((await readVault(DB, key, 'connection')).uid, main.uid);
   assert.deepEqual((await json(assign(savings.id))).assigned, [
-    {id: '', name: 'Main workspace', extendedHistory: false}, {...savings, extendedHistory: true},
+    {id: '', name: 'Main account', extendedHistory: false}, {...savings, extendedHistory: true},
   ]);
   assert.equal((await assign(savings.id)).status, 400);
   const renewed = await readVault(DB, key, 'connection');

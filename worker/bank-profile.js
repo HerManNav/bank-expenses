@@ -51,7 +51,7 @@ export function saveApplication(env, store, applicationId) {
     if (!profile) throw new AppError('Create your public certificate first.');
     const saved = {...profile, applicationId: applicationId.toLowerCase()};
     if (profile.applicationId && profile.applicationId !== saved.applicationId)
-      throw new AppError('This workspace already has an Enable Banking application registered.');
+      throw new AppError('Your sign-in already has an Enable Banking application registered.');
     const client = await bankClient(env, store, saved);
     await client.check();
     await store.write(profileName, saved);
