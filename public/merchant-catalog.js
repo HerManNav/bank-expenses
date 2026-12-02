@@ -1,4 +1,4 @@
-// Merchant and provider names used in Catalonia, with aliases found in payment descriptions.
+// Merchant and subscription names with aliases used in payment descriptions.
 const merchants = {
   Groceries: {
     Consum: ['consum'],
@@ -53,6 +53,21 @@ const merchants = {
     'General Òptica': ['general òptica'], 'Alain Afflelou': ['alain afflelou'],
   },
   Amazon: {Amazon: ['amazon', 'amzn', 'amznmktp', 'amazonmktplace', 'amz prime', 'prime video']},
+  'Software & cloud': {
+    ChatGPT: ['chatgpt subscr', 'chatgpt subscription', 'chatgpt subscripció', 'chatgpt suscripción',
+      'chatgpt plus', 'chatgpt pro', 'chatgpt go', 'chatgpt business', 'chatgpt team', 'chatgpt enterprise'],
+    'GitHub Copilot': ['github copilot pro', 'github copilot max', 'github copilot subscription'],
+    'Microsoft 365': ['microsoft 365', 'office 365'],
+    'Google One': ['google one'], iCloud: ['icloud'], 'Adobe Creative Cloud': ['adobe creative cloud'],
+    'Canva Pro': ['canva pro'], 'Dropbox Plus': ['dropbox plus'],
+  },
+  'Streaming & music': {
+    'YouTube Premium': ['youtube premium', 'youtube music premium'], 'Apple Music': ['apple music'],
+  },
+  'Gaming subscriptions': {
+    'Game Pass': ['xbox game pass', 'pc game pass'], 'PlayStation Plus': ['playstation plus', 'ps plus'],
+    'Nintendo Switch Online': ['nintendo switch online'], 'Apple Arcade': ['apple arcade'],
+  },
   'Clothing & footwear': {
     Mango: ['mango'], Desigual: ['desigual'], 'Massimo Dutti': ['massimo dutti'], Munich: ['munich sports'], Zara: ['zara'],
   },

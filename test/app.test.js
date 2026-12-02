@@ -7,7 +7,7 @@ import Worker from '../worker/index.js';
 import { lease, readVault, seal, unseal, vaultKey, writeVault } from '../worker/vault.js';
 import { collect, madrid, sync } from '../worker/sync.js';
 import { workbook } from '../public/excel.js';
-import { CUSTOM_RULES_VERSION, customRules, DEFAULT_RULES, reportRules, RULES_VERSION, summarize } from '../public/spending.js';
+import { CUSTOM_RULES_VERSION, customRules, DEFAULT_RULES, reportRules, RULES_VERSION, spendingGroups, summarize } from '../public/spending.js';
 import { lastTwelveMonths, summarizeTrend } from '../public/trend.js';
 import { transferEvidence } from '../worker/transfers.js';
 import { banking } from '../worker/banking.js';
@@ -243,6 +243,9 @@ test('spending catalog recognizes Catalan descriptions across all default catego
     ['Bitllet d’autobús', 'Public transport'],
     ['Servei de VTC', 'Taxi & rideshare'],
     ['Quota de música en línia', 'Streaming & music'],
+    ['OPENAI *CHATGPT SUBSCR', 'Software & cloud'],
+    ['Xbox Game Pass', 'Gaming subscriptions'],
+    ['Quota del gimnàs', 'Gym memberships'],
     ['Factura de telefonia mòbil i fibra òptica', 'Phone & internet'],
     ['Farmàcies del barri', 'Pharmacy'],
     ['Lloguer del pis, novembre', 'Rent'],
@@ -274,6 +277,9 @@ test('merchant aliases distinguish overlapping Catalan labels, rentals and Amazo
     ['Plusfresc', '', 'Groceries'], ['Bon Àrea', '', 'Groceries'], ['Sorli', '', 'Groceries'],
     ['Benzinera', '', 'Fuel'], ['Petrolis', '', 'Fuel'], ['PETROLIS INDEPENDENTS', '', 'Fuel'], ['PETRO7', '', 'Fuel'],
     ['EsclatOil', '', 'Fuel'], ['BonpreuEsclat Mobilitat', '', 'Fuel'],
+    ['E.S. ESCLAT', '', 'Fuel'], ['Compra tarjeta E.S. Sant Jordi', '', 'Fuel'],
+    ['Operació amb targeta', 'Barcelona ES | Pagament amb targeta E. S. La Ronda', 'Fuel'],
+    ['Comercio local', 'COMPRA TARJETA ES', 'Needs review'], ['E-S Digital', 'Barcelona ES', 'Needs review'],
     ['BonpreuEsclat Energia', '', 'Electricity & gas'], ['Bonpreu Esclat', '', 'Groceries'],
     ['Mobilitat', '', 'Public transport'], ['T-MOBILITAT', 'Metro', 'Public transport'], ['Rodalies', '', 'Public transport'],
     ['Mobilitat taxi', '', 'Taxi & rideshare'], ['AMZ*PRIME', '', 'Amazon'], ['Amazon.es', '', 'Amazon'],
@@ -297,6 +303,35 @@ test('merchant aliases distinguish overlapping Catalan labels, rentals and Amazo
   assert.equal(moved.internalTotal, 300);
   assert.equal(moved.possibleTotal, 300);
   assert.equal(transferEvidence({bank_transaction_code: {description: 'Transferència emesa'}}, true)?.transfer, true);
+});
+
+test('known subscription products share a tag while keeping their spending categories', () => {
+  const examples = [
+    ['OPENAI *CHATGPT SUBSCR', 'Software & cloud'], ['ChatGPT Plus', 'Software & cloud'],
+    ['Subscripció ChatGPT Pro', 'Software & cloud'],
+    ['MSFT * MICROSOFT 365', 'Software & cloud'], ['GOOGLE *GOOGLE ONE', 'Software & cloud'],
+    ['Apple iCloud+', 'Software & cloud'], ['ADOBE CREATIVE CLOUD', 'Software & cloud'],
+    ['GitHub Copilot Pro+', 'Software & cloud'], ['YouTube Premium', 'Streaming & music'],
+    ['NINTENDO SWITCH ONLINE', 'Gaming subscriptions'], ['Cuota de gimnasio', 'Gym memberships'],
+    ['Wetaca', 'Meal subscriptions'], ['AMZ*PRIME', 'Amazon'], ['Spotify', 'Streaming & music'],
+  ];
+  const others = [
+    ['OPENAI *API', 'Needs review'], ['OPENAI', 'Needs review'], ['APPLE.COM/BILL', 'Needs review'],
+    ['MICROSOFT STORE', 'Needs review'], ['Google Play', 'Needs review'], ['AMZN Mktp ES', 'Amazon'],
+    ['PAYPAL *CHATGPT SUBSCR', 'PayPal'], ['Hotel con gimnasio', 'Needs review'],
+    ['Consulta ChatGPT Plusvalía', 'Needs review'],
+  ];
+  const date = '2026-11-18';
+  const report = summarize([...examples, ...others].map(([label]) => [date, -100, '', label]));
+  for (const [index, [label, expected]] of [...examples, ...others].entries()) {
+    const row = report.transactions[index];
+    assert.equal(row.category, expected, label);
+    assert.equal(row.tags.includes('Subscription'), index < examples.length, label);
+  }
+  assert.equal(spendingGroups(report.transactions, 'Subscription').reduce((total, group) => total + group.cents, 0),
+    examples.length * 100);
+  const override = {group: 'Personal', category: 'Work expenses', contains: ['chatgpt subscr']};
+  assert.equal(summarize([[date, -100, 'OPENAI *CHATGPT SUBSCR', '']], [override]).transactions[0].category, 'Work expenses');
 });
 
 test('taxes, bars, PayPal and Bizum stay distinct without inflating spending with incoming or internal transfers', () => {
@@ -378,6 +413,11 @@ test('the catalogue covers additional merchant terms and the editor keeps only p
   assert.deepEqual(result.transactions.map(item => item.category), ['Groceries', 'Groceries', 'My shopping', 'Fuel']);
   const deliberatePreset = {...knownGroceries, contains: ['mercadona']};
   assert.deepEqual(customRules({version: CUSTOM_RULES_VERSION, rules: [deliberatePreset]}), [deliberatePreset]);
+  const previousStreaming = {group: 'Entertainment', category: 'Streaming & music', tags: ['Subscription'], contains: [
+    'spotify', 'netflix', 'disney plus', 'filmin', 'hbo max', 'reproducció en continu', 'música en línia',
+    'subscripció de música', 'videoclub en línia',
+  ]};
+  assert.deepEqual(customRules({version: RULES_VERSION, rules: [custom, previousStreaming]}), [custom]);
 });
 
 test('transfer review saves masked owned accounts and preserves a legacy decision after history refresh', async () => {

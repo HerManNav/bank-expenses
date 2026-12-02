@@ -9,6 +9,7 @@ const groupColors = new Map([
   ['Food & drink', colors[0]], ['Transport', colors[2]], ['Housing & bills', colors[1]],
   ['Shopping', colors[3]], ['Health', colors[4]], ['Entertainment', colors[5]], ['Travel', colors[6]],
   ['Payment services', colors[7]], ['Taxes', colors[8]], ['Needs review', colors[9]],
+  ['Technology', '#6740a2'],
 ]);
 
 export function groupColor(name) {
