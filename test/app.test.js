@@ -159,6 +159,35 @@ test('banking setup rejects payment scope and never follows provider redirects',
   assert.equal(stub.mock.callCount(), 2);
 });
 
+test('banking approval accepts the documented Enable Banking AIS hosts', async t => {
+  const {privateKey} = generateKeyPairSync('rsa', {
+    modulusLength: 2048, privateKeyEncoding: {type: 'pkcs8', format: 'pem'},
+  });
+  const client = await banking({
+    APP_ORIGIN: origin, ENABLE_BANKING_APP_ID: crypto.randomUUID(), ENABLE_BANKING_PRIVATE_KEY: privateKey,
+  });
+  let approvalUrl;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(url.origin, 'https://api.enablebanking.com');
+    if (url.pathname === '/aspsps') return Response.json({aspsps: [
+      {name: 'ING', country: 'ES', psu_types: ['personal'], maximum_consent_validity: 15_552_000},
+    ]});
+    assert.equal(url.pathname, '/auth');
+    assert.equal(init.method, 'POST');
+    return Response.json({url: approvalUrl});
+  });
+  for (const host of ['auth.enablebanking.com', 'tilisy.enablebanking.com']) {
+    approvalUrl = `https://${host}/ais/start?sessionid=synthetic`;
+    assert.deepEqual(await client.start('state'), {url: approvalUrl, bank: 'ING'});
+  }
+  for (approvalUrl of [
+    'https://tilisy.enablebanking.com.example.test/ais/start',
+    'https://user@tilisy.enablebanking.com/ais/start',
+    'http://tilisy.enablebanking.com/ais/start',
+    'https://tilisy.enablebanking.com/pis/start',
+  ]) await assert.rejects(client.start('state'), /unexpected approval link/);
+});
+
 test('retries deduplicate references while preserving identical unreferenced purchases', () => {
   const date = '2026-12-01';
   const ref = row(date, {entry_reference: 'stable'});

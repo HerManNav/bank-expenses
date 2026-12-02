@@ -1,6 +1,7 @@
 import { AppError } from './vault.js';
 
 const API = 'https://api.enablebanking.com';
+const approvalOrigins = new Set(['https://auth.enablebanking.com', 'https://tilisy.enablebanking.com']);
 const encoder = new TextEncoder();
 const scopeError = 'Use a Production Enable Banking app with Account Information (AIS) only.';
 const endpoint = /^\/accounts\/[0-9a-f-]{36}\/transactions$/;
@@ -64,7 +65,7 @@ export async function banking(env) {
         },
       });
       const approval = new URL(url);
-      if (approval.origin !== 'https://auth.enablebanking.com' || !approval.pathname.startsWith('/ais/') || approval.username || approval.password)
+      if (!approvalOrigins.has(approval.origin) || !approval.pathname.startsWith('/ais/') || approval.username || approval.password)
         throw new AppError('Enable Banking returned an unexpected approval link.');
       return {url: approval.href, bank: bank.name};
     },
