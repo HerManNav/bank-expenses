@@ -233,10 +233,9 @@ function adjacentTrendMonth(step) {
     months.find(month => month > current && state.months.includes(month));
 }
 
-function selectTrendMonth(month, control, source = 'trend') {
+function selectTrendMonth(month, source = 'trend') {
   if (!month || month === chartView.month) return;
-  const focus = source === 'trend' ? () => control && !control.disabled ? control :
-    byId('trend-columns').querySelector(`button[data-month="${month}"]`) : undefined;
+  const focus = source === 'trend' ? () => byId('trend-columns').querySelector(`button[data-month="${month}"]`) : undefined;
   navigateCharts({...chartView, month}, {
     source, focus,
   });
@@ -250,8 +249,6 @@ function renderTrendView() {
   const back = byId('trend-back');
   back.hidden = !group;
   back.textContent = category ? `← ${group}` : '← All categories';
-  byId('trend-previous-month').disabled = !adjacentTrendMonth(-1);
-  byId('trend-next-month').disabled = !adjacentTrendMonth(1);
   byId('trend-average').disabled = false;
   byId('trend-average').setAttribute('aria-pressed', String(average));
   byId('trend-hide-excluded').checked = hideExcluded;
@@ -817,9 +814,6 @@ for (const id of ['chart-legend', 'trend-legend', 'trend-columns']) {
 byId('show-category-rows').addEventListener('click', () => { categoryLimit += pageSize; renderChart(); });
 byId('show-investment-rows').addEventListener('click', () => { investmentLimit += pageSize; renderInvestments(); });
 byId('trend-back').addEventListener('click', () => drillUp('trend'));
-for (const [step, id] of [[-1, 'trend-previous-month'], [1, 'trend-next-month']]) {
-  byId(id).addEventListener('click', event => selectTrendMonth(adjacentTrendMonth(step), event.currentTarget));
-}
 document.addEventListener('keydown', event => {
   if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
   if (busy || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -830,7 +824,7 @@ document.addEventListener('keydown', event => {
   if (!month) return;
   event.preventDefault();
   const source = byId('trend-panel').contains(target) ? 'trend' : 'pie';
-  selectTrendMonth(month, target.closest('.trend-month-buttons button'), source);
+  selectTrendMonth(month, source);
 });
 byId('trend-average').addEventListener('click', () => {
   navigateCharts({...chartView, average: !chartView.average}, {source: 'trend'});
