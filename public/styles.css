@@ -67,6 +67,7 @@ select{appearance:none;padding-right:2.1rem;background-image:linear-gradient(45d
 #paypal-breakdown p:empty{display:none}
 .paypal-controls{border:0;padding:0;margin:0;min-width:0}
 .paypal-controls select{max-width:100%;font-size:.87rem}
+.paypal-controls input{width:18rem;max-width:100%;font-size:.87rem}
 .transaction-list{display:grid;gap:0}
 .transaction-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.4rem .8rem;align-items:start;border-bottom:1px solid var(--line);padding:.72rem .15rem}
 .transaction-description{min-width:0;overflow-wrap:anywhere}

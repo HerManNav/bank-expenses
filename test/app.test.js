@@ -1011,6 +1011,37 @@ test('PayPal reconciles shared references, reviews uncertain payments once, and 
   const bankRows = await (await request(`/api/month${query}`)).json();
   assert.deepEqual(bankRows, before);
   assert.equal(summarize(bankRows).total, bank.reduce((total, [, entry]) => total - entry[1], 0));
+
+  const september = '2026-09';
+  const septemberWallet = await account('September PayPal', 'PayPal', september, [
+    ['ref:weekend-payment', ['2026-09-24', -2999, 'Google', '']],
+    ['ref:other-google-charge', ['2026-09-27', -199, 'Google Payment Ireland Ltd.', 'General Payment']],
+  ]);
+  await DB.prepare('INSERT INTO months (month, payload) VALUES (?, ?)').bind(september,
+    await seal(ownerKey, `month:${september}`, [debit(0, '2026-09-28', 2999), debit(1, '2026-09-29', 199)])).run();
+  const septemberQuery = `?month=${september}`;
+  const readSeptember = async prefix => (await request(`${prefix}/month${septemberQuery}`)).json();
+  const beforeNaming = summarize(await readSeptember('/api'));
+  assert.equal(beforeNaming.transactions[0].party, 'Google');
+  assert.deepEqual(beforeNaming.needsReview.map(row => row.cents), [-2999, -199]);
+  const septemberReview = await (await request(`/api/paypal-breakdown${septemberQuery}`)).json();
+  assert.equal(septemberReview.rows[0].method, 'amount-date');
+  const saveName = (receiptToken, receiptName = 'YouTube Premium', session = ownerSession) =>
+    request('/api/paypal-review', {month: september, revision, index: 0, choice: 'receipt', receiptToken, receiptName}, session);
+  const receiptToken = septemberReview.rows[0].match.receiptToken;
+  assert.equal((await saveName('0'.repeat(64))).status, 400);
+  assert.equal((await saveName(receiptToken, 'YouTube Premium', guestSession)).status, 400);
+  assert.equal((await saveName(receiptToken)).status, 200);
+  assert.equal((await saveName(receiptToken, 'stale edit')).status, 400);
+  const namedBank = await readSeptember('/api');
+  const namedWallet = await readSeptember(`/api/workspace/${septemberWallet}`);
+  for (const records of [namedBank, namedWallet]) {
+    const report = summarize(records);
+    assert.deepEqual(report.needsReview.map(row => row.cents), [-199]);
+    assert.deepEqual(report.groups, [{name: 'Entertainment', cents: 2999, categories: [{name: 'Streaming & music', cents: 2999}]}]);
+    assert.equal(report.transactions[0].party, 'YouTube Premium');
+    assert.match(Buffer.from(await new Blob(workbook([[september, records]])).arrayBuffer()).toString('utf8'), /YouTube Premium/);
+  }
 });
 
 test('spending groups keep meal subscriptions and fuel distinct and flag uncertain debits for review', () => {

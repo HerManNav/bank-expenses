@@ -527,9 +527,9 @@ function paypalMatchCounts({matched, pending, unmatched}) {
   return `${matched} matched · ${pending} to review · ${unmatched} unmatched`;
 }
 
-function savePaypalMatch(index, choice) {
+function savePaypalMatch(index, choice, receipt) {
   work('Saving PayPal review…', async () => {
-    await request('/api/paypal-review', {month: chartView.month, revision: state.lastSync, index, choice});
+    await request('/api/paypal-review', {month: chartView.month, revision: state.lastSync, index, choice, ...receipt});
     byId('paypal-sync-results').hidden = true;
     invalidateReports();
     await loadMonth();
@@ -575,6 +575,21 @@ function paypalRow(item) {
     const dismiss = element('button', 'Decline match', 'subtle');
     dismiss.addEventListener('click', () => savePaypalMatch(item.index, null));
     controls.append(dismiss);
+  }
+  if (match?.receiptToken && (item.category === reviewCategory || match.receiptName)) {
+    const name = element('input');
+    name.type = 'text';
+    name.maxLength = 100;
+    name.placeholder = 'Purchase name from PayPal receipt';
+    name.setAttribute('aria-label', 'Purchase name from PayPal receipt');
+    name.value = match.receiptName ?? '';
+    const save = element('button', 'Save purchase name', 'subtle');
+    save.disabled = true;
+    name.addEventListener('input', () => { save.disabled = name.value.trim() === (match.receiptName ?? ''); });
+    save.addEventListener('click', () => savePaypalMatch(item.index, 'receipt', {
+      receiptToken: match.receiptToken, receiptName: name.value.trim(),
+    }));
+    controls.append(name, save);
   }
   row.append(controls);
   return row;

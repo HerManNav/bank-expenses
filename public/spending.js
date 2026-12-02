@@ -47,6 +47,8 @@ const merchantPatterns = new Map([
   ['Insurance', /\b(?:(?:recibo|rebut|prima|poliza|polissa|cuota|quota|renovacion|renovacio) (?:(?:de|del|d) )?(?:(?:la|l) )?(?:seguros?|asseguranc(?:a|es))|(?:seguros?|asseguranc(?:a|es)) (?:(?:de|del|d) )?(?:(?:la|l) )?(?:auto|automovil|cotxe|coche|moto|hogar|llar|salud|salut|vida|decesos|viatge|viaje|accidents?|accidentes|mascotes|mascotas|dental|caucion|caucio|lloguer|impago|impagament|multirriesgo|multirisc))\b/],
 ]);
 const paymentCategories = new Set(['PayPal', 'Bizum']);
+const genericGoogleMerchant = /^google(?: (?:payments?(?: ireland)?|commerce)(?: (?:ltd|limited|llc))?)?$/;
+const paymentMemo = /^(?:(?:general |automatic |recurring )?payment|(?:pago|pagament|compra)(?: automatic[oa])?|direct debit|domiciliacion(?: bancaria)?)$/;
 const sorted = (a, b) => b.cents - a.cents || a.name.localeCompare(b.name);
 const compiledDefaults = DEFAULT_RULES.map(rule => ({rule, terms: [...new Set(rule.contains.map(normalized))]}));
 const authorities = compiledDefaults.filter(({rule}) => paymentCategories.has(rule.category) || rule.group === 'Taxes');
@@ -221,7 +223,12 @@ function classifyBankTransaction(record, index) {
   const note = withoutPaypal(receipt?.description ?? description);
   const youtube = /\byou ?tube ?(music ?)?premium\b/.exec(normalized(`${merchant} ${note} ${party} ${description}`));
   const product = youtube ? youtube[1] ? 'YouTube Music Premium' : 'YouTube Premium' : undefined;
-  const purchase = classifyTransaction([date, cents, product ?? merchant, note], index);
+  const genericMerchant = genericGoogleMerchant.test(normalized(merchant));
+  const purchaseNote = genericMerchant ? note.split(' | ').filter(part => {
+    const text = normalized(part);
+    return !paymentMemo.test(text) && !genericGoogleMerchant.test(text);
+  }).join(' | ') : note;
+  const purchase = classifyTransaction([date, cents, product ?? (genericMerchant ? '' : merchant), purchaseNote], index);
   const known = purchase.kind === 'spending' && purchase.category !== reviewCategory && !paymentCategories.has(purchase.category);
   return {...original, party: product ?? receipt?.merchant ?? party, description: receipt?.description ?? description,
     category: known ? purchase.category : reviewCategory, group: known ? purchase.group : reviewCategory,

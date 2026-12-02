@@ -135,12 +135,13 @@ async function api(request, env, url, userId) {
   if (path === '/api/month' && method === 'GET') {
     const month = url.searchParams.get('month');
     if (!validMonth(month)) throw new AppError('Choose a valid month.');
-    const stored = await store.snapshot(month);
+    const [stored, connection] = await Promise.all([store.snapshot(month), store.read('connection')]);
     if (url.searchParams.has('revision') && url.searchParams.get('revision') !== stored.last_sync)
       return json({error: 'A new sync finished. Reload the page before downloading the workbook.'}, 409);
     if (!stored.payload) return json([]);
-    const rows = await reportRows(store, month, stored.payload, paypalWalletReceipt);
-    return json(await attachPaypalPurchases(env, primary, userId, store, month, stored, rows));
+    const paypalWallet = isPaypalBank(connection?.bank);
+    const rows = await reportRows(store, month, stored.payload, paypalWallet ? paypalWalletReceipt : undefined);
+    return json(paypalWallet ? rows : await attachPaypalPurchases(env, primary, userId, store, month, stored, rows));
   }
   if (path === '/api/paypal-breakdown' && method === 'GET') {
     const month = url.searchParams.get('month');
@@ -149,10 +150,13 @@ async function api(request, env, url, userId) {
     return json(await paypalBreakdown(env, primary, userId, store, month, revision, url.searchParams.get('summary') === '1'));
   }
   if (path === '/api/paypal-review' && method === 'POST') {
-    const input = await limitedJson(request, 512);
+    const input = await limitedJson(request, 1024);
+    const isToken = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+    const isReceipt = input?.choice === 'receipt' && isToken(input.receiptToken) &&
+      typeof input.receiptName === 'string' && input.receiptName.length <= 100 && !/[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(input.receiptName);
     if (!validMonth(input?.month) || typeof input.revision !== 'string' || input.revision.length > 32 ||
         !Number.isSafeInteger(input.index) || input.index < 0 ||
-        !(input.choice === null || input.choice === 'reset' || typeof input.choice === 'string' && /^[a-f0-9]{64}$/.test(input.choice)))
+        !(input.choice === null || input.choice === 'reset' || isToken(input.choice) || isReceipt))
       throw new AppError('Choose a PayPal charge and a match.');
     return json(await reviewPaypal(env, primary, userId, store, input));
   }
