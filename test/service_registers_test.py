@@ -66,10 +66,10 @@ class RegisterTests(unittest.TestCase):
 
     def test_property_register_excludes_individual_names_and_identifiers(self):
         data = self.fixture('rain.csv', 'NUMERO REGISTRO RAIN;NOMBRE TITULAR;CIF/NIF/NIE\n8;Finca Testigo;B12345678\n9;Individual Name;12345678Z\n')
-        self.assertEqual(list(property_companies(data)), [('Finca Testigo', 'Real estate agencies')])
+        self.assertEqual(list(property_companies(data)), [('Finca Testigo', 'Real state')])
 
     def test_property_names_must_corroborate_lower_confidence_metadata(self):
-        self.assertEqual(named_property_service(normalized('Esclat Immobiliaris'), 'real_estate_agent', .87), 'Real estate agencies')
+        self.assertEqual(named_property_service(normalized('Esclat Immobiliaris'), 'real_estate_agent', .87), 'Real state')
         self.assertEqual(named_property_service('administracio de finques comprovada', 'real_estate_service', .85), 'Property management')
         self.assertIsNone(named_property_service('empresa sense nom', 'real_estate_service', .87))
         self.assertIsNone(named_property_service('immobiliaria sol', 'real_estate_agent', .84))

@@ -124,7 +124,7 @@ def property_companies(source):
             raise ValueError('Unexpected columns in the Madrid property register.')
         for row in entries:
             if row['NOMBRE TITULAR'] and company_number(row['CIF/NIF/NIE'] or ''):
-                yield row['NOMBRE TITULAR'], 'Real estate agencies'
+                yield row['NOMBRE TITULAR'], 'Real state'
 
 
 def domain_companies(source):

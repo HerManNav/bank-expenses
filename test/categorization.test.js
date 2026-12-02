@@ -81,7 +81,7 @@ test('every spending category has equivalent Spanish and Catalan statement fixtu
     ['Software & cloud', 'Suscripción de software', 'Subscripció de programari'],
     ['Gaming subscriptions', 'Suscripción de videojuegos', 'Subscripció de videojocs'],
     ['Gyms & fitness', 'Cuota de gimnasio', 'Quota de gimnàs'],
-    ['Real estate agencies', 'Intermediación inmobiliaria', 'Intermediació immobiliària'],
+    ['Real state', 'Intermediación inmobiliaria', 'Intermediació immobiliària'],
     ['Property management', 'Administración de fincas', 'Administració de finques'],
     ['Property portals', 'Anuncio inmobiliario', 'Anunci immobiliari'],
     ['Electricity suppliers', 'Comercializadora eléctrica', 'Comercialitzadora elèctrica'],

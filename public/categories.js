@@ -94,7 +94,7 @@ const additionalCategories = [
     contains: ['factura de fibra', 'proveïdor d’internet', 'proveedor de internet', 'internet per satèl·lit', 'internet por satélite']},
   {group: 'Housing & bills', category: 'Telecom networks',
     contains: ['xarxa majorista de fibra', 'red mayorista de fibra', 'lloguer de fibra fosca', 'alquiler de fibra oscura']},
-  {group: 'Housing & bills', category: 'Real estate agencies',
+  {group: 'Housing & bills', category: 'Real state',
     contains: ['agència immobiliària', 'agencia inmobiliaria', 'honoraris immobiliaris', 'honorarios inmobiliarios',
       'intermediació immobiliària', 'intermediación inmobiliaria']},
   {group: 'Housing & bills', category: 'Property management',
@@ -211,5 +211,5 @@ export const DEFAULT_RULES = [...priorityCategories, ...baseRules, ...additional
   .map(withRegionalTerms);
 const categories = new Map(DEFAULT_RULES.map(rule => [rule.category, rule]));
 const priorNames = new Map([['Fuel', 'Gas'], ['Gym memberships', 'Gyms & fitness'],
-  ['Bars', 'Bars & cafés'], ['Dining & cafés', 'Bars & cafés']]);
+  ['Bars', 'Bars & cafés'], ['Dining & cafés', 'Bars & cafés'], ['Real estate agencies', 'Real state']]);
 export const categoryRule = name => categories.get(priorNames.get(name) ?? name);

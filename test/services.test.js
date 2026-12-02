@@ -46,21 +46,21 @@ test('Spanish and Catalan provider descriptors keep housing bills, agency fees a
     ['MOVISTAR', 'Factura telefonia fixa', 'Phone & internet'],
     ['ORANGE FIBRA', '', 'Internet & fiber'],
     ['CELLNEX TELECOM ESPAÑA', '', 'Telecom networks'],
-    ['ATIPIKA REAL STATE', 'RECIBO SEPA', 'Real estate agencies'],
-    ['ATIPIKA REAL ESTATE', '', 'Real estate agencies'],
-    ['TPV ATIPIKA LIFESTYLE PROPERTIES', 'Honoraris de l’agència', 'Real estate agencies'],
+    ['ATIPIKA REAL STATE', 'RECIBO SEPA', 'Real state'],
+    ['ATIPIKA REAL ESTATE', '', 'Real state'],
+    ['TPV ATIPIKA LIFESTYLE PROPERTIES', 'Honoraris de l’agència', 'Real state'],
     ['Atipika', 'Mensualitat lloguer del pis', 'Rent'],
-    ['Atipika', 'Comissió de l’agència per lloguer del pis', 'Real estate agencies'],
+    ['Atipika', 'Comissió de l’agència per lloguer del pis', 'Real state'],
     ['TECNOCASA', 'Fianza del alquiler', 'Needs review'],
     ['ATIPIKA', 'Fiança de lloguer', 'Needs review'],
     ['ATIPIKA', 'Paga i senyal', 'Needs review'],
-    ['INMOBILIARIA ATICO BILBAO VENTA Y ALQUILER DE PISOS', '', 'Real estate agencies'],
+    ['INMOBILIARIA ATICO BILBAO VENTA Y ALQUILER DE PISOS', '', 'Real state'],
     ['FOTOCASA', 'LlOguER I VENDA', 'Property portals'],
     ['FOTOCASA', 'Anunci de lloguer', 'Property portals'],
     ['', 'Administració de finques comunitat', 'Property management'],
-    ['', 'Comisión de agencia alquiler de vivienda', 'Real estate agencies'],
+    ['', 'Comisión de agencia alquiler de vivienda', 'Real state'],
     ['', 'Fianza de alquiler', 'Needs review'],
-    ['Alquiler Seguro', '', 'Real estate agencies'],
+    ['Alquiler Seguro', '', 'Real state'],
   ];
   const {transactions} = summarize(cases.map(([party, note]) => debit(party, note)));
   for (const [index, [party, note, category]] of cases.entries())
@@ -131,11 +131,21 @@ test('provider names that overlap or lack purchase context remain reviewable', (
   ]);
 });
 
+test('stored real estate agency assignments appear as Real state without reclassification', () => {
+  const {transactions, groups} = summarize([
+    debit('UNRECOGNIZED MERCHANT', '', {category: 'Real estate agencies'}),
+    debit('UNRECOGNIZED MERCHANT', '', {category: 'Real state'}),
+  ]);
+  assert.deepEqual(transactions.map(({category, manualCategory}) => [category, manualCategory]),
+    [['Real state', 'Real state'], ['Real state', 'Real state']]);
+  assert.deepEqual(groups, [{name: 'Housing & bills', cents: 3800, categories: [{name: 'Real state', cents: 3800}]}]);
+});
+
 test('registered service company names and curated brand categories are present in the generated catalog', () => {
   const knownCategories = new Set(DEFAULT_RULES.map(rule => rule.category));
   assert.ok(Object.keys(serviceMerchants).every(category => knownCategories.has(category)));
   const expectedCoverage = {
-    'Real estate agencies': 6_000, 'Property management': 400, 'Electricity suppliers': 500, 'Natural gas suppliers': 100,
+    'Real state': 6_000, 'Property management': 400, 'Electricity suppliers': 500, 'Natural gas suppliers': 100,
     'Energy networks': 300, 'Electricity & gas': 200, 'Phone & internet': 2_000, 'Mobile providers': 25,
     'Internet & fiber': 300, 'Telecom networks': 225, 'Hosting & domains': 95, 'Web & IT services': 120,
   };

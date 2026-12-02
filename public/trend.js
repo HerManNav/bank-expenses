@@ -68,6 +68,7 @@ export function renderTrend(view, summary, {onMonth, onDrill, onToggle, selected
   const {points, legend, totals, average, monthCount} = summary;
   const {period, columns, scale, legendNode, scroller, details, averageNote} = view;
   const firstRender = columns.childElementCount === 0;
+  const previousMonth = columns.querySelector('.selected .trend-month')?.dataset.month;
   const scrollLeft = scroller.scrollLeft;
   const start = fullMonth.format(monthDate(points[0].month));
   const end = fullMonth.format(monthDate(points.at(-1).month));
@@ -164,4 +165,11 @@ export function renderTrend(view, summary, {onMonth, onDrill, onToggle, selected
   if (latest) describe(latest);
   else details.textContent = 'No imported data for these months.';
   scroller.scrollLeft = firstRender ? scroller.scrollWidth : scrollLeft;
+  const selection = columns.querySelector('.trend-column.selected');
+  if (selection && selectedMonth !== previousMonth) {
+    const frame = scroller.getBoundingClientRect();
+    const {left, right} = selection.getBoundingClientRect();
+    if (left < frame.left) scroller.scrollLeft += left - frame.left;
+    else if (right > frame.right) scroller.scrollLeft += right - frame.right;
+  }
 }

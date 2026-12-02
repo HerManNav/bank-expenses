@@ -26083,7 +26083,7 @@ export const directoryData = {
     "villa sellares", "villa solera service", "vivienda inmo 3 cantos", "vohome inmobiliaria majadahonda", "wellhome inmobiliaria y administracion de fincas", "xestiurb administracion de fincas", "your dream home", "zonaimmo",
     "zugasti administracion de fincas",
   ],
-  "Real estate agencies": [
+  "Real state": [
     "10 soles inmobiliaria", "11eaglehill", "2004 finestrat", "25casas inmobiliaria", "2a group", "360 alicante", "360hometour net", "3gi garantia inmobiliaria",
     "4 llaves consultoria", "4ideal", "4parets", "7 puentes inmobiliaria", "88 de la rambla", "928 realty", "9pis inmobiliaria", "a a gestion inmobiliaria",
     "a c gestion", "a casa gestion inmobiliaria", "a j gestion inmobiliaria", "a l inmobiliaria", "a m inmobiliaria", "a o andrea olaf inmobiliaria", "a p gestion inmobiliaria", "a s tramits i gestions",

@@ -13,7 +13,7 @@ const utilityConsumption = /\bconsumo? (?:(?:d|de|del) )?(?:aigua|agua|energia|e
 const heatingFuel = /\b(?:gasoil|gasoli|gasoleo) (?:de |per a |para )?calefaccion?\b/;
 const amazonGateway = /\b(?:amazon pay|amzn pmts|amzn com pmts|amazon (?:com )?pmt svc)\b/;
 const amazonPrime = /\b(?:amazon prime|amz prime|amzn prime|prime video)\b/;
-const propertyCategories = new Set(['Rent', 'Real estate agencies', 'Property management', 'Property portals']);
+const propertyCategories = new Set(['Rent', 'Real state', 'Property management', 'Property portals']);
 const propertyDeposit = /\b(?:fianza|fianca|arras|arres|deposito de garantia|diposit de garantia|paga i senyal|pago precio vivienda|reserva (?:de |del )?(?:pis|piso|habitatge|vivienda|immoble|inmueble))\b/;
 const propertyFee = /\b(?:honorarios?|honoraris|comision|comissio) (?:d |de |del |de l |de la )?(?:agencia|inmobiliari[oa]s?|immobiliari[as]?)\b/;
 const residentialRent = /\b(?:mensualidad (?:del? )?alquiler|mensualitat (?:del? )?lloguer|alquiler (?:del? |de la )?(?:piso|vivienda)|lloguer (?:del? |de l )?(?:pis|habitatge)|arrendamiento de vivienda|arrendament d habitatge)\b/;
@@ -91,7 +91,7 @@ function refineService(rule, text, knownMerchant) {
   const {category} = rule;
   if (propertyCategories.has(category)) {
     if (propertyDeposit.test(text)) return undefined;
-    if (propertyFee.test(text)) return categoryRule('Real estate agencies');
+    if (propertyFee.test(text)) return categoryRule('Real state');
     if (residentialRent.test(text) && !propertyListing.test(text)) return categoryRule('Rent');
   }
   if (knownMerchant && category === 'Electricity & gas' && !dualBill.test(text)) {

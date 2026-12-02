@@ -81,6 +81,8 @@ select{appearance:none;padding-right:2.1rem;background-image:linear-gradient(45d
 #trend-details{font-variant-numeric:tabular-nums;color:var(--text);font-weight:600}
 .trend-actions,.trend-readout{display:flex;flex-wrap:wrap;gap:.45rem 1rem;align-items:center}
 .trend-actions button{font-size:.88rem}
+.trend-month-buttons{display:flex;gap:.35rem}
+.trend-month-buttons button{width:2.55rem;padding:0;font-size:1.08rem}
 #trend-average[aria-pressed=true]{background:var(--wash);border-color:#5b8d7a}
 .trend-readout{justify-content:space-between;font-size:.86rem;margin-bottom:.6rem;min-height:1.35rem}
 .trend-readout p:empty{display:none}
@@ -92,7 +94,7 @@ select{appearance:none;padding-right:2.1rem;background-image:linear-gradient(45d
 .trend-columns{position:relative;display:grid;grid-template-columns:repeat(12,minmax(2.6rem,1fr));min-width:33rem;background-image:repeating-linear-gradient(to top,transparent 0,transparent calc(var(--trend-grid-step, 25%) - 1px),var(--line) calc(var(--trend-grid-step, 25%) - 1px),var(--line) var(--trend-grid-step, 25%));background-size:100% var(--trend-height);background-repeat:no-repeat}
 .trend-column{display:grid;grid-template-rows:var(--trend-height) auto;gap:.32rem;justify-items:center;min-height:0;min-width:0;padding:0 .2rem .25rem}
 .trend-column:has(.trend-month:enabled):hover{cursor:pointer}
-.trend-column:has(.trend-month:enabled):hover .trend-plot{background:#e6f0e970}
+.trend-column:not(.selected):has(.trend-month:enabled):hover .trend-plot{background:#e6f0e970}
 .trend-column.selected .trend-plot{background:var(--wash)}
 .trend-column.selected .trend-month{color:#084e39;font-weight:800}
 .trend-plot{width:100%;height:100%;display:flex;align-items:end;justify-content:center}

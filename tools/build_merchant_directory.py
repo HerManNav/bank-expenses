@@ -29,7 +29,7 @@ BARCELONA_CODES = {
     'Books & stationery': '5003000',
     'Beauty & personal care': '1600600 1600700 2001000',
     'Department stores': '7000000',
-    'Real estate agencies': '8000000',
+    'Real state': '8000000',
 }
 TERRASSA_CODES = {
     'Groceries': '641 6421 6422 6423 6424 6425 6426 6431 6432 6471 6472 6473 6474',
@@ -46,7 +46,7 @@ TERRASSA_CODES = {
     'Clothing & footwear': '6512 6513 6514 6515 6516',
     'Books & stationery': '6594',
     'Beauty & personal care': '6523 9721 9722',
-    'Real estate agencies': '834',
+    'Real state': '834',
     'Energy networks': '1515',
     'Mobile providers': '7691',
     'Phone & internet': '769',
@@ -73,7 +73,7 @@ ACTIVITY_CODES = {
     'Gyms & fitness': '9313',
     'Events, fairs & festivals': '9004',
     'Insurance': '6511 6512 6520 6622',
-    'Real estate agencies': '6831',
+    'Real state': '6831',
     'Property management': '6832',
     'Phone & internet': '61 611 6110 612 6120 613 6130 619 6190',
     'Web & IT services': '6201 6202 6203 6209',
@@ -114,7 +114,7 @@ PLACE_DETAIL_TYPES = {
     'Opticians': 'optician eyewear_and_opticians eyewear_store',
     'Musical instruments': 'musical_instrument_store',
     'Events, fairs & festivals': 'concert_hall music_venue performing_arts_venue festival',
-    'Real estate agencies': 'real_estate_agent apartment_agent commercial_real_estate',
+    'Real state': 'real_estate_agent apartment_agent commercial_real_estate',
     'Property management': 'property_management',
     'Phone & internet': 'telecommunications_company telecommunications_service',
     'Internet & fiber': 'internet_service_provider',
@@ -138,7 +138,7 @@ LOCAL_ACTIVITY_LABELS = {
     'Clothing & footwear': r'\b(?:botiga de roba|sabateria|reparacio de calcat)\b',
     'Pharmacy': r'\bfarmacia\b',
     'Driving schools': r'\bautoescola\b',
-    'Real estate agencies': r'\b(?:agencia immobiliaria|agencia inmobiliaria|intermediacio immobiliaria|intermediacion inmobiliaria)\b',
+    'Real state': r'\b(?:agencia immobiliaria|agencia inmobiliaria|intermediacio immobiliaria|intermediacion inmobiliaria)\b',
     'Property management': r'\b(?:administracio de finques|administracion de fincas)\b',
 }
 GENERIC = set('''bar bars cafe cafeteria coffee restaurant restaurante restaurantes rest restoracio food take away
@@ -167,7 +167,7 @@ PROPERTY_TYPES = {'real_estate_agent', 'real_estate_service', 'apartment_agent',
 PROPERTY_AGENCY = re.compile(r'\b(?:inmobiliari(?:a|as)|immobiliari(?:a|es)|immobiliaris|real estate agency|realtors?)\b')
 PROPERTY_MANAGEMENT = re.compile(r'\b(?:administracion de fincas|administracio de finques|property management)\b')
 SERVICE_CATEGORIES = {
-    'Real estate agencies', 'Property management', 'Electricity suppliers', 'Natural gas suppliers',
+    'Real state', 'Property management', 'Electricity suppliers', 'Natural gas suppliers',
     'Electricity & gas', 'Energy networks', 'Mobile providers', 'Internet & fiber', 'Phone & internet', 'Telecom networks',
     'Web & IT services', 'Hosting & domains', 'Water',
 }
@@ -205,7 +205,7 @@ def named_property_service(name, detail, score):
     if PROPERTY_MANAGEMENT.search(name):
         return 'Property management'
     if detail != 'property_management' and PROPERTY_AGENCY.search(name):
-        return 'Real estate agencies'
+        return 'Real state'
     return None
 
 

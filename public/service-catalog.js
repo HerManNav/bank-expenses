@@ -1,6 +1,6 @@
 // Trading names, billing names, and product labels seen in Spanish and Catalan statements.
 export const serviceMerchants = {
-  'Real estate agencies': {
+  'Real state': {
     Atipika: ['atipika', 'atipika real estate', 'atipika real state', 'atipika lifestyle properties', 'atipika immobiliaria'],
     Tecnocasa: ['tecnocasa', 'tecno casa', 'grupo tecnocasa'],
     Tecnorete: ['tecnorete', 'tecno rete'],
