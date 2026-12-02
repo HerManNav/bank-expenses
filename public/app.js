@@ -16,7 +16,7 @@ const categoryOptions = Map.groupBy([...DEFAULT_RULES].sort((a, b) =>
   a.group.localeCompare(b.group) || a.category.localeCompare(b.category)), rule => rule.group);
 const monthRequests = new Map();
 const donut = byId('donut');
-const defaultView = {month: '', tag: '', group: undefined, category: undefined, selectedCategory: undefined,
+const defaultView = {month: '', group: undefined, category: undefined, selectedCategory: undefined,
   excluded: [], hideExcluded: false, average: true};
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const workspaceId = new URLSearchParams(location.search).get('workspace') ?? '';
@@ -82,7 +82,6 @@ function updateButtons() {
   byId('choose-other-bank').disabled = busy;
   byId('copy-callback').disabled = !state;
   byId('month').disabled = busy || !state?.months.length;
-  byId('tag-filter').disabled = busy || byId('tag-filter').options.length < 2;
   byId('trend-hide-excluded').disabled = busy;
   for (const control of byId('review-rows').querySelectorAll('button, select')) control.disabled = busy;
 }
@@ -174,6 +173,7 @@ function saveChartView(replace = false) {
 
 function restoreChartView(saved) {
   const view = {...defaultView, ...saved};
+  delete view.tag;
   const currentName = name => categoryRule(name)?.category ?? name;
   return {...view, category: currentName(view.category), selectedCategory: currentName(view.selectedCategory),
     excluded: view.excluded.map(currentName)};
@@ -190,7 +190,6 @@ function navigateCharts(view, {restore = false, source, focus} = {}) {
   if (next.month === chartView.month) {
     keepChartPosition(source, () => {
       chartView = next;
-      renderTagChoices();
       renderCharts();
     });
     if (!restore) saveChartView();
@@ -286,7 +285,6 @@ async function updateTrend() {
     keepChartPosition(undefined, () => {
       byId('trend-chart').hidden = false;
       trendData = {months, reports};
-      renderTagChoices();
       renderTrendView();
       byId('trend-status').textContent = '';
     });
@@ -307,7 +305,7 @@ function renderChart(monthChanged = false) {
   const from = (monthChanged || summaryMotion) && !reduceMotion.matches ? summary.getBoundingClientRect().height : null;
   summaryMotion?.cancel();
   summaryMotion = undefined;
-  const {tag, group, category: filter, excluded} = chartView;
+  const {group, category: filter, excluded} = chartView;
   const category = selectedLeaf();
   const segments = spendingSegments(report, chartView);
   const chartTotal = segments.reduce((sum, item) => sum + item.cents, 0);
@@ -318,7 +316,7 @@ function renderChart(monthChanged = false) {
   byId('spending-chart').hidden = segments.length === 0 && !group;
   byId('empty').hidden = !byId('spending-chart').hidden;
   byId('empty').textContent = state.lastSync ? 'No categorized spending to show for this month and filter.' : 'Connect your bank to see your spending.';
-  byId('chart-caption').textContent = filter ?? group ?? (tag || 'Categorized spending');
+  byId('chart-caption').textContent = filter ?? group ?? 'Categorized spending';
   byId('chart-amount').textContent = amount(chartTotal);
   chartSlices = donutSlices(segments.filter(item => item.cents).map(item => ({
     ...item, color: chartColor(item.name, Boolean(group)),
@@ -351,8 +349,7 @@ function renderChart(monthChanged = false) {
   }
   markHighlighted(category);
   const categoryRows = category && !excluded.includes(category) ? report.transactions.filter(item =>
-    item.kind === 'spending' && item.group === group && item.category === category &&
-    (!tag || item.tags.includes(tag))).sort(byDate) : [];
+    item.kind === 'spending' && item.group === group && item.category === category).sort(byDate) : [];
   renderCategoryRows(category, categoryRows);
   if (from === null) return;
   const to = summary.getBoundingClientRect().height;
@@ -550,21 +547,8 @@ function renderInvestments() {
   byId('show-investment-rows').hidden = investments.length <= investmentLimit;
 }
 
-function renderTagChoices() {
-  const select = byId('tag-filter');
-  const tags = new Set(chartView.tag ? [chartView.tag] : []);
-  for (const month of [report, ...(trendData?.reports.values() ?? [])])
-    for (const item of month.transactions)
-      for (const tag of item.tags) tags.add(tag);
-  const names = [...tags].sort((a, b) => a.localeCompare(b));
-  select.replaceChildren(new Option('All tags', ''), ...names.map(tag => new Option(tag, tag)));
-  select.value = chartView.tag;
-  select.disabled = busy || names.length === 0;
-}
-
 function render(monthChanged) {
   report = summarize(currentRecords);
-  renderTagChoices();
   renderCharts(monthChanged);
   renderInvestments();
   const {needsReview, reviewTotal} = report;
@@ -797,9 +781,6 @@ byId('save-bank-assignments').addEventListener('click', () => work('Saving accou
 }, 'bank-assignment-status'));
 byId('month').addEventListener('change', event => {
   navigateCharts({...chartView, month: event.currentTarget.value}, {source: 'pie'});
-});
-byId('tag-filter').addEventListener('change', () => {
-  navigateCharts({...chartView, tag: byId('tag-filter').value}, {source: 'pie'});
 });
 window.addEventListener('popstate', event => {
   if (event.state?.spending) navigateCharts(restoreChartView(event.state.spending), {restore: true});

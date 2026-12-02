@@ -7,7 +7,7 @@ import Worker from '../worker/index.js';
 import { lease, readVault, seal, unseal, vaultKey, writeVault } from '../worker/vault.js';
 import { collect, madrid, sync } from '../worker/sync.js';
 import { workbook } from '../public/excel.js';
-import { DEFAULT_RULES, spendingGroups, spendingSegments, summarize } from '../public/spending.js';
+import { DEFAULT_RULES, spendingSegments, summarize } from '../public/spending.js';
 import { directoryData } from '../public/merchant-directory-data.js';
 import { findMerchantCategory } from '../public/merchant-directory.js';
 import { lastTwelveMonths, summarizeTrend, trendScale } from '../public/trend.js';
@@ -914,7 +914,7 @@ test('the bundled directory classifies local merchant names and the new shopping
   assert.equal(saved.transactions[0].manualCategory, 'Gyms & fitness');
 });
 
-test('known subscription products share a tag while keeping their spending categories', () => {
+test('known subscription products share a tag in transactions and Excel while keeping their spending categories', async () => {
   const examples = [
     ['OPENAI *CHATGPT SUBSCR', 'AI services'], ['ChatGPT Plus', 'AI services'],
     ['Subscripció ChatGPT Pro', 'AI services'],
@@ -931,14 +931,15 @@ test('known subscription products share a tag while keeping their spending categ
     ['Consulta ChatGPT Plusvalía', 'Needs review'],
   ];
   const date = '2026-11-18';
-  const report = summarize([...examples, ...others].map(([label]) => [date, -100, '', label]));
+  const records = [...examples, ...others].map(([label]) => [date, -100, '', label]);
+  const report = summarize(records);
   for (const [index, [label, expected]] of [...examples, ...others].entries()) {
     const row = report.transactions[index];
     assert.equal(row.category, expected, label);
     assert.equal(row.tags.includes('Subscription'), index < examples.length, label);
   }
-  assert.equal(spendingGroups(report.transactions, 'Subscription').reduce((total, group) => total + group.cents, 0),
-    examples.length * 100);
+  const workbookData = Buffer.from(await new Blob(workbook([['2026-11', records]])).arrayBuffer()).toString('utf8');
+  assert.match(workbookData, /<x:t xml:space="preserve">Subscription<\/x:t>/);
 });
 
 test('statement variants recognize the requested merchants, food services, supplements and hardware', () => {
@@ -1068,9 +1069,9 @@ test('monthly trend follows Madrid months and separates missing history from zer
   assert.equal(excluded.points.at(-1).cash, 0);
   assert.equal(excluded.average, 1000);
   assert.deepEqual(excluded.totals.get('Transport'), {cents: 0, excludedCents: 3000});
-  const filtered = summarizeTrend(months, reports, {tag: 'Food', excluded: ['Meal subscriptions']});
-  assert.deepEqual(filtered.legend, ['Food & drink']);
-  assert.deepEqual(filtered.totals.get('Food & drink'), {cents: 0, excludedCents: 2000});
+  const filtered = summarizeTrend(months, reports, {group: 'Food & drink', excluded: ['Meal subscriptions']});
+  assert.deepEqual(filtered.legend, ['Meal subscriptions']);
+  assert.deepEqual(filtered.totals.get('Meal subscriptions'), {cents: 0, excludedCents: 2000});
   assert.equal(filtered.average, 0);
 });
 

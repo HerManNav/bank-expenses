@@ -107,10 +107,10 @@ function refineService(rule, text, knownMerchant) {
   return rule;
 }
 
-export function spendingGroups(transactions, tag = '') {
+function spendingGroups(transactions) {
   const grouped = new Map();
-  for (const {kind, tags, group, category, cents} of transactions) {
-    if (kind !== 'spending' || category === reviewCategory || (tag && !tags.includes(tag))) continue;
+  for (const {kind, group, category, cents} of transactions) {
+    if (kind !== 'spending' || category === reviewCategory) continue;
     if (!grouped.has(group)) grouped.set(group, {name: group, cents: 0, categories: new Map()});
     const bucket = grouped.get(group);
     bucket.cents -= cents;
@@ -120,8 +120,7 @@ export function spendingGroups(transactions, tag = '') {
   return [...grouped.values()].map(group => ({...group, categories: [...group.categories.values()].sort(sorted)})).sort(sorted);
 }
 
-export function spendingSegments(report, {group, category, tag, excluded = []} = {}) {
-  const groups = tag ? spendingGroups(report.transactions, tag) : report.groups;
+export function spendingSegments({groups}, {group, category, excluded = []} = {}) {
   const omitted = new Set(excluded);
   if (group) {
     const categories = groups.find(item => item.name === group)?.categories ?? [];

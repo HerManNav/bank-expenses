@@ -27,7 +27,7 @@ export function summarizeTrend(months, reports, filter = {}) {
       totals.set(name, {cents: total.cents + cents, excludedCents: total.excludedCents + excludedCents});
     }
     return {month, groups, cash: groups.reduce((sum, group) => sum + group.cents, 0),
-      reviewTotal: filter.group || filter.tag ? 0 : report.reviewTotal};
+      reviewTotal: filter.group ? 0 : report.reviewTotal};
   });
   const combined = entry => entry.cents + entry.excludedCents;
   const legend = [...totals].sort(([nameA, a], [nameB, b]) => combined(b) - combined(a) || nameA.localeCompare(nameB))
