@@ -7,7 +7,9 @@ import Worker from '../worker/index.js';
 import { lease, readVault, seal, unseal, vaultKey, writeVault } from '../worker/vault.js';
 import { collect, madrid, sync } from '../worker/sync.js';
 import { workbook } from '../public/excel.js';
-import { DEFAULT_RULES, reportRules, summarize } from '../public/spending.js';
+import { CUSTOM_RULES_VERSION, customRules, DEFAULT_RULES, reportRules, RULES_VERSION, summarize } from '../public/spending.js';
+import { lastTwelveMonths, summarizeTrend } from '../public/trend.js';
+import { transferEvidence } from '../worker/transfers.js';
 import { banking } from '../worker/banking.js';
 
 const origin = 'https://bank-expenses.test';
@@ -221,7 +223,161 @@ test('spending groups keep meal subscriptions and fuel distinct and flag uncerta
   assert.equal(report.transactions[6].kind, 'spending');
   assert.equal(report.transactions[7].kind, 'spending');
   assert.equal(report.transactions[8].kind, 'internal');
-  assert.ok(reportRules({rules: []}).length === 0);
+  assert.ok(reportRules({version: RULES_VERSION, rules: []}).length === 0);
+});
+
+test('spending catalog recognizes Catalan descriptions across all default categories', () => {
+  const examples = [
+    ['Pagament via PayPal', 'PayPal'],
+    ['Bizum enviat', 'Bizum'],
+    ['Impost sobre vehicles', 'Taxes'],
+    ['Taverna del barri', 'Bars'],
+    ['Subscripció de plats preparats', 'Meal subscriptions'],
+    ['Botiga d’alimentació del barri', 'Groceries'],
+    ['Menjar per emportar', 'Takeaway & delivery'],
+    ['Menú del dia', 'Dining & cafés'],
+    ['Recàrrega de vehicle elèctric', 'EV charging'],
+    ['Benzina 95', 'Fuel'],
+    ['Aparcament zona blava', 'Parking & tolls'],
+    ['Canvi de pneumàtics', 'Vehicle maintenance'],
+    ['Bitllet d’autobús', 'Public transport'],
+    ['Servei de VTC', 'Taxi & rideshare'],
+    ['Quota de música en línia', 'Streaming & music'],
+    ['Factura de telefonia mòbil i fibra òptica', 'Phone & internet'],
+    ['Farmàcies del barri', 'Pharmacy'],
+    ['Lloguer del pis, novembre', 'Rent'],
+    ['Consum d’electricitat', 'Electricity & gas'],
+    ['Consum d’aigua de novembre', 'Water'],
+    ['Forn de pa', 'Bakeries'],
+    ['Òptica Universitària', 'Opticians'],
+    ['Comanda Amazon', 'Amazon'],
+    ['Botiga de roba i calçat', 'Clothing & footwear'],
+    ['Botiga d’informàtica', 'Electronics & appliances'],
+    ['Bricolatge a la llar', 'Home & DIY'],
+    ['Llibreria i papereria', 'Books & stationery'],
+    ['Botiga d’esports', 'Sports & outdoors'],
+    ['Perfumeria i cosmètica', 'Beauty & personal care'],
+    ['Botiga de mascotes', 'Pet supplies'],
+    ['Jocs de taula', 'Toys & games'],
+    ['Grans magatzems', 'Department stores'],
+    ['Reserva d’hotel', 'Stays & accommodation'],
+  ];
+  assert.deepEqual(new Set(examples.map(([, category]) => category)), new Set(DEFAULT_RULES.map(rule => rule.category)));
+  const result = summarize(examples.map(([label]) => ['2026-11-18', -100, '', label]), DEFAULT_RULES);
+  for (const [index, [label, expected]] of examples.entries()) assert.equal(result.transactions[index].category, expected, label);
+});
+
+test('merchant aliases distinguish overlapping Catalan labels, rentals and Amazon descriptors', () => {
+  const examples = [
+    ['CONSUM', '', 'Groceries'], ['', 'COMPRA TARGETA CONSUM 0356', 'Groceries'],
+    ['Ametller Origen', '', 'Groceries'], ['Caprabo', '', 'Groceries'], ['Condis', '', 'Groceries'],
+    ['Plusfresc', '', 'Groceries'], ['Bon Àrea', '', 'Groceries'], ['Sorli', '', 'Groceries'],
+    ['Benzinera', '', 'Fuel'], ['Petrolis', '', 'Fuel'], ['PETROLIS INDEPENDENTS', '', 'Fuel'], ['PETRO7', '', 'Fuel'],
+    ['EsclatOil', '', 'Fuel'], ['BonpreuEsclat Mobilitat', '', 'Fuel'],
+    ['BonpreuEsclat Energia', '', 'Electricity & gas'], ['Bonpreu Esclat', '', 'Groceries'],
+    ['Mobilitat', '', 'Public transport'], ['T-MOBILITAT', 'Metro', 'Public transport'], ['Rodalies', '', 'Public transport'],
+    ['Mobilitat taxi', '', 'Taxi & rideshare'], ['AMZ*PRIME', '', 'Amazon'], ['Amazon.es', '', 'Amazon'],
+    ['AMZN Mktp ES', '', 'Amazon'], ['AMAZONMKTPLACE PMTS', '', 'Amazon'],
+    ['Amazon Pay', '', 'Needs review'], ['Amazonia', '', 'Needs review'],
+    ['', 'Alquiler noviembre', 'Rent'], ['', 'Arrendament de l’habitatge', 'Rent'],
+    ['', 'Lloguer d’una furgoneta', 'Needs review'], ['', 'Alquiler de coche', 'Needs review'],
+    ['Turris', '', 'Bakeries'], ['Desigual', '', 'Clothing & footwear'], ['Cottet', '', 'Opticians'],
+    ['FesMés', '', 'Home & DIY'], ['Abacus', '', 'Books & stationery'], ['Wala', '', 'Sports & outdoors'],
+    ['Druni', '', 'Beauty & personal care'], ['Kiwoko', '', 'Pet supplies'], ['Media Markt', '', 'Electronics & appliances'],
+  ];
+  const result = summarize(examples.map(([party, note]) => ['2026-11-18', -100, party, note]), DEFAULT_RULES);
+  for (const [index, [party, note, expected]] of examples.entries())
+    assert.equal(result.transactions[index].category, expected, [party, note].filter(Boolean).join(' — '));
+  assert.deepEqual(result.transactions.find(row => row.party === 'AMZ*PRIME').tags, ['Online shopping', 'Subscription']);
+  const moved = summarize([
+    ['2026-11-18', -100, '', 'Traspàs entre comptes propis'],
+    ['2026-11-18', -200, '', 'Traspàs al compte d’estalvi'],
+    ['2026-11-18', -300, '', 'Transferència emesa a un proveïdor'],
+  ], DEFAULT_RULES);
+  assert.equal(moved.internalTotal, 300);
+  assert.equal(moved.possibleTotal, 300);
+  assert.equal(transferEvidence({bank_transaction_code: {description: 'Transferència emesa'}}, true)?.transfer, true);
+});
+
+test('taxes, bars, PayPal and Bizum stay distinct without inflating spending with incoming or internal transfers', () => {
+  const date = '2026-11-18';
+  const report = summarize([
+    [date, -500, 'Bar Restaurant La Plaça', ''],
+    [date, -200, 'BARCELONA card payment', ''],
+    [date, -600, 'Restaurante La Hacienda', ''],
+    [date, -10000, 'AEAT', 'IRPF arrendament del pis'],
+    [date, 1500, 'Agència Tributària de Catalunya', 'Devolució'],
+    [date, -2000, 'PAYPAL *DESIGUAL', ''],
+    [date, 800, '', 'Abonament PayPal'],
+    [date, -3000, '', 'Bizum enviat'],
+    [date, 500, '', 'Bizum rebut'],
+    [date, -1000, '', 'Bizum', {decision: true}],
+  ], DEFAULT_RULES);
+  assert.deepEqual(report.transactions.map(row => [row.category, row.kind]), [
+    ['Bars', 'spending'], ['Needs review', 'spending'], ['Dining & cafés', 'spending'],
+    ['Taxes', 'spending'], ['Taxes', 'credit'], ['PayPal', 'spending'], ['PayPal', 'credit'],
+    ['Bizum', 'spending'], ['Bizum', 'credit'], ['Internal transfer', 'internal'],
+  ]);
+  assert.equal(report.total, 16300);
+  assert.deepEqual(report.groups.find(group => group.name === 'Payment services')?.categories,
+    [{name: 'Bizum', cents: 3000}, {name: 'PayPal', cents: 2000}]);
+});
+
+test('monthly trend follows Madrid months and separates missing history from zero spending', () => {
+  const months = lastTwelveMonths(new Date('2026-11-30T23:15:00Z'));
+  assert.equal(months.length, 12);
+  assert.equal(months[0], '2026-01');
+  assert.equal(months.at(-1), '2026-12');
+  const reports = new Map([
+    ['2026-11', summarize([
+      ['2026-11-18', -5000, '', 'Traspàs entre comptes propis'],
+      ['2026-11-18', -2000, 'Wetaca', ''],
+      ['2026-11-18', -3000, '', 'Benzina'],
+    ], DEFAULT_RULES)],
+    ['2026-12', summarize([['2026-12-01', 900, '', 'Bizum rebut']], DEFAULT_RULES)],
+  ]);
+  const trend = summarizeTrend(months, reports);
+  assert.equal(trend.points[0].groups, null);
+  assert.equal(trend.points.at(-2).cash, 5000);
+  assert.equal(trend.points.at(-2).groups.map(group => group.cents).reduce((sum, cents) => sum + cents), 5000);
+  assert.deepEqual(trend.points.at(-1).groups, []);
+  assert.deepEqual(trend.legend, ['Transport', 'Food & drink']);
+});
+
+test('saved category rules gain new defaults while keeping merchant and tag customizations', () => {
+  const oldFuel = {group: 'Transport', category: 'Fuel', tags: ['Car'], contains: [
+    'gasolinera', 'gasolina', 'gasóleo', 'estación de servicio', 'repsol', 'petronor', 'cepsa', 'moeve', 'plenoil',
+    'ballenoil', 'galp', 'my station',
+  ]};
+  const custom = {group: 'Personal', category: 'Local café', contains: ['Bar personal']};
+  const upgraded = reportRules({rules: [custom, oldFuel]});
+  assert.deepEqual(upgraded[0], custom);
+  assert.deepEqual(upgraded[1].tags, ['Car']);
+  assert.ok(upgraded[1].contains.includes('my station'));
+  assert.ok(upgraded[1].contains.includes('benzina'));
+  assert.ok(upgraded.some(rule => rule.category === 'Rent'));
+  assert.ok(upgraded.some(rule => rule.category === 'Amazon'));
+  const secondVersion = reportRules({version: 2, rules: [custom]});
+  assert.deepEqual(secondVersion.map(rule => rule.category), ['Local café', 'PayPal', 'Bizum', 'Taxes', 'Bars']);
+  const secondVersionFuel = reportRules({version: 2, rules: [oldFuel]})[0];
+  assert.ok(secondVersionFuel.contains.includes('petrolis'));
+  assert.ok(secondVersionFuel.contains.includes('my station'));
+  assert.deepEqual(reportRules({version: RULES_VERSION, rules: [custom]}), [custom]);
+  assert.ok(reportRules(null).every(rule => rule.contains.length <= 30));
+});
+
+test('the catalogue covers additional merchant terms and the editor keeps only personal matches', () => {
+  const knownGroceries = DEFAULT_RULES.find(rule => rule.category === 'Groceries');
+  assert.ok(knownGroceries.contains.length > 30);
+  const custom = {group: 'Personal', category: 'My shopping', contains: ['amazon']};
+  const saved = {version: RULES_VERSION, rules: [custom, ...reportRules(null)]};
+  assert.deepEqual(customRules(saved), [custom]);
+  assert.deepEqual(customRules(null), []);
+  const labels = ['Keisy', 'SPAR', 'Amazon', 'PETROLIS'];
+  const result = summarize(labels.map(label => ['2026-11-18', -100, label, '']), customRules(saved));
+  assert.deepEqual(result.transactions.map(item => item.category), ['Groceries', 'Groceries', 'My shopping', 'Fuel']);
+  const deliberatePreset = {...knownGroceries, contains: ['mercadona']};
+  assert.deepEqual(customRules({version: CUSTOM_RULES_VERSION, rules: [deliberatePreset]}), [deliberatePreset]);
 });
 
 test('transfer review saves masked owned accounts and preserves a legacy decision after history refresh', async () => {
@@ -244,6 +400,18 @@ test('transfer review saves masked owned accounts and preserves a legacy decisio
   const post = (path, body) => Worker.fetch(new Request(origin + path, {method: 'POST', headers: {cookie, origin},
     body: JSON.stringify(body)}), env);
   const getMonth = async () => (await Worker.fetch(new Request(`${origin}/api/month?month=${month}`, {headers: {cookie}}), env)).json();
+  const customRule = {group: 'Food & drink', category: 'Groceries', tags: [], contains: ['botiga local']};
+  assert.equal((await post('/api/rules', [customRule])).status, 200);
+  const status = await Worker.fetch(new Request(`${origin}/api/status`, {headers: {cookie}}), env);
+  assert.deepEqual((await status.json()).rules, [customRule]);
+  const getCustomRules = async () => (await (await Worker.fetch(
+    new Request(`${origin}/api/status?rules=custom`, {headers: {cookie}}), env,
+  )).json()).rules;
+  await writeVault(DB, key, 'rules', {version: RULES_VERSION, rules: [customRule, ...reportRules(null)]});
+  assert.deepEqual(await getCustomRules(), [customRule]);
+  assert.equal((await post('/api/rules?rules=custom', [])).status, 200);
+  assert.deepEqual(await getCustomRules(), []);
+  assert.equal(summarize([[date, -100, 'PETROLIS', '']], await getCustomRules()).transactions[0].category, 'Fuel');
   const registered = await post('/api/own-accounts', {iban: 'DE89 3704 0044 0532 0130 00'});
   assert.deepEqual(await registered.json(), {accounts: ['DE •••• 3000']});
   assert.equal((await post('/api/own-accounts', {iban: ownIban + '1'})).status, 400);

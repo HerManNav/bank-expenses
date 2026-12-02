@@ -68,7 +68,7 @@
         <p>Monthly Summary and Transactions</p>
         <button id="download" class="primary" disabled>Download Excel</button>
         <button id="sync" disabled>Sync now</button>
-        <button id="edit-rules" disabled>Category rules</button>
+        <button id="edit-rules" disabled>Custom matches</button>
         <button id="edit-accounts" disabled>My other accounts</button>
         <div class="automation">
           <h3>Automation</h3>
@@ -77,6 +77,26 @@
         </div>
       </aside>
     </div>
+    <section class="card trend-panel" id="trend-panel" aria-labelledby="trend-title">
+      <header class="trend-heading">
+        <div>
+          <h2 id="trend-title">Spending over the last 12 months</h2>
+          <p id="trend-period"></p>
+        </div>
+        <p id="trend-details"></p>
+      </header>
+      <p class="trend-message" id="trend-status" role="status">Loading spending history…</p>
+      <div id="trend-chart" hidden>
+        <div class="trend-layout">
+          <div class="trend-scale" id="trend-scale" aria-hidden="true"></div>
+          <div class="trend-scroll" id="trend-scroll">
+            <div class="trend-columns" id="trend-columns" role="group" aria-label="Monthly spending by category group"></div>
+          </div>
+        </div>
+        <ul class="trend-legend" id="trend-legend" aria-label="Category groups"></ul>
+        <p class="trend-note">Dashed bars indicate months without imported data.</p>
+      </div>
+    </section>
   </main>
 
   <dialog id="connect-dialog" aria-labelledby="connect-title">
@@ -94,14 +114,14 @@
   </dialog>
 
   <dialog id="rules-dialog" aria-labelledby="rules-title">
-    <h2 id="rules-title">Category rules</h2>
-    <p>Match a merchant or bank description to a category and optional tags. Rules run from top to bottom, with meal subscriptions taking priority over groceries.</p>
+    <h2 id="rules-title">Custom matches</h2>
+    <p>BankExpenses uses its merchant catalogue automatically. Add a custom match for a merchant or description you want to categorize yourself.</p>
     <div id="rules" class="rules"></div>
-    <button id="add-rule">Add rule</button>
+    <button id="add-rule">Add match</button>
     <p id="rules-status" role="status" aria-live="polite"></p>
     <div class="dialog-actions">
       <button data-close="rules-dialog">Cancel</button>
-      <button id="save-rules" class="primary">Save rules</button>
+      <button id="save-rules" class="primary">Save matches</button>
     </div>
   </dialog>
 

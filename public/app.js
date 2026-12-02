@@ -1,5 +1,6 @@
 import { ruleGroup, spendingGroups, summarize } from './spending.js';
-import { chartColor, drawDonut } from './chart.js';
+import { chartColor, drawDonut, groupColor } from './chart.js';
+import { lastTwelveMonths, renderTrend, summarizeTrend } from './trend.js';
 
 const byId = id => document.getElementById(id);
 const euros = new Intl.NumberFormat(undefined, {style: 'currency', currency: 'EUR'});
@@ -9,6 +10,7 @@ const localTime = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeS
 const percent = new Intl.NumberFormat(undefined, {style: 'percent', maximumFractionDigits: 1});
 const amount = cents => euros.format(cents / 100);
 const pageSize = 25;
+const monthRequests = new Map();
 let state;
 let currentRecords = [];
 let report;
@@ -17,6 +19,8 @@ let chartGroup;
 let chartCategory;
 let categoryLimit = pageSize;
 let reviewLimit = pageSize;
+let trendVisible = false;
+let trendGeneration = 0;
 
 function show(message, error = false, target = 'status') {
   const element = byId(target);
@@ -51,9 +55,10 @@ function updateButtons() {
 }
 
 async function load() {
+  invalidateReports();
   const selector = byId('month');
   const savedMonth = selector.value;
-  state = await request('/api/status');
+  state = await request('/api/status?rules=custom');
   byId('connection').textContent = state.expires ? Date.parse(state.expires) > Date.now()
     ? `Approved until ${localDate.format(new Date(state.expires))}` : 'Renew approval' : 'Ready to connect';
   byId('last-sync').textContent = state.lastSync ? localTime.format(new Date(state.lastSync)) : 'No sync yet';
@@ -64,12 +69,66 @@ async function load() {
   for (const month of state.months) selector.add(new Option(monthFormat.format(new Date(`${month}-01T00:00:00Z`)), month));
   if (state.months.includes(savedMonth)) selector.value = savedMonth;
   await loadMonth();
+  updateTrend();
+}
+
+function invalidateReports(month) {
+  if (month) monthRequests.delete(month);
+  else monthRequests.clear();
+  trendGeneration += 1;
+}
+
+function monthRecords(month, revision = state.lastSync) {
+  const cached = monthRequests.get(month);
+  if (cached && cached.revision === revision) return cached.promise;
+  const entry = {revision, promise: request(`/api/month?${new URLSearchParams({month, revision})}`)};
+  monthRequests.set(month, entry);
+  entry.promise.catch(() => { if (monthRequests.get(month) === entry) monthRequests.delete(month); });
+  return entry.promise;
 }
 
 async function loadMonth() {
   const month = byId('month').value;
-  currentRecords = month ? await request(`/api/month?${new URLSearchParams({month, revision: state.lastSync})}`) : [];
+  currentRecords = month ? await monthRecords(month) : [];
   render();
+}
+
+async function chooseMonth(month, focus = false) {
+  if (busy) return;
+  byId('month').value = month;
+  await work('Loading spending…', async () => {
+    chartGroup = chartCategory = undefined;
+    byId('tag-filter').value = '';
+    await loadMonth();
+    show(state.status);
+  });
+  if (focus) byId('month').focus();
+}
+
+async function updateTrend() {
+  if (!trendVisible || !state) return;
+  const generation = ++trendGeneration;
+  const {months: saved, lastSync, rules} = state;
+  const months = lastTwelveMonths();
+  const available = months.filter(month => saved.includes(month));
+  const reports = new Map();
+  byId('trend-status').textContent = 'Loading spending history…';
+  try {
+    for (let index = 0; index < available.length; index += 4) {
+      if (generation !== trendGeneration) return;
+      const batch = await Promise.all(available.slice(index, index + 4).map(async month =>
+        [month, summarize(await monthRecords(month, lastSync), rules)]));
+      for (const [month, monthly] of batch) reports.set(month, monthly);
+    }
+    if (generation !== trendGeneration) return;
+    byId('trend-chart').hidden = false;
+    renderTrend({period: byId('trend-period'), details: byId('trend-details'), columns: byId('trend-columns'),
+      scale: byId('trend-scale'), scroller: byId('trend-scroll'), legendNode: byId('trend-legend')},
+    summarizeTrend(months, reports), month => chooseMonth(month, true));
+    byId('trend-status').textContent = '';
+  } catch (error) {
+    if (generation === trendGeneration) byId('trend-status').textContent = error.message || 'Could not load spending history.';
+  }
 }
 
 function element(tag, value, className) {
@@ -84,7 +143,7 @@ function renderChart() {
   const groups = tag ? spendingGroups(report.transactions, tag) : report.groups;
   const group = groups.find(item => item.name === chartGroup);
   const category = group?.categories.find(item => item.name === chartCategory);
-  const segments = group?.categories ?? groups;
+  const segments = group?.categories ?? groups.map(item => ({...item, color: groupColor(item.name)}));
   const chartTotal = group?.cents ?? segments.reduce((sum, item) => sum + item.cents, 0);
   byId('all-groups').hidden = !group;
   byId('spending-title').textContent = group?.name ?? 'Spending by category';
@@ -98,7 +157,7 @@ function renderChart() {
     const item = element('li');
     const button = element('button', undefined, 'chart-key');
     const swatch = element('span', undefined, 'chart-swatch');
-    swatch.style.backgroundColor = chartColor(index);
+    swatch.style.backgroundColor = segment.color ?? chartColor(index);
     const name = element('span', segment.name, 'chart-name');
     const value = element('strong', amount(segment.cents), 'chart-value');
     const portion = element('span', percent.format(segment.cents / chartTotal), 'chart-share');
@@ -196,7 +255,9 @@ function saveReview(index, decision) {
   const month = byId('month').value;
   return work('Saving transfer review…', async () => {
     const result = await request('/api/transfer-review', {month, revision: state.lastSync, index, decision});
+    invalidateReports(month);
     await loadMonth();
+    updateTrend();
     show(result.message, false, 'review-status');
   }, 'review-status');
 }
@@ -220,7 +281,9 @@ function changeAccount(data, message) {
     state.accounts = accounts;
     byId('own-iban').value = '';
     renderAccounts();
+    invalidateReports();
     await loadMonth();
+    updateTrend();
     show(message, false, 'account-status');
   }, 'account-status');
 }
@@ -279,12 +342,7 @@ byId('copy-callback').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(byId('callback').value); show('Redirect URL copied.', false, 'connect-status'); }
   catch { byId('callback').select(); show('Copy the selected redirect URL.', false, 'connect-status'); }
 });
-byId('month').addEventListener('change', () => work('Loading spending…', async () => {
-  chartGroup = chartCategory = undefined;
-  byId('tag-filter').value = '';
-  await loadMonth();
-  show(state.status);
-}));
+byId('month').addEventListener('change', event => chooseMonth(event.currentTarget.value));
 byId('tag-filter').addEventListener('change', () => {
   chartGroup = chartCategory = undefined;
   renderChart();
@@ -341,10 +399,11 @@ byId('save-rules').addEventListener('click', () => work('Saving rules…', async
     const split = input => input.value.split(',').map(term => term.trim()).filter(Boolean);
     return {group: group.value.trim(), category: category.value.trim(), tags: split(tags), contains: split(terms)};
   });
-  const {message} = await request('/api/rules', rules);
+  const {message} = await request('/api/rules?rules=custom', rules);
   byId('rules-dialog').close();
   state.rules = rules;
   render();
+  updateTrend();
   show(message);
 }, 'rules-status'));
 byId('download').addEventListener('click', () => work('Preparing your Excel workbook…', async () => {
@@ -363,6 +422,14 @@ byId('download').addEventListener('click', () => work('Preparing your Excel work
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   show('Excel download prepared.');
 }));
+
+const trendObserver = new IntersectionObserver(entries => {
+  if (!entries.some(entry => entry.isIntersecting)) return;
+  trendVisible = true;
+  trendObserver.disconnect();
+  updateTrend();
+}, {rootMargin: '160px'});
+trendObserver.observe(byId('trend-panel'));
 
 work('Loading your spending summary…', async () => {
   await load();

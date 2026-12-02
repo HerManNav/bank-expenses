@@ -5,6 +5,19 @@ const colors = [
 
 export const chartColor = index => colors[index % colors.length];
 
+const groupColors = new Map([
+  ['Food & drink', colors[0]], ['Transport', colors[2]], ['Housing & bills', colors[1]],
+  ['Shopping', colors[3]], ['Health', colors[4]], ['Entertainment', colors[5]], ['Travel', colors[6]],
+  ['Payment services', colors[7]], ['Taxes', colors[8]], ['Needs review', colors[9]],
+]);
+
+export function groupColor(name) {
+  const known = groupColors.get(name);
+  if (known) return known;
+  const index = [...name].reduce((hash, character) => (hash + character.codePointAt(0)) % colors.length, 0);
+  return chartColor(index);
+}
+
 export function drawDonut(canvas, segments, selected) {
   const context = canvas.getContext('2d');
   if (!context) return;
@@ -17,7 +30,7 @@ export function drawDonut(canvas, segments, selected) {
     const length = (segment.cents / total) * Math.PI * 2;
     const gap = segments.length > 1 ? Math.min(0.023, length * 0.16) : 0;
     context.globalAlpha = selected && selected !== segment.name ? 0.32 : 1;
-    context.strokeStyle = chartColor(index);
+    context.strokeStyle = segment.color ?? chartColor(index);
     context.beginPath();
     context.arc(center, center, center * 0.82, start + gap, start + length - gap);
     context.stroke();

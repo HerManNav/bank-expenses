@@ -1,5 +1,5 @@
 import { AppError, lease, readVault, unseal, writeVault } from './vault.js';
-import { transferLabel } from '../public/spending.js';
+import { transferCandidate, transferLabel } from '../public/spending.js';
 
 export function normalizeIban(value) {
   if (typeof value !== 'string' || value.length > 64) return null;
@@ -18,7 +18,7 @@ export function transferEvidence(row, debit) {
   const {code, sub_code: subCode, description} = row.bank_transaction_code ?? {};
   const internal = typeof description === 'string' && transferLabel('', description);
   const transfer = [code, subCode, description].some(value =>
-    typeof value === 'string' && /\b(?:ICDT|RCDT|transfer(?:encia)?|traspaso|bizum)\b/i.test(value));
+    typeof value === 'string' && (/\b(?:ICDT|RCDT)\b/i.test(value) || transferCandidate(value)));
   return iban || internal || transfer ? {iban, internal, transfer} : undefined;
 }
 

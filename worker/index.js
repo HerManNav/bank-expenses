@@ -2,7 +2,7 @@ import { banking, limitedJson } from './banking.js';
 import { AppError, lease, readVault, vaultKey, writeVault } from './vault.js';
 import { madrid, sync, validMonth } from './sync.js';
 import { passkey, signedIn, signInMode } from './auth.js';
-import { reportRules } from '../public/spending.js';
+import { CUSTOM_RULES_VERSION, customRules, reportRules, RULES_VERSION } from '../public/spending.js';
 import { ownedAccounts, reportRows, reviewTransfer, saveAccount } from './transfers.js';
 import { assets } from './assets.generated.js';
 
@@ -70,7 +70,8 @@ async function api(request, env, url) {
       ownedAccounts(env.DB, key),
     ]);
     return json({expires: connection?.expires ?? null, lastSync: registry.last_sync, status: registry.status,
-      nightly: Boolean(registry.nightly), months: months.results.map(item => item.month), rules: reportRules(rules),
+      nightly: Boolean(registry.nightly), months: months.results.map(item => item.month),
+      rules: url.searchParams.get('rules') === 'custom' ? customRules(rules) : reportRules(rules),
       accounts, callback: `${env.APP_ORIGIN}/auth/callback`});
   }
   if (path === '/api/month' && method === 'GET') {
@@ -108,8 +109,10 @@ async function api(request, env, url) {
     return json(await reviewTransfer(env.DB, key, input));
   }
   if (path === '/api/rules' && method === 'POST') {
-    await writeVault(env.DB, key, 'rules', {rules: cleanRules(await limitedJson(request, 96_000))});
-    return json({message: 'Category rules saved.'});
+    const custom = url.searchParams.get('rules') === 'custom';
+    await writeVault(env.DB, key, 'rules', {version: custom ? CUSTOM_RULES_VERSION : RULES_VERSION,
+      rules: cleanRules(await limitedJson(request, 96_000))});
+    return json({message: custom ? 'Custom matches saved.' : 'Category rules saved.'});
   }
   if (path === '/api/nightly' && method === 'POST') {
     const {enabled} = await limitedJson(request, 512);
