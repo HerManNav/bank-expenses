@@ -59,6 +59,10 @@
         <section id="category-details" class="category-details" hidden aria-labelledby="category-title">
           <div id="category-content" class="category-content">
             <h3 id="category-title"></h3>
+            <div id="paypal-breakdown" hidden>
+              <p id="paypal-status" role="status" aria-live="polite"></p>
+              <button id="connect-paypal" class="subtle" type="button" hidden>Connect PayPal</button>
+            </div>
             <ul id="category-transactions" class="transaction-list"></ul>
             <button id="show-category-rows" class="subtle" type="button" hidden>Show more transactions</button>
           </div>
@@ -164,6 +168,7 @@
           <li>For each new account, open your application in the <a href="https://enablebanking.com/cp/applications" target="_blank" rel="noopener noreferrer">Enable Banking Control Panel</a> and choose <strong>Link accounts</strong>. Keep any accounts you linked before.</li>
           <li>Come back here, choose your bank, and select <strong>Open bank approval</strong>. Approve read-only access to the accounts you want to import.</li>
           <li>Choose where to import each bank account. New accounts import up to 12 months of available transactions.</li>
+          <li>To see the merchants behind PayPal charges, link PayPal through the same Enable Banking application and import it into a separate account.</li>
         </ol>
       </details>
       <label class="field-label" for="bank-name">Bank</label>

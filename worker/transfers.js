@@ -10,11 +10,12 @@ export function transferEvidence(row) {
 }
 
 const reviewKey = month => `transfer-review:${month}`;
+export const transferDecisions = (store, month) => store.read(reviewKey(month), {});
 
 export async function reportRows(store, month, payload) {
   const [entries, decisions] = await Promise.all([
     store.decode(month, payload),
-    store.read(reviewKey(month), {}),
+    transferDecisions(store, month),
   ]);
   return entries.map(([id, record]) => {
     const origin = record[4];

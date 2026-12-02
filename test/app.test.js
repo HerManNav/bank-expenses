@@ -766,6 +766,143 @@ test('retries deduplicate references while preserving identical unreferenced pur
   assert.throws(() => collect([ref, {...ref, remittance_information: ['Cafe']}], date, date));
 });
 
+test('PayPal imports retain payment references and leave other account currency checks intact', () => {
+  const date = '2026-11-18';
+  const bank = row(date, {creditor: {name: 'PAYPAL'}, entry_reference: 'bank-private-id',
+    reference_number: 'ppReference101', remittance_information: ['Pago por PayPal']});
+  const [imported] = collect([bank], date, date).values();
+  assert.deepEqual(imported[4].paypalReferences, ['PPREFERENCE101']);
+  const payment = row(date, {creditor: {name: 'Spotify'}, entry_reference: 'WALLET92111601'});
+  const usd = row(date, {transaction_amount: {currency: 'USD', amount: '5.00'}});
+  const [wallet] = collect([usd, payment], date, date, new Map(), new Map(), true).values();
+  assert.deepEqual(wallet[4].paypalReferences, ['WALLET92111601']);
+  assert.throws(() => collect([usd], date, date), /outside this personal EUR/);
+});
+
+test('PayPal reconciles shared references, reviews uncertain payments once, and scopes both sides to the signed-in user', async () => {
+  const {env, DB} = fixture();
+  const month = '2026-11';
+  const revision = '2026-11-30T08:13:00.000Z';
+  const share = 'PAYPAL100200300';
+  const collision = 'PAYPAL123400009';
+  const amountConflict = 'PAYPAL889900123';
+  const ownerSession = token();
+  const guestSession = token();
+  const guest = crypto.randomUUID();
+  await DB.prepare('INSERT INTO guest_auth VALUES (?, ?, ?, 0)').bind(guest, token(), 'synthetic').run();
+  await DB.prepare('INSERT INTO guest_sync_state (id, last_sync) VALUES (?, ?)').bind(guest, revision).run();
+  for (const [user, session] of [['owner', ownerSession], [guest, guestSession]]) {
+    await DB.prepare('INSERT INTO auth_sessions (token_hash, challenge, expires, user_id) VALUES (?, ?, ?, ?)')
+      .bind(hash(session).toString('hex'), token(), Date.now() + 60_000, user).run();
+  }
+  const request = (path, body, session = ownerSession, requestOrigin = origin) => Worker.fetch(new Request(origin + path, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: {cookie: session ? `${sessionName}=${session}` : '', origin: requestOrigin},
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }), env);
+  const ownerKey = await vaultKey(env);
+  const account = async (label, bank, keyMonth, records, user = 'owner') => {
+    const id = crypto.randomUUID();
+    const scope = `workspace:${id}`;
+    const key = await vaultKey(env, scope);
+    await DB.prepare('INSERT INTO account_workspaces (id, user_id, name, last_sync) VALUES (?, ?, ?, ?)')
+      .bind(id, user, label, revision).run();
+    await writeVault(DB, key, `${scope}:connection`, {bank, uid: crypto.randomUUID()});
+    if (records.length) await DB.prepare('INSERT INTO months (month, payload) VALUES (?, ?)')
+      .bind(`${scope}:${keyMonth}`, await seal(key, `month:${scope}:${keyMonth}`, records)).run();
+    return id;
+  };
+  await writeVault(DB, ownerKey, 'connection', {bank: 'ING', uid: crypto.randomUUID()});
+  await DB.prepare('UPDATE sync_state SET last_sync = ? WHERE id = 1').bind(revision).run();
+  const debit = (number, date, cents, refs = []) => [`ref:bank-${number}`,
+    [date, -cents, 'PAYPAL', 'PayPal payments', {paypalReferences: refs}]];
+  const bank = [
+    debit(0, '2026-11-02', 1299, [share]),
+    debit(1, '2026-11-09', 1900),
+    debit(2, '2026-11-11', 1900),
+    debit(3, '2026-11-22', 2700, [collision]),
+    debit(4, '2026-11-24', 3000, [amountConflict]),
+    debit(5, '2026-11-25', 5000),
+    debit(6, '2026-11-27', 6000),
+    debit(7, '2026-11-09', 1900),
+  ];
+  await DB.prepare('INSERT INTO months (month, payload) VALUES (?, ?)')
+    .bind(month, await seal(ownerKey, `month:${month}`, bank)).run();
+  const review = (index, choice, changes = {}, session = ownerSession, requestOrigin = origin) =>
+    request('/api/paypal-review', {month, revision, index, choice, ...changes}, session, requestOrigin);
+  const query = `?month=${month}&revision=${encodeURIComponent(revision)}`;
+  const breakdown = async (id = '', session = ownerSession) => {
+    const response = await request(`/api/${id ? `workspace/${id}/` : ''}paypal-breakdown${query}`, undefined, session);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  assert.deepEqual(await breakdown(), {source: false, synced: false, rows: []});
+  assert.equal((await request(`/api/paypal-breakdown${query}`, undefined, null)).status, 403);
+  await account('November PayPal', 'PayPal', month, [
+    ['ref:wallet-1', ['2026-11-08', -1900, 'KFC', '']],
+    ['ref:wallet-2', ['2026-11-10', -1900, 'MERCADONA', '']],
+    [`ref:${collision}`, ['2026-11-22', -2700, 'Decathlon', '']],
+    [`ref:${amountConflict}`, ['2026-11-24', -4300, 'Wallapop', '']],
+    ['ref:funding', ['2026-11-24', -5000, 'ING', 'Bank transfer']],
+    ['ref:refund', ['2026-11-26', 5000, 'Mercadona', 'Refund']],
+  ]);
+  await account('October PayPal', 'PayPal', '2026-10', [[`ref:${share}`, ['2026-10-30', -1299, 'Spotify', '']]]);
+  const secondBank = await account('Another bank', 'BBVA', month, [debit(0, '2026-11-22', 2700, [collision])]);
+  const isolated = await account('Guest PayPal', 'PayPal', month, [['ref:guest-only', ['2026-11-27', -6000, 'Guest merchant', '']]], guest);
+  assert.equal((await request(`/api/workspace/${isolated}/paypal-breakdown${query}`)).status, 400);
+  assert.equal((await request(`/api/workspace/${secondBank}/paypal-breakdown${query}`, undefined, guestSession)).status, 400);
+  assert.deepEqual(await breakdown('', guestSession), {source: false, synced: false, rows: []});
+  const otherBankContext = await breakdown(secondBank);
+  assert.equal(otherBankContext.rows[0].match, null);
+  assert.equal(otherBankContext.rows[0].candidates[0].merchant, 'Decathlon');
+
+  const initial = await breakdown();
+  assert.equal(initial.source, true);
+  assert.equal(initial.synced, true);
+  const selected = index => initial.rows.find(item => item.index === index);
+  assert.equal(selected(0).match.merchant, 'Spotify');
+  assert.equal(selected(0).match.date, '2026-10-30');
+  assert.deepEqual(selected(0).candidates, []);
+  assert.deepEqual(selected(1).candidates.map(item => item.merchant), ['KFC', 'MERCADONA']);
+  assert.equal(selected(2).match, null);
+  assert.equal(selected(3).match, null);
+  assert.equal(selected(3).candidates[0].merchant, 'Decathlon');
+  assert.equal(selected(4).match, null);
+  assert.equal(selected(4).candidates[0].cents, 4300);
+  assert.equal(selected(5), undefined);
+  assert.equal(selected(6), undefined);
+  assert.equal(JSON.stringify(initial).includes('wallet-1'), false);
+
+  const candidate = selected(1).candidates[0].token;
+  assert.equal((await review(1, candidate, {revision: 'stale'})).status, 400);
+  assert.equal((await review(1, '0'.repeat(64))).status, 400);
+  assert.equal((await review(1, candidate, {}, guestSession)).status, 400);
+  assert.equal((await review(1, candidate, {}, ownerSession, 'https://other.example')).status, 403);
+  const before = await (await request(`/api/month${query}`)).json();
+  const parallel = await Promise.all([review(1, candidate), review(2, candidate)]);
+  assert.deepEqual(parallel.map(result => result.status).sort(), [200, 400]);
+  const confirmedIndex = parallel[0].ok ? 1 : 2;
+  const remainingIndex = confirmedIndex === 1 ? 2 : 1;
+  const after = await breakdown();
+  const confirmed = after.rows.find(item => item.index === confirmedIndex);
+  assert.equal(confirmed.match.merchant, 'KFC');
+  assert.equal(confirmed.reviewed, true);
+  assert.deepEqual(after.rows.find(item => item.index === remainingIndex).candidates.map(item => item.merchant), ['MERCADONA']);
+  assert.equal((await review(remainingIndex, null)).status, 200);
+  assert.equal((await breakdown()).rows.find(item => item.index === remainingIndex).reviewed, true);
+  assert.equal((await review(confirmedIndex, 'reset')).status, 200);
+  assert.equal((await review(remainingIndex, 'reset')).status, 200);
+  assert.equal((await breakdown()).rows.find(item => item.index === 1).candidates.length, 2);
+
+  const transfer = await request('/api/transfer-review', {month, revision, index: 7, decision: true});
+  assert.equal(transfer.status, 200);
+  assert.equal((await breakdown()).rows.some(item => item.index === 7), false);
+  assert.equal((await request('/api/transfer-review', {month, revision, index: 7, decision: null})).status, 200);
+  const bankRows = await (await request(`/api/month${query}`)).json();
+  assert.deepEqual(bankRows, before);
+  assert.equal(summarize(bankRows).categorizedTotal, bank.reduce((total, [, entry]) => total - entry[1], 0));
+});
+
 test('spending groups keep meal subscriptions and fuel distinct and flag uncertain debits for review', () => {
   const date = '2026-11-18';
   const report = summarize([

@@ -2,6 +2,8 @@ import { banking } from './banking.js';
 import { AppError } from './vault.js';
 import { workspace } from './workspace.js';
 import { transferEvidence } from './transfers.js';
+import { paypalReferences } from './paypal.js';
+import { isPaypalBank } from '../public/transaction-text.js';
 
 const local = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Europe/Madrid', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23',
@@ -21,7 +23,7 @@ function cents(value) {
   return Number(whole) * 100 + Number(fraction.padEnd(2, '0').slice(0, 2));
 }
 
-export function collect(pages, start, end, collected = new Map(), repeated = new Map()) {
+export function collect(pages, start, end, collected = new Map(), repeated = new Map(), paypalWallet = false) {
   for (const row of pages) {
     if (typeof row?.status !== 'string') throw new AppError('The bank returned an unexpected transaction status.');
     if (row.status !== 'BOOK') continue;
@@ -30,13 +32,17 @@ export function collect(pages, start, end, collected = new Map(), repeated = new
       throw new AppError('The bank returned an unexpected transaction date.');
     if (date < start || date > end) continue;
     const delta = row.credit_debit_indicator;
+    if (paypalWallet && typeof row.transaction_amount?.currency === 'string' &&
+        row.transaction_amount.currency !== 'EUR') continue;
     if (row.transaction_amount?.currency !== 'EUR' || !['CRDT', 'DBIT'].includes(delta))
       throw new AppError('The bank returned a transaction outside this personal EUR report’s scope.');
     const amount = cents(row.transaction_amount.amount) * (delta === 'DBIT' ? -1 : 1);
     const party = String((delta === 'DBIT' ? row.creditor : row.debtor)?.name ?? '').slice(0, 512);
     const description = String(row.remittance_information?.join(' | ') || row.note || '').slice(0, 1024);
     const record = [date, amount, party, description];
-    const evidence = transferEvidence(row);
+    const flags = transferEvidence(row);
+    const references = paypalReferences(row, record, paypalWallet);
+    const evidence = references.length ? {...flags, paypalReferences: references} : flags;
     let key;
     if (row.entry_reference) {
       key = `ref:${row.entry_reference}`;
@@ -72,8 +78,9 @@ export async function sync(env, key, scheduledTime = null, clientFactory = banki
       await client.check();
       const collected = new Map();
       const repeated = new Map();
+      const paypalWallet = isPaypalBank(connection.bank);
       for await (const page of client.pages(connection.uid, from, until))
-        collect(page, from, today, collected, repeated);
+        collect(page, from, today, collected, repeated, paypalWallet);
 
       return await mergeTransactions(store, token, collected, from, today, period.day, extendedHistory);
     } catch (error) {
@@ -114,9 +121,12 @@ async function mergeTransactions(store, token, collected, from, today, day, exte
     const entries = months.get(month);
     const previousRecord = entries.get(id);
     const previousEvidence = previousRecord?.[4];
-    if (!record[4] && (previousEvidence?.internal || previousEvidence?.transfer) &&
-        JSON.stringify(previousRecord.slice(0, 4)) === JSON.stringify(record))
-      record[4] = {internal: previousEvidence.internal, transfer: previousEvidence.transfer};
+    if (previousEvidence && JSON.stringify(previousRecord.slice(0, 4)) === JSON.stringify(record.slice(0, 4))) {
+      if (record[4]?.transfer === undefined && (previousEvidence.internal || previousEvidence.transfer))
+        record[4] = {...record[4], internal: previousEvidence.internal, transfer: previousEvidence.transfer};
+      if (!record[4]?.paypalReferences && previousEvidence.paypalReferences)
+        record[4] = {...record[4], paypalReferences: previousEvidence.paypalReferences};
+    }
     const category = previousEvidence?.category ?? movedCategories.get(id);
     if (category) record[4] = {...record[4], category};
     if (JSON.stringify(previousRecord) !== JSON.stringify(record)) {

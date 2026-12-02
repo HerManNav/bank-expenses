@@ -1,0 +1,195 @@
+import { isPaypalBank, normalized, transferLabel } from '../public/transaction-text.js';
+import { digest } from './auth.js';
+import { transferDecisions } from './transfers.js';
+import { AppError, vaultKey } from './vault.js';
+import { assignmentWorkspaces, workspace } from './workspace.js';
+
+const dayMs = 86_400_000;
+const allowedDays = 7;
+const reviewKey = month => `paypal-review:${month}`;
+const paypalName = /\bpay ?pal\b/;
+const funding = /^(?:bank deposit|bank transfer|card funding|currency conversion|general currency conversion|paypal balance|saldo de paypal|recarga(?: de saldo)?|retirada|conversion de divisas|conversio de divises|transferencia bancaria|transferencia al banco|deposito bancario|add funds|withdrawal)(?:\b|$)/;
+const genericPurchase = /^(?:(?:general |express checkout )?payment|purchase|compra(?: tarjeta)?|pagament|pago|bank transaction)(?: |$)/;
+const referenceToken = /^[A-Z0-9][A-Z0-9_-]{7,63}$/;
+const referenceLabel = /\b(?:reference(?: id)?|referencia(?: bancaria)?|ref|transaction id|id de transacci[oó]n?)\s*[:#]?\s*([A-Z0-9][A-Z0-9_-]{7,63})\b/gi;
+const paypalId = /\b(?=[A-Z0-9]{17}\b)(?=[A-Z0-9]*[A-Z])(?=[A-Z0-9]*[0-9])[A-Z0-9]{17}\b/g;
+
+const isPaypalDebit = ([, cents, party, description, flags]) =>
+  cents < 0 && (!flags?.category || flags.category === 'PayPal') && paypalName.test(normalized(`${party} ${description}`));
+
+function references(values, text) {
+  const labeled = [...text.matchAll(referenceLabel)].map(match => match[1]);
+  return [...new Set([...values, ...labeled, ...(text.toUpperCase().match(paypalId) ?? [])]
+    .filter(value => typeof value === 'string').map(value => value.trim().toUpperCase())
+    .filter(value => referenceToken.test(value) && /\d/.test(value) && !/^(?:0+|NOTPROVIDED|UNDEFINED)$/.test(value)))].slice(0, 8);
+}
+
+export function paypalReferences(row, record, wallet) {
+  if (!wallet && !isPaypalDebit(record)) return [];
+  return references([row.reference_number, row.end_to_end_id, row.bank_reference_id,
+    wallet ? row.entry_reference : undefined], record[3]);
+}
+
+function merchantPayment(record) {
+  const [date, cents, party, description, flags] = record;
+  if (cents >= 0 || flags?.internal || transferLabel(party, description) ||
+      description.split(' | ').some(part => funding.test(normalized(part)))) return null;
+  const merchant = [party, ...description.split(' | ')].map(value =>
+    value.trim().replace(/^pay\s?pal\s*\*\s*/i, '')
+      .replace(/^(?:payment to|pago a|pagament a)\s+/i, '')).find(value => {
+    const text = normalized(value);
+    return text && !isPaypalBank(text) && !funding.test(text) && !genericPurchase.test(text) &&
+      !(referenceToken.test(value) && /\d/.test(value));
+  });
+  return merchant ? {date, cents: -cents, merchant, description: description === merchant ? '' : description} : null;
+}
+
+function monthWindow(month) {
+  const date = new Date(`${month}-01T00:00:00Z`);
+  const preceding = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() - 1, 1));
+  const following = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1));
+  return [preceding.toISOString().slice(0, 7), month, following.toISOString().slice(0, 7)];
+}
+
+const identity = (accountId, entryId) => JSON.stringify([accountId, entryId]);
+const day = date => Date.parse(date) / dayMs;
+const distance = (charge, payment) => Math.abs(charge.day - payment.day);
+const sharesReference = (charge, payment) => charge.refs.some(ref => payment.refs.includes(ref));
+
+async function loadAccounts(env, primary, slots, from, to) {
+  return Promise.all(slots.map(async slot => {
+    const scope = `workspace:${slot.id}`;
+    const source = slot.id ? workspace(env.DB, await vaultKey(env, scope), scope) : primary;
+    return {slot, source, months: await source.readRange(from, to)};
+  }));
+}
+
+function candidatesFor(charge, indexByAmount, indexByReference) {
+  const candidates = new Set(indexByAmount.get(charge.cents) ?? []);
+  for (const reference of charge.refs)
+    for (const payment of indexByReference.get(reference) ?? []) candidates.add(payment);
+  return [...candidates].filter(payment => distance(charge, payment) <= allowedDays)
+    .sort((a, b) => Number(sharesReference(charge, b)) - Number(sharesReference(charge, a)) ||
+      distance(charge, a) - distance(charge, b) || a.merchant.localeCompare(b.merchant));
+}
+
+async function matchingContext(env, primary, userId, store, month, revision) {
+  const current = await store.snapshot(month);
+  if (revision !== undefined && current.last_sync !== revision)
+    throw new AppError('The month changed. Reload it before reviewing PayPal payments.');
+  const entries = current.payload ? await store.decode(month, current.payload) : [];
+  if (!entries.some(([, record]) => isPaypalDebit(record))) return {source: false, synced: false, rows: []};
+  const slots = await assignmentWorkspaces(env, primary, userId);
+  const walletSlots = slots.filter(slot => isPaypalBank(slot.connection?.bank));
+  const bankSlots = slots.filter(slot => !isPaypalBank(slot.connection?.bank));
+  if (!walletSlots.length || !bankSlots.some(slot => slot.id === store.accountId))
+    return {source: false, synced: false, rows: []};
+
+  const months = monthWindow(month);
+  const [walletAccounts, bankAccounts, reviews] = await Promise.all([
+    loadAccounts(env, primary, walletSlots, months[0], months.at(-1)),
+    loadAccounts(env, primary, bankSlots.filter(slot => slot.id === store.accountId || slot.connection),
+      months[0], months.at(-1)),
+    Promise.all(months.map(async key => [key, new Map(await primary.read(reviewKey(key), []))])),
+  ]);
+  const reviewsByMonth = new Map(reviews);
+  const reviewed = new Map(reviews.flatMap(([key, decisions]) =>
+    [...decisions].map(([id, choice]) => [id, {month: key, choice}])));
+  const paymentById = new Map();
+  for (const {slot, months: archive} of walletAccounts) {
+    for (const rows of archive.values()) for (const [id, record] of rows) {
+      const purchase = merchantPayment(record);
+      if (!purchase) continue;
+      const refs = references([...(record[4]?.paypalReferences ?? []), id.startsWith('ref:') ? id.slice(4) : ''], record[3]);
+      const paymentId = identity(slot.id, id);
+      paymentById.set(paymentId, {...purchase, id: paymentId, day: day(purchase.date), refs});
+    }
+  }
+  const payments = [...paymentById.values()];
+  const indexByAmount = Map.groupBy(payments, payment => payment.cents);
+  const indexByReference = new Map();
+  for (const payment of payments) for (const ref of payment.refs) {
+    if (!indexByReference.has(ref)) indexByReference.set(ref, []);
+    indexByReference.get(ref).push(payment);
+  }
+  const charges = new Map();
+  const exactOwners = new Map();
+  const claimed = new Set([...reviewed.values()].map(item => item.choice).filter(Boolean));
+  const relevantMonths = bankAccounts.flatMap(({slot, source, months: archive}) => {
+    if (slot.id === store.accountId) archive.set(month, new Map(entries));
+    return [...archive].map(([key, records]) =>
+      ({key, slot, source, debits: [...records].filter(([, record]) => isPaypalDebit(record))})).filter(item => item.debits.length);
+  });
+  const transfers = await Promise.all(relevantMonths.map(({source, key}) => transferDecisions(source, key)));
+  for (const [index, {slot, debits}] of relevantMonths.entries()) {
+    for (const [entryId, [date, cents, party, description, flags]] of debits) {
+      if (transfers[index][entryId] ?? (Boolean(flags?.internal) || transferLabel(party, description))) continue;
+      const id = identity(slot.id, entryId);
+      const charge = {day: day(date), cents: -cents, refs: references(flags?.paypalReferences ?? [], description)};
+      const candidates = reviewed.has(id) ? [] : candidatesFor(charge, indexByAmount, indexByReference)
+        .filter(payment => !claimed.has(payment.id));
+      const exact = candidates.filter(payment => sharesReference(charge, payment));
+      for (const payment of exact) exactOwners.set(payment.id, (exactOwners.get(payment.id) ?? 0) + 1);
+      charges.set(id, {candidates, exact, cents: charge.cents});
+    }
+  }
+  const automatic = new Map();
+  for (const [id, {exact, cents}] of charges) {
+    const payment = exact[0];
+    if (exact.length === 1 && payment.cents === cents && exactOwners.get(payment.id) === 1) {
+      automatic.set(id, payment);
+      claimed.add(payment.id);
+    }
+  }
+  const rows = [];
+  for (const [index, [entryId]] of entries.entries()) {
+    const id = identity(store.accountId, entryId);
+    const charge = charges.get(id);
+    if (!charge) continue;
+    const decision = reviewed.get(id);
+    const saved = decision?.choice ? paymentById.get(decision.choice) : undefined;
+    const match = decision ? saved : automatic.get(id);
+    const candidates = decision || match ? [] : charge.candidates.filter(payment => !claimed.has(payment.id)).slice(0, 8);
+    rows.push({index, id, decision, match, candidates});
+  }
+  return {source: true, synced: walletSlots.some(slot => slot.history), rows, reviewsByMonth};
+}
+
+const details = ({merchant, description, date, cents}) => ({merchant, description, date, cents});
+const candidateToken = payment => digest(JSON.stringify([payment.id, payment.date, payment.cents, payment.merchant, payment.description]));
+
+export async function paypalBreakdown(env, primary, userId, store, month, revision) {
+  const {source, synced, rows} = await matchingContext(env, primary, userId, store, month, revision);
+  return {source, synced, rows: await Promise.all(rows.filter(row => row.match || row.decision || row.candidates.length)
+    .map(async ({index, decision, match, candidates}) => ({
+      index, reviewed: Boolean(decision), unavailable: Boolean(decision?.choice && !match), match: match ? details(match) : null,
+      candidates: await Promise.all(candidates.map(async payment => ({...details(payment), token: await candidateToken(payment)}))),
+    })))};
+}
+
+export function reviewPaypal(env, primary, userId, store, {month, revision, index, choice}) {
+  const review = async () => {
+    const {rows, reviewsByMonth} = await matchingContext(env, primary, userId, store, month, revision);
+    const row = rows.find(row => row.index === index);
+    if (!row) throw new AppError('Choose a PayPal charge in this month.');
+    const key = row.decision?.month ?? month;
+    const decisions = reviewsByMonth.get(key);
+    if (choice === 'reset') {
+      decisions.delete(row.id);
+    } else {
+      if (!row.candidates.length || row.decision || row.match)
+        throw new AppError('The PayPal choices changed. Reopen this charge to review it.');
+      let payment = null;
+      if (choice !== null) {
+        const tokens = await Promise.all(row.candidates.map(candidateToken));
+        payment = row.candidates[tokens.indexOf(choice)];
+        if (!payment) throw new AppError('The PayPal choices changed. Reopen this charge to review it.');
+      }
+      decisions.set(row.id, payment?.id ?? null);
+    }
+    if (decisions.size) await primary.write(reviewKey(key), [...decisions]);
+    else await primary.clear(reviewKey(key));
+    return {message: 'PayPal review saved.'};
+  };
+  return primary.lease(() => primary === store ? review() : store.lease(review));
+}

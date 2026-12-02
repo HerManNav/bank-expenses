@@ -3,6 +3,7 @@ import { categoryRule } from './categories.js';
 import { donutHit, donutSlices, drawDonut } from './chart.js';
 import { chartColor } from './chart-palette.js';
 import { lastTwelveMonths, renderTrend, summarizeTrend } from './trend.js';
+import { isPaypalBank } from './transaction-text.js';
 
 const byId = id => document.getElementById(id);
 const euros = new Intl.NumberFormat(undefined, {style: 'currency', currency: 'EUR'});
@@ -33,6 +34,7 @@ let chartHighlight;
 let chartRestore;
 let categoryLimit = pageSize;
 let categoryMotion;
+let paypalBreakdown;
 let summaryMotion;
 let chartPositionFrame;
 let reviewLimit = pageSize;
@@ -84,6 +86,8 @@ function updateButtons() {
   byId('month').disabled = busy || !state?.months.length;
   byId('trend-hide-excluded').disabled = busy;
   for (const control of byId('review-rows').querySelectorAll('button, select')) control.disabled = busy;
+  for (const control of byId('category-transactions').querySelectorAll('fieldset')) control.disabled = busy;
+  byId('connect-paypal').disabled = busy;
 }
 
 async function load(view = chartView) {
@@ -112,6 +116,7 @@ async function load(view = chartView) {
 function invalidateReports(month) {
   if (month) monthRequests.delete(month);
   else monthRequests.clear();
+  if (!month || month === paypalBreakdown?.month) paypalBreakdown = undefined;
   trendGeneration += 1;
 }
 
@@ -367,10 +372,12 @@ function renderCategoryRows(category, rows) {
   panel.classList.add('resizing');
   panel.style.height = `${from}px`;
   panel.inert = true;
+  const paypal = opening && category === 'PayPal' && !isPaypalBank(state.bank);
+  renderPaypalBreakdown(paypal);
   if (opening) {
     panel.hidden = false;
     byId('category-title').textContent = category;
-    byId('category-transactions').replaceChildren(...rows.slice(0, categoryLimit).map(transactionRow));
+    byId('category-transactions').replaceChildren(...rows.slice(0, categoryLimit).map(paypal ? paypalRow : transactionRow));
     byId('show-category-rows').hidden = rows.length <= categoryLimit;
   }
   const to = opening ? byId('category-content').getBoundingClientRect().height : 0;
@@ -481,6 +488,86 @@ function transactionRow(item) {
 
 function monthDay(date) {
   return localDate.format(new Date(`${date}T12:00:00Z`));
+}
+
+function renderPaypalBreakdown(visible) {
+  byId('paypal-breakdown').hidden = !visible;
+  if (!visible) {
+    paypalBreakdown = undefined;
+    return;
+  }
+  const month = chartView.month;
+  if (paypalBreakdown?.month !== month) {
+    const loading = {month};
+    paypalBreakdown = loading;
+    const query = new URLSearchParams({month, revision: state.lastSync});
+    request(`/api/paypal-breakdown?${query}`).then(result => {
+      if (paypalBreakdown !== loading) return;
+      paypalBreakdown = {...result, month, rows: new Map(result.rows.map(row => [row.index, row]))};
+      keepChartPosition(undefined, renderChart);
+    }).catch(error => {
+      if (paypalBreakdown !== loading) return;
+      paypalBreakdown = {month, error: error.message};
+      renderPaypalBreakdown(true);
+    });
+  }
+  const {source, synced, rows, error} = paypalBreakdown;
+  const pending = rows ? [...rows.values()].filter(row => row.candidates.length).length : 0;
+  byId('connect-paypal').hidden = source !== false;
+  show(error || (source === undefined ? 'Checking PayPal matches…' :
+    !source ? 'Link PayPal to your Enable Banking application, then connect it as a separate account.' :
+    !synced ? 'Sync your PayPal account to look for matching purchases.' :
+    pending ? `${pending} PayPal ${pending === 1 ? 'charge has' : 'charges have'} matches to review.` :
+    !rows.size ? 'No matching PayPal purchases were found in the synced activity.' : ''), Boolean(error), 'paypal-status');
+}
+
+function savePaypalMatch(index, choice) {
+  work('Saving PayPal review…', async () => {
+    await request('/api/paypal-review', {month: chartView.month, revision: state.lastSync, index, choice});
+    paypalBreakdown = undefined;
+    keepChartPosition(undefined, renderChart);
+  }, 'paypal-status');
+}
+
+function paypalRow(item) {
+  const row = transactionRow(item);
+  const review = paypalBreakdown?.rows?.get(item.index);
+  if (!review) return row;
+  const {match, candidates, reviewed, unavailable} = review;
+  if (match) {
+    const note = match.description.replace(/\bpay\s?pal\b/gi, '');
+    const [{category}] = summarize([[match.date, item.cents, match.merchant, note]]).transactions;
+    const label = category === reviewCategory ? 'Uncategorized purchase' : category;
+    row.querySelector('.transaction-description').append(
+      element('p', `${match.merchant} · ${label}`),
+      element('span', reviewed ? 'Confirmed PayPal match' : 'Matched by reference', 'tag'));
+  } else if (reviewed) {
+    row.querySelector('.transaction-description').append(
+      element('p', unavailable ? 'Saved PayPal match is unavailable.' : 'Reviewed as PayPal.'));
+  }
+  if (!reviewed && !candidates.length) return row;
+  const controls = element('fieldset', undefined, 'transaction-actions paypal-controls');
+  controls.disabled = busy;
+  if (reviewed) {
+    const reset = element('button', 'Review again', 'subtle');
+    reset.addEventListener('click', () => savePaypalMatch(item.index, 'reset'));
+    controls.append(reset);
+  } else {
+    const choices = element('select');
+    choices.setAttribute('aria-label', `PayPal match for ${amount(-item.cents)} on ${monthDay(item.date)}`);
+    choices.add(new Option('Choose a possible PayPal match', ''));
+    for (const candidate of candidates) choices.add(new Option(
+      `${candidate.merchant} · ${amount(candidate.cents)} · ${monthDay(candidate.date)}`, candidate.token));
+    const confirm = element('button', 'Confirm match', 'subtle');
+    confirm.disabled = true;
+    choices.addEventListener('change', () => { confirm.disabled = !choices.value; });
+    confirm.addEventListener('click', () => savePaypalMatch(item.index, choices.value));
+    const dismiss = element('button', 'Keep as PayPal', 'subtle');
+    dismiss.addEventListener('click', () => savePaypalMatch(item.index, null));
+    controls.append(choices, confirm, dismiss);
+  }
+  row.append(controls);
+  return row;
 }
 
 function renderReview() {
@@ -624,12 +711,15 @@ byId('workspace-form').addEventListener('submit', event => {
   }, 'workspace-status');
 });
 
-async function loadBankOptions() {
+async function loadBankOptions(preferPaypal = false) {
   const select = byId('bank-name');
   select.replaceChildren(new Option('Choose a Spanish bank', ''));
   const {banks} = await request('/api/banks?all=1');
   for (const bank of banks) select.add(new Option(bank, bank));
-  if (banks.includes(state.bank)) select.value = state.bank;
+  if (preferPaypal) {
+    select.value = banks.find(isPaypalBank) ?? '';
+    if (!select.value) show('Enable Banking has no PayPal option for this application.', true, 'connect-status');
+  } else if (banks.includes(state.bank)) select.value = state.bank;
   else if (banks.length === 1) select.value = banks[0];
   if (!banks.length) show('No Spanish bank is available for this application right now.', true, 'connect-status');
 }
@@ -680,12 +770,12 @@ function showBankAssignment(assignment) {
   byId('bank-assignment-dialog').showModal();
 }
 
-function openBankMenu(resume = true) {
+function openBankMenu(resume = true, preferPaypal = false) {
   byId('bank-setup').hidden = state.bankReady;
   byId('bank-choice').hidden = !state.bankReady;
   byId('authorize').hidden = !state.bankReady;
   byId('connection-details').open = !state.bankReady;
-  byId('bank-setup-guide').open = !state.bank;
+  byId('bank-setup-guide').open = preferPaypal || !state.bank;
   show('', false, 'connect-status');
   const dialog = byId('connect-dialog');
   dialog.showModal();
@@ -699,7 +789,7 @@ function openBankMenu(resume = true) {
         return;
       }
     }
-    await loadBankOptions();
+    await loadBankOptions(preferPaypal);
   }, 'connect-status');
 }
 
@@ -707,6 +797,7 @@ byId('open-connect').addEventListener('click', () => {
   if (state.selection) showAccountSelection();
   else openBankMenu();
 });
+byId('connect-paypal').addEventListener('click', () => openBankMenu(false, true));
 byId('choose-other-bank').addEventListener('click', () => {
   byId('bank-assignment-dialog').close();
   openBankMenu(false);

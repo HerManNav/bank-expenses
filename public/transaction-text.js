@@ -2,6 +2,8 @@ export function normalized(value) {
   return value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 
+export const isPaypalBank = name => typeof name === 'string' && /^pay ?pal(?: |$)/.test(normalized(name));
+
 export function transferLabel(party, description) {
   return [party, ...description.split(' | ')].some(label => {
     const text = normalized(label);

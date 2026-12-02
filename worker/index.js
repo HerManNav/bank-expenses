@@ -7,6 +7,7 @@ import { inviteGuest, passkey, signedIn, signInMode } from './auth.js';
 import { createWorkspace, guestId, listWorkspaces, otherWorkspaceAccounts, ownedWorkspace, renameWorkspace, workspace } from './workspace.js';
 import { categoryRule } from '../public/categories.js';
 import { reportRows, reviewCategory, reviewTransfer } from './transfers.js';
+import { paypalBreakdown, reviewPaypal } from './paypal.js';
 import { assets } from './assets.generated.js';
 
 const security = {
@@ -138,6 +139,20 @@ async function api(request, env, url, userId) {
       return json({error: 'A new sync finished. Reload the page before downloading the workbook.'}, 409);
     const rows = stored.payload ? await reportRows(store, month, stored.payload) : [];
     return json(rows);
+  }
+  if (path === '/api/paypal-breakdown' && method === 'GET') {
+    const month = url.searchParams.get('month');
+    const revision = url.searchParams.get('revision') ?? undefined;
+    if (!validMonth(month)) throw new AppError('Choose a valid month.');
+    return json(await paypalBreakdown(env, primary, userId, store, month, revision));
+  }
+  if (path === '/api/paypal-review' && method === 'POST') {
+    const input = await limitedJson(request, 512);
+    if (!validMonth(input?.month) || typeof input.revision !== 'string' || input.revision.length > 32 ||
+        !Number.isSafeInteger(input.index) || input.index < 0 ||
+        !(input.choice === null || input.choice === 'reset' || typeof input.choice === 'string' && /^[a-f0-9]{64}$/.test(input.choice)))
+      throw new AppError('Choose a PayPal charge and a match.');
+    return json(await reviewPaypal(env, primary, userId, store, input));
   }
   if (path === '/api/invite' && method === 'POST' && primary.owner) return json(await inviteGuest(env.DB, env.APP_ORIGIN));
   if (path === '/api/bank-certificate' && method === 'POST' && !primary.owner) return json(await prepareCertificate(primary));
