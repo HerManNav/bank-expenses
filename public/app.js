@@ -17,6 +17,7 @@ const monthRequests = new Map();
 const donut = byId('donut');
 const defaultView = {month: '', tag: '', group: undefined, category: undefined, excluded: [], average: true};
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const workspaceId = new URLSearchParams(location.search).get('workspace') ?? '';
 history.scrollRestoration = 'manual';
 let state;
 let currentRecords = [];
@@ -29,6 +30,7 @@ let donutFrame;
 let chartHighlight;
 let chartRestore;
 let categoryLimit = pageSize;
+let categoryMotion;
 let reviewLimit = pageSize;
 let investmentLimit = pageSize;
 let trendVisible = false;
@@ -43,7 +45,11 @@ function show(message, error = false, target = 'status') {
 
 async function request(path, data) {
   const options = data === undefined ? {} : {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(data)};
-  const response = await fetch(path, {...options, cache: 'no-store', credentials: 'same-origin'});
+  const url = new URL(path, location.origin);
+  if (workspaceId && url.pathname !== '/api/workspaces') {
+    url.pathname = `/api/workspace/${workspaceId}/${url.pathname.slice('/api/'.length)}`;
+  }
+  const response = await fetch(url, {...options, cache: 'no-store', credentials: 'same-origin'});
   if (response.status === 403 || response.redirected) throw new Error('Your sign-in may have expired. Reload the page to sign in again.');
   const result = await response.json();
   if (!response.ok) throw new Error(result.error ?? 'BankExpenses could not finish this action.');
@@ -52,6 +58,9 @@ async function request(path, data) {
 
 function updateButtons() {
   const approved = state?.expires && Date.parse(state.expires) > Date.now();
+  byId('active-workspace').disabled = busy || !state;
+  byId('new-workspace').disabled = busy || !state;
+  byId('create-workspace').disabled = busy;
   byId('sync').disabled = busy || !approved;
   byId('open-connect').disabled = busy || !state;
   byId('open-review').disabled = busy || !currentRecords.length;
@@ -71,6 +80,10 @@ async function load(view = chartView) {
   invalidateReports();
   const selector = byId('month');
   state = await request('/api/status');
+  const workspaces = byId('active-workspace');
+  workspaces.replaceChildren(...(state.workspaces ?? [{id: '', name: 'Main workspace'}])
+    .map(({id, name}) => new Option(name, id)));
+  workspaces.value = workspaceId;
   byId('connection').textContent = state.expires ? Date.parse(state.expires) > Date.now()
     ? `${state.bank} approved until ${localDate.format(new Date(state.expires))}` : 'Renew approval' : 'Ready to connect';
   byId('last-sync').textContent = state.lastSync ? localTime.format(new Date(state.lastSync)) : 'No sync yet';
@@ -117,10 +130,33 @@ function keepChartPosition(source, render) {
   const position = scrollY;
   render();
   window.scrollTo({top: position + (anchorTrend ? trend.getBoundingClientRect().top - top : 0), behavior: 'instant'});
+  if (anchorTrend && categoryMotion) {
+    const motion = categoryMotion;
+    let lastY = scrollY;
+    let lastTop = trend.getBoundingClientRect().top + lastY;
+    const move = () => {
+      if (motion !== categoryMotion) return;
+      const max = Math.max(0, document.documentElement.scrollHeight - innerHeight);
+      if (Math.abs(scrollY - Math.min(lastY, max)) > 2) return;
+      const top = trend.getBoundingClientRect().top + scrollY;
+      window.scrollTo({top: lastY + top - lastTop, behavior: 'instant'});
+      lastTop = top;
+      lastY = scrollY;
+      requestAnimationFrame(move);
+    };
+    requestAnimationFrame(move);
+  }
+}
+
+function workspaceLocation(id = workspaceId, approval) {
+  const query = new URLSearchParams();
+  if (id) query.set('workspace', id);
+  if (approval) query.set('approval', approval);
+  return query.size ? `/?${query}` : '/';
 }
 
 function saveChartView(replace = false) {
-  if (replace) history.replaceState({spending: chartView}, '', '/');
+  if (replace) history.replaceState({spending: chartView}, '', workspaceLocation());
   else history.pushState({spending: chartView}, '');
 }
 
@@ -272,10 +308,43 @@ function renderChart() {
   const categoryRows = category && !excluded.includes(category) ? report.transactions.filter(item =>
     item.kind === 'spending' && item.group === group && item.category === category &&
     (!tag || item.tags.includes(tag))).sort(byDate) : [];
-  byId('category-details').hidden = categoryRows.length === 0;
-  byId('category-title').textContent = category ?? '';
-  byId('category-transactions').replaceChildren(...categoryRows.slice(0, categoryLimit).map(transactionRow));
-  byId('show-category-rows').hidden = categoryRows.length <= categoryLimit;
+  renderCategoryRows(category, categoryRows);
+}
+
+function renderCategoryRows(category, rows) {
+  const panel = byId('category-details');
+  const opening = rows.length > 0;
+  if (!opening && panel.hidden) return;
+  const from = panel.getBoundingClientRect().height;
+  categoryMotion?.cancel();
+  categoryMotion = undefined;
+  panel.inert = !opening;
+  if (opening) {
+    panel.hidden = false;
+    byId('category-title').textContent = category;
+    byId('category-transactions').replaceChildren(...rows.slice(0, categoryLimit).map(transactionRow));
+    byId('show-category-rows').hidden = rows.length <= categoryLimit;
+  }
+  const to = opening ? byId('category-content').getBoundingClientRect().height : 0;
+  const finish = () => {
+    panel.classList.remove('resizing');
+    panel.hidden = !opening;
+    if (!opening) {
+      byId('category-title').textContent = '';
+      byId('category-transactions').replaceChildren();
+    }
+  };
+  if (reduceMotion.matches || Math.abs(from - to) < 1) { finish(); return; }
+  panel.classList.add('resizing');
+  const motion = panel.animate([{height: `${from}px`}, {height: `${to}px`}],
+    {duration: 240, easing: 'cubic-bezier(.22,.7,.26,1)', fill: 'both'});
+  categoryMotion = motion;
+  motion.onfinish = () => {
+    if (categoryMotion !== motion) return;
+    finish();
+    motion.cancel();
+    categoryMotion = undefined;
+  };
 }
 
 function legendButton(name) {
@@ -475,13 +544,28 @@ async function work(loading, operation, target = 'status') {
 }
 
 for (const button of document.querySelectorAll('[data-close]')) button.addEventListener('click', () => byId(button.dataset.close).close());
+byId('active-workspace').addEventListener('change', event => location.assign(workspaceLocation(event.currentTarget.value)));
+byId('new-workspace').addEventListener('click', () => {
+  byId('workspace-form').reset();
+  show('', false, 'workspace-status');
+  byId('workspace-dialog').showModal();
+  byId('workspace-name').focus();
+});
+byId('workspace-form').addEventListener('submit', event => {
+  event.preventDefault();
+  work('Creating workspace…', async () => {
+    const {id} = await request('/api/workspaces', {name: byId('workspace-name').value});
+    location.assign(workspaceLocation(id));
+  }, 'workspace-status');
+});
+
 async function loadBankOptions() {
   const select = byId('bank-name');
   select.replaceChildren(new Option(state.bank ? 'Select your linked bank' : 'Choose a Spanish bank', ''));
   const availability = byId('bank-availability');
   availability.hidden = false;
   availability.textContent = state.bank
-    ? `This workspace is linked to ${state.bank}. Each workspace keeps one account and its own spending history.`
+    ? `This workspace is linked to ${state.bank}. Choose another workspace to connect or view another account.`
     : 'This list includes Spanish personal banks offering read-only access through Enable Banking.';
   const {banks} = await request('/api/banks');
   for (const bank of banks) select.add(new Option(bank, bank));
@@ -563,7 +647,7 @@ byId('confirm-bank-account').addEventListener('click', () => work('Saving this a
   const {extendedHistory} = await request('/api/bank-account', {
     index: Number(byId('bank-account').value), nonce: state.selection.nonce,
   });
-  location.replace(extendedHistory ? '/?approval=history' : '/?approval=connected');
+  location.replace(workspaceLocation(workspaceId, extendedHistory ? 'history' : 'connected'));
 }, 'bank-account-status'));
 byId('month').addEventListener('change', event => {
   navigateCharts({...chartView, month: event.currentTarget.value}, {source: 'pie'});

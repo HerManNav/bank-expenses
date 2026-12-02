@@ -7,6 +7,9 @@ h1,h2,h3,p{margin:0}h1{font-size:clamp(2rem,4vw,2.85rem);letter-spacing:-.05em;l
 p,span{color:var(--soft)}
 .top{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-bottom:2rem}.top p{margin-top:.55rem}
 .top-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:.45rem}
+.workspace-picker{display:flex;flex-wrap:wrap;align-items:center;gap:.55rem;margin-bottom:1.15rem}
+.workspace-picker label{font-weight:600}.workspace-picker select{max-width:min(100%,19rem)}
+#workspace-name{width:100%}#workspace-status:empty{display:none}
 .signin{max-width:38rem}.signin p,.signin form{margin-top:1rem}.signin form,.signin form div{display:grid;gap:.6rem}.signin label{font-weight:600}.signin #signin-status:empty{display:none}
 .metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;margin-bottom:1.15rem}
 .metric,.card{border:1px solid var(--line);border-radius:1rem;background:var(--panel)}
@@ -45,7 +48,8 @@ select{appearance:none;padding-right:2.1rem;background-image:linear-gradient(45d
 .chart-name{color:var(--text);overflow-wrap:anywhere;font-weight:600}
 .chart-share{font-size:.8rem;font-weight:500;text-align:right}
 .chart-value,.transaction-amount{font-variant-numeric:tabular-nums}
-.category-details{border-top:1px solid var(--line);padding-top:1rem;margin-bottom:1rem}
+.category-details.resizing{overflow:hidden}
+.category-content{border-top:1px solid var(--line);padding:1rem 0}
 .category-details h3{margin-bottom:.55rem}
 .transaction-list{display:grid;gap:0}
 .transaction-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.4rem .8rem;align-items:start;border-bottom:1px solid var(--line);padding:.72rem .15rem}

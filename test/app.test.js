@@ -21,7 +21,7 @@ const sessionName = '__Host-bankexpenses-session';
 
 function fixture() {
   const sqlite = new DatabaseSync(':memory:');
-  for (const migration of ['0001_init.sql', '0002_owner_auth.sql', '0003_shared_workspaces.sql'])
+  for (const migration of ['0001_init.sql', '0002_owner_auth.sql', '0003_shared_workspaces.sql', '0004_account_workspaces.sql'])
     sqlite.exec(readFileSync(new URL(`../migrations/${migration}`, import.meta.url), 'utf8'));
   const DB = {
     prepare(sql) {
@@ -259,6 +259,102 @@ test('a standard ING connection requests extended history and returns to the aut
   assert.equal(approved.headers.get('location'), '/?approval=history');
   const connection = await readVault(DB, await vaultKey(env), 'connection');
   assert.equal(connection.extendedHistory, true);
+});
+
+test('one passkey can import and review distinct accounts without moving the original archive', async t => {
+  const {env, DB} = fixture();
+  const {privateKey} = generateKeyPairSync('rsa', {
+    modulusLength: 2048, privateKeyEncoding: {type: 'pkcs8', format: 'pem'},
+  });
+  env.ENABLE_BANKING_APP_ID = crypto.randomUUID();
+  env.ENABLE_BANKING_PRIVATE_KEY = privateKey;
+  const [owner, guest] = [token(), token()];
+  const guestId = crypto.randomUUID();
+  await DB.prepare('INSERT INTO guest_auth VALUES (?, ?, ?, 0)').bind(guestId, token(), 'guest-key').run();
+  await DB.prepare('INSERT INTO guest_sync_state (id) VALUES (?)').bind(guestId).run();
+  for (const [session, user] of [[owner, 'owner'], [guest, guestId]]) {
+    await DB.prepare('INSERT INTO auth_sessions (token_hash, challenge, expires, user_id) VALUES (?, ?, ?, ?)')
+      .bind(hash(session).toString('hex'), token(), Date.now() + 60_000, user).run();
+  }
+  const get = (path, session = owner) => Worker.fetch(new Request(origin + path, {headers: {
+    cookie: `${sessionName}=${session}`,
+  }}), env);
+  const post = (path, body, session = owner) => Worker.fetch(new Request(origin + path, {method: 'POST',
+    headers: {cookie: `${sessionName}=${session}`, origin}, body: JSON.stringify(body)}), env);
+  const json = async response => {
+    const result = await response;
+    assert.equal(result.status, 200);
+    return result.json();
+  };
+  const date = new Date().toISOString().slice(0, 10);
+  const month = date.slice(0, 7);
+  const key = await vaultKey(env);
+  const archived = await seal(key, `month:${month}`, [['ref:same-reference', [date, -500, 'Original ING charge', '']]]);
+  await DB.prepare('INSERT INTO months (month, payload) VALUES (?, ?)').bind(month, archived).run();
+  await writeVault(DB, key, 'connection', {account: 'old-ing', uid: crypto.randomUUID(), expires: '9998-12-31T23:59:59Z'});
+  const caixa = await json(post('/api/workspaces', {name: 'Caixa account'}));
+  const bbva = await json(post('/api/workspaces', {name: 'Savings'}));
+  assert.deepEqual(await json(post('/api/workspaces', {name: ' savings '})), bbva);
+  const primary = await json(get('/api/status'));
+  assert.deepEqual(primary.workspaces, [{id: '', name: 'Main workspace'}, caixa, bbva]);
+  assert.equal(primary.bank, 'ING');
+  assert.deepEqual(await json(get('/api/status', guest)).then(result => result.workspaces), [{id: '', name: 'Main workspace'}]);
+  const scoped = (slot, endpoint) => `/api/workspace/${slot.id}/${endpoint}`;
+  assert.equal((await get(scoped(caixa, 'status'), guest)).status, 400);
+  assert.equal((await post(scoped(caixa, 'sync'), {}, guest)).status, 400);
+  assert.equal((await get(`/?workspace=${caixa.id}`, guest)).headers.get('location'), '/');
+  assert.deepEqual(await json(get(scoped(caixa, 'status'))).then(result => result.months), []);
+  const accounts = new Map([
+    ['CaixaBank', {identification_hash: 'caixa', uid: crypto.randomUUID(), currency: 'EUR'}],
+    ['BBVA', {identification_hash: 'bbva', uid: crypto.randomUUID(), currency: 'EUR'}],
+  ]);
+  const pending = new Map();
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(url.origin, 'https://api.enablebanking.com');
+    if (url.pathname === '/application') return Response.json({environment: 'PRODUCTION', active: true,
+      services: ['AIS'], redirect_urls: [`${origin}/auth/callback`]});
+    if (url.pathname === '/aspsps') return Response.json({aspsps: ['ING', ...accounts.keys()].map(name =>
+      ({name, country: 'ES', psu_types: ['personal'], maximum_consent_validity: 86400}))});
+    if (url.pathname === '/auth') {
+      const {state, aspsp, redirect_url} = JSON.parse(init.body);
+      assert.equal(redirect_url, `${origin}/auth/callback`);
+      pending.set(aspsp.name, state);
+      return Response.json({url: 'https://auth.enablebanking.com/ais/start?sessionid=synthetic'});
+    }
+    if (url.pathname === '/sessions') {
+      const {code: name} = JSON.parse(init.body);
+      const account = accounts.get(name);
+      const shared = name === 'CaixaBank' ? [{...account, identification_hash: 'another', uid: crypto.randomUUID()}] : [];
+      return Response.json({aspsp: {name, country: 'ES'}, psu_type: 'personal', access: {transactions: true,
+        valid_until: '9998-12-31T23:59:59Z'}, accounts: [account, ...shared]});
+    }
+    const [name] = [...accounts].find(([, account]) => url.pathname === `/accounts/${account.uid}/transactions`);
+    return Response.json({transactions: [row(date, {remittance_information: [`${name} fixture charge`], entry_reference: 'same-reference'})]});
+  });
+  assert.deepEqual((await json(get('/api/banks'))).banks, ['ING']);
+  assert.deepEqual((await json(get(scoped(caixa, 'banks')))).banks, ['BBVA', 'CaixaBank', 'ING']);
+  await json(post(scoped(caixa, 'connect'), {bank: 'CaixaBank'}));
+  await json(post(scoped(bbva, 'connect'), {bank: 'BBVA'}));
+  const callback = (bank, state = pending.get(bank)) => `/auth/callback?${new URLSearchParams({code: bank, state})}`;
+  const forged = `${caixa.id}.${pending.get('BBVA').split('.')[1]}`;
+  assert.equal((await get(callback('CaixaBank', forged))).headers.get('location'), `/?approval=retry&workspace=${caixa.id}`);
+  assert.equal((await get(callback('BBVA'))).headers.get('location'), `/?approval=history&workspace=${bbva.id}`);
+  assert.equal((await get(callback('CaixaBank'))).headers.get('location'), `/?approval=choose&workspace=${caixa.id}`);
+  const selection = (await json(get(scoped(caixa, 'status')))).selection;
+  assert.equal((await post(scoped(bbva, 'bank-account'), {index: 0, nonce: selection.nonce})).status, 400);
+  await json(post(scoped(caixa, 'bank-account'), {index: 0, nonce: selection.nonce}));
+  for (const [slot, bank] of [[caixa, 'CaixaBank'], [bbva, 'BBVA']]) {
+    await json(post(scoped(slot, 'sync'), {extendedHistory: true}));
+    const status = await json(get(scoped(slot, 'status')));
+    const rows = await json(get(scoped(slot, `month?month=${month}`)));
+    assert.equal(status.bank, bank);
+    assert.deepEqual(rows.map(item => item[3]), [`${bank} fixture charge`]);
+    if (slot === caixa) await json(post(scoped(slot, 'category-review'), {month, revision: status.lastSync, index: 0, category: 'Groceries'}));
+    else assert.equal(rows[0][4]?.category, undefined);
+  }
+  assert.deepEqual((await json(get(`/api/month?month=${month}`))).map(item => item[2]), ['Original ING charge']);
+  assert.deepEqual([...(await DB.prepare('SELECT payload FROM months WHERE month = ?').bind(month).first()).payload],
+    [...new Uint8Array(archived)]);
 });
 
 test('invited browser-only banking keeps certificates, approved accounts, and imports in their own workspaces', async t => {

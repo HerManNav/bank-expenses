@@ -3,7 +3,7 @@ import { bankClient, guestProfile, prepareCertificate, saveApplication } from '.
 import { AppError, vaultKey } from './vault.js';
 import { madrid, sync, validMonth } from './sync.js';
 import { inviteGuest, passkey, signedIn, signInMode } from './auth.js';
-import { workspace } from './workspace.js';
+import { createWorkspace, guestId, listWorkspaces, ownedWorkspace, workspace } from './workspace.js';
 import { categoryRule } from '../public/categories.js';
 import { reportRows, reviewCategory, reviewTransfer } from './transfers.js';
 import { assets } from './assets.generated.js';
@@ -22,26 +22,32 @@ function page(asset, method, content = asset[1]) {
   });
 }
 
-async function callback(env, store, url) {
+function approval(store, outcome) {
+  const params = new URLSearchParams({approval: outcome});
+  if (store.accountId) params.set('workspace', store.accountId);
+  return jump(`/?${params}`);
+}
+
+async function callback(env, primary, store, url) {
   return store.lease(async () => {
     const pending = await store.read('pending');
     const codes = url.searchParams.getAll('code');
     const states = url.searchParams.getAll('state');
     if (!pending || states.length !== 1 || states[0] !== pending.state || Date.now() - pending.created > 900_000 ||
         codes.length !== 1 || !codes[0] || codes[0].length > 4096 || url.searchParams.has('error'))
-      return jump('/?approval=retry');
+      return approval(store, 'retry');
     await store.clear('pending');
-    const client = await bankClient(env, store);
+    const client = await bankClient(env, primary);
     await client.check();
     const previous = await store.read('connection');
     const accounts = await client.finish(codes[0], pending.bank, previous);
     const extendedHistory = pending.extendedHistory === true;
     if (accounts.length > 1) {
       await store.write('account-selection', {accounts, nonce: crypto.randomUUID(), extendedHistory, created: Date.now()});
-      return jump('/?approval=choose');
+      return approval(store, 'choose');
     }
     await store.write('connection', {...accounts[0].connection, extendedHistory});
-    return jump(extendedHistory ? '/?approval=history' : '/?approval=connected');
+    return approval(store, extendedHistory ? 'history' : 'connected');
   });
 }
 
@@ -66,23 +72,41 @@ function selectAccount(store, input) {
 }
 
 async function api(request, env, url, userId) {
-  const {pathname: path} = url;
+  const scopedRoute = /^\/api\/workspace\/([^/]+)\/([a-z-]+)$/.exec(url.pathname);
+  const path = scopedRoute ? `/api/${scopedRoute[2]}` : url.pathname;
   const method = request.method;
   if (method === 'POST' && request.headers.get('origin') !== env.APP_ORIGIN) return text('Invalid request origin.', 403);
   if (!['GET', 'POST'].includes(method)) return text('Method not allowed.', 405);
-  const key = await vaultKey(env, userId);
-  const store = workspace(env.DB, key, userId);
-  if (path.startsWith('/auth/')) {
-    return path === store.callbackPath && method === 'GET' ? callback(env, store, url) : text('Access required.', 403);
+  if (url.pathname === '/api/workspaces' && method === 'POST') {
+    const input = await limitedJson(request, 512);
+    return json(await createWorkspace(env.DB, userId, input?.name));
   }
+  const primaryKey = await vaultKey(env, userId);
+  const primary = workspace(env.DB, primaryKey, userId);
+  if (path.startsWith('/auth/')) {
+    if (path !== primary.callbackPath || method !== 'GET') return text('Access required.', 403);
+    const state = url.searchParams.get('state') ?? '';
+    const parts = state.split('.');
+    let target = primary;
+    if (parts.length === 2 && parts.every(part => guestId.test(part))) {
+      const scope = await ownedWorkspace(env.DB, userId, parts[0]);
+      target = workspace(env.DB, await vaultKey(env, scope), scope);
+    }
+    try { return await callback(env, primary, target, url); }
+    catch { return approval(target, 'retry'); }
+  }
+  const scope = scopedRoute ? await ownedWorkspace(env.DB, userId, scopedRoute[1]) : userId;
+  const key = scope === userId ? primaryKey : await vaultKey(env, scope);
+  const store = scope === userId ? primary : workspace(env.DB, key, scope);
   if (path === '/api/status' && method === 'GET') {
-    const [connection, registry, months, profile, selection] = await Promise.all([
-      store.read('connection'), store.state(), store.months(), store.owner ? null : guestProfile(store), pendingSelection(store),
+    const [connection, registry, months, profile, selection, workspaces] = await Promise.all([
+      store.read('connection'), store.state(), store.months(), primary.owner ? null : guestProfile(primary), pendingSelection(store),
+      listWorkspaces(env.DB, userId),
     ]);
     return json({expires: connection?.uid ? connection.expires : null, bank: connection ? connection.bank ?? 'ING' : null,
-      lastSync: registry.last_sync, status: registry.status, owner: store.owner, bankReady: store.owner || Boolean(profile?.applicationId),
+      lastSync: registry.last_sync, status: registry.status, owner: primary.owner, bankReady: primary.owner || Boolean(profile?.applicationId),
       selection: selection ? {nonce: selection.nonce, labels: selection.accounts.map(account => account.label)} : null,
-      months, callback: `${env.APP_ORIGIN}${store.callbackPath}`});
+      months, workspaces, callback: `${env.APP_ORIGIN}${primary.callbackPath}`});
   }
   if (path === '/api/month' && method === 'GET') {
     const month = url.searchParams.get('month');
@@ -93,14 +117,14 @@ async function api(request, env, url, userId) {
     const rows = stored.payload ? await reportRows(store, month, stored.payload) : [];
     return json(rows);
   }
-  if (path === '/api/invite' && method === 'POST' && store.owner) return json(await inviteGuest(env.DB, env.APP_ORIGIN));
-  if (path === '/api/bank-certificate' && method === 'POST' && !store.owner) return json(await prepareCertificate(store));
-  if (path === '/api/bank-application' && method === 'POST' && !store.owner) {
+  if (path === '/api/invite' && method === 'POST' && primary.owner) return json(await inviteGuest(env.DB, env.APP_ORIGIN));
+  if (path === '/api/bank-certificate' && method === 'POST' && !primary.owner) return json(await prepareCertificate(primary));
+  if (path === '/api/bank-application' && method === 'POST' && !primary.owner) {
     const input = await limitedJson(request, 512);
-    return json(await saveApplication(env, store, input?.applicationId));
+    return json(await saveApplication(env, primary, input?.applicationId));
   }
   if (path === '/api/banks' && method === 'GET') {
-    const client = await bankClient(env, store);
+    const client = await bankClient(env, primary);
     await client.check();
     const previous = await store.read('connection');
     const options = await client.banks();
@@ -114,9 +138,10 @@ async function api(request, env, url, userId) {
       if (typeof selected !== 'string' || selected.length > 160 || !selected ||
           (previous && !sameBank(selected, previous.bank ?? 'ING')))
         throw new AppError('Choose the Spanish bank associated with this workspace.');
-      const client = await bankClient(env, store);
+      const client = await bankClient(env, primary);
       await client.check();
-      const state = crypto.randomUUID();
+      const nonce = crypto.randomUUID();
+      const state = store.accountId ? `${store.accountId}.${nonce}` : nonce;
       const {url, bank} = await client.start(state, true, selected);
       await store.clear('account-selection');
       await store.write('pending', {state, bank, extendedHistory: true, created: Date.now()});
@@ -127,7 +152,7 @@ async function api(request, env, url, userId) {
     return json(await selectAccount(store, await limitedJson(request, 512)));
   if (path === '/api/sync' && method === 'POST') {
     const input = request.body ? await limitedJson(request, 512) : {};
-    return json(await sync(env, key, null, () => bankClient(env, store), {
+    return json(await sync(env, key, null, () => bankClient(env, primary), {
       refreshHistory: input?.refreshHistory === true, extendedHistory: input?.extendedHistory === true,
     }, store));
   }
@@ -182,6 +207,12 @@ export default {
       }
       if (path.startsWith('/api/') || path.startsWith('/auth/')) return await api(request, env, url, userId);
       if (!read) return text('Method not allowed.', 405);
+      if (path === '/' && url.searchParams.has('workspace')) {
+        try {
+          const ids = url.searchParams.getAll('workspace');
+          await ownedWorkspace(env.DB, userId, ids.length === 1 ? ids[0] : null);
+        } catch { return jump('/'); }
+      }
       const asset = assets.get(path);
       return asset && path !== '/signin.html' ? page(asset, method) : text('Not found.', 404);
     } catch (error) {

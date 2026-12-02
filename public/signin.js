@@ -41,7 +41,8 @@ if (document.body.dataset.mode !== 'locked') {
           : await navigator.credentials.get({publicKey: credentials.parseRequestOptionsFromJSON(publicKey)});
         await post('verify', {response: passkey, code, invite});
         input.value = '';
-        location.replace('/');
+        const workspace = new URLSearchParams(location.search).get('workspace');
+        location.replace(workspace ? `/?${new URLSearchParams({workspace})}` : '/');
       } catch (error) {
         status.textContent = error.name === 'NotAllowedError' ? 'Passkey confirmation was canceled or unavailable.'
           : error.message;

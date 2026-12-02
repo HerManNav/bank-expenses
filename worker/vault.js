@@ -42,17 +42,14 @@ export async function writeVault(db, key, name, value) {
   await db.prepare('INSERT INTO vault VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET payload = excluded.payload').bind(name, payload).run();
 }
 
-export async function lease(db, action, workspaceId = 'owner') {
-  const owner = workspaceId === 'owner';
-  const table = owner ? 'sync_state' : 'guest_sync_state';
-  const workspace = owner ? 1 : workspaceId;
-  const id = crypto.randomUUID();
+export async function lease(db, action, {table = 'sync_state', id = 1} = {}) {
+  const token = crypto.randomUUID();
   const now = Date.now();
   const claimed = await db.prepare(`UPDATE ${table} SET lease = ?, lease_until = ? WHERE id = ? AND lease_until <= ?`)
-    .bind(id, now + 600_000, workspace, now).run();
+    .bind(token, now + 600_000, id, now).run();
   if (!claimed.meta.changes) throw new AppError('Another banking operation is running. Try again shortly.');
-  try { return await action(id); }
+  try { return await action(token); }
   finally {
-    await db.prepare(`UPDATE ${table} SET lease = NULL, lease_until = 0 WHERE id = ? AND lease = ?`).bind(workspace, id).run();
+    await db.prepare(`UPDATE ${table} SET lease = NULL, lease_until = 0 WHERE id = ? AND lease = ?`).bind(id, token).run();
   }
 }

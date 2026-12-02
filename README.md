@@ -1,6 +1,6 @@
 # BankExpenses
 
-BankExpenses is a private web app for personal EUR accounts at Spanish banks supported by Enable Banking. Each workspace has its own passkey, approved account, transaction archive, and spending summary. Select **Download Excel** to generate a workbook with **Monthly Summary** and **Transactions** from one completed sync.
+BankExpenses is a private web app for personal EUR accounts at Spanish banks supported by Enable Banking. One passkey can open multiple workspaces. Each workspace has its own approved account, transaction archive, and spending summary. Select **Download Excel** to generate a workbook with **Monthly Summary** and **Transactions** for the selected workspace.
 
 ## Deploy on Cloudflare Free
 
@@ -47,7 +47,7 @@ Double-click `Open BankExpenses.cmd`. If prompted, paste the deployed Worker URL
 3. In their workspace, choose **Connect bank → Create public certificate**. Register a restricted **Production** application in their own Enable Banking Control Panel. Select **Generate outside the browser and import public certificate**, paste the copied public certificate into a plain-text file named `bankexpenses.crt`, and select that file in Enable Banking. Enter the workspace’s exact redirect URL, select **Account Information (AIS)** only, and use **Activate by linking accounts** with their own bank account. [Enable Banking registration](https://enablebanking.com/docs/api/control-panel/) · [Restricted activation](https://enablebanking.com/docs/api/linked-accounts/)
 4. Copy the application ID into BankExpenses, choose a Spanish bank, and approve read-only access on the bank’s site. If the bank supplies multiple personal EUR accounts, choose which one to import. For later imports, use **Sync now** in the browser.
 
-BankExpenses stores the generated private signing key and approved bank session encrypted in the invited person’s workspace. The Cloudflare operator controls the server and its encryption keys. Each invitee registers and activates their own Enable Banking application. Someone moving from the old local setup registers a fresh application with the generated certificate and reapproves the same bank account. The existing transaction archive stays in their workspace. [Enable Banking terms](https://enablebanking.com/terms/)
+BankExpenses stores the generated private signing key encrypted for the invited person’s sign-in. Each workspace stores its own encrypted bank session. The Cloudflare operator controls the server and its encryption keys. Each invitee registers and activates their own Enable Banking application. Someone moving from the old local setup registers a fresh application with the generated certificate and reapproves the same bank account. The existing transaction archive stays in their workspace. [Enable Banking terms](https://enablebanking.com/terms/)
 
 ## Connect the owner’s bank account
 
@@ -63,6 +63,12 @@ BankExpenses stores the generated private signing key and approved bank session 
 2. Open **Connect bank** in BankExpenses and copy its **Allowed redirect URL**. In [Enable Banking](https://enablebanking.com/cp/applications), create a **Production** application, upload the public certificate, and register the displayed callback as the only redirect URL. If the Control Panel offers a services choice, select **Account Information (AIS)** only. In restricted personal mode, use **Activate by linking accounts**, choose Spain and your bank, and select your spending account. The same Worker’s `/privacy.html` provides the app’s privacy and personal-use text if the portal asks for links. Use your own email for its data protection contact. [Enable Banking restricted setup](https://enablebanking.com/docs/api/linked-accounts)
 
 3. Add the application UUID to the Worker as `ENABLE_BANKING_APP_ID`. In BankExpenses, select your bank and choose **Open bank approval**. Approve read-only account information access to the same personal account on your bank’s site. On return, BankExpenses imports up to 12 months of available transactions. Compare the imported history with your bank and use **Sync now** for future updates.
+
+## Add another account
+
+1. Link the additional personal account to your existing application in the [Enable Banking Control Panel](https://enablebanking.com/cp/applications). Its restricted mode allows imports from the accounts you have linked. Your application ID, signing certificate, and redirect URL carry over to the new workspace. [Enable Banking account linking](https://enablebanking.com/docs/api/linked-accounts)
+2. In BankExpenses, choose **New workspace**, give it a name, and choose **Create workspace**. Open **Connect bank**, select the bank, and approve read-only access. If the bank returns multiple personal EUR accounts, choose the one to import here.
+3. Use the **Workspace** menu to switch between accounts. Each workspace syncs, reviews charges, and exports its workbook separately. Your existing account lives in **Main workspace**.
 
 ## Daily use and safety
 

@@ -1,24 +1,27 @@
 import { AppError, lease, readVault, seal, unseal, writeVault } from './vault.js';
 
 export const guestId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+const accountPrefix = 'workspace:';
 
-export function workspace(db, key, userId = 'owner') {
-  const owner = userId === 'owner';
-  if (!owner && !guestId.test(userId)) throw new AppError('Invalid workspace.');
-  const prefix = owner ? '' : `guest:${userId}:`;
-  const table = owner ? 'sync_state' : 'guest_sync_state';
-  const id = owner ? 1 : userId;
+export function workspace(db, key, scope = 'owner') {
+  const owner = scope === 'owner';
+  const additional = scope.startsWith(accountPrefix);
+  const id = owner ? 1 : additional ? scope.slice(accountPrefix.length) : scope;
+  if (!owner && !guestId.test(id)) throw new AppError('Invalid workspace.');
+  const prefix = owner ? '' : additional ? `${scope}:` : `guest:${id}:`;
+  const table = owner ? 'sync_state' : additional ? 'account_workspaces' : 'guest_sync_state';
   const activeLease = `EXISTS (SELECT 1 FROM ${table} WHERE id = ? AND lease = ?)`;
   const monthKey = month => `${prefix}${month}`;
   const vaultName = name => `${prefix}${name}`;
 
   return {
     owner,
-    callbackPath: owner ? '/auth/callback' : `/auth/bank/${userId}`,
+    accountId: additional ? id : '',
+    callbackPath: additional ? null : owner ? '/auth/callback' : `/auth/bank/${id}`,
     read: (name, fallback) => readVault(db, key, vaultName(name), fallback),
     write: (name, value) => writeVault(db, key, vaultName(name), value),
     clear: name => db.prepare('DELETE FROM vault WHERE name = ?').bind(vaultName(name)).run(),
-    lease: action => lease(db, action, userId),
+    lease: action => lease(db, action, {table, id}),
     state: () => db.prepare(`SELECT last_sync, last_day, status${owner ? ', nightly' : ''} FROM ${table} WHERE id = ?`).bind(id).first(),
     async months() {
       const {results} = await db.prepare('SELECT month FROM months WHERE month BETWEEN ? AND ? ORDER BY month DESC')
@@ -56,4 +59,26 @@ export function workspace(db, key, userId = 'owner') {
     },
     failure: (status, token) => db.prepare(`UPDATE ${table} SET status = ? WHERE id = ? AND lease = ?`).bind(status, id, token).run(),
   };
+}
+
+export async function ownedWorkspace(db, userId, id) {
+  if (typeof id !== 'string' || !guestId.test(id)) throw new AppError('Choose an available workspace.');
+  const stored = await db.prepare('SELECT id FROM account_workspaces WHERE user_id = ? AND id = ?').bind(userId, id).first();
+  if (!stored) throw new AppError('Choose an available workspace.');
+  return accountPrefix + stored.id;
+}
+
+export async function listWorkspaces(db, userId) {
+  const {results} = await db.prepare('SELECT id, name FROM account_workspaces WHERE user_id = ? ORDER BY name')
+    .bind(userId).all();
+  return [{id: '', name: 'Main workspace'}, ...results];
+}
+
+export async function createWorkspace(db, userId, value) {
+  const name = typeof value === 'string' ? value.normalize('NFC').trim() : '';
+  if (!name || name.length > 48 || /[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(name) || name.toLowerCase() === 'main workspace')
+    throw new AppError('Choose a workspace name from 1 to 48 characters, different from Main workspace.');
+  await db.prepare('INSERT INTO account_workspaces (id, user_id, name) VALUES (?, ?, ?) ON CONFLICT(user_id, name) DO NOTHING')
+    .bind(crypto.randomUUID(), userId, name).run();
+  return db.prepare('SELECT id, name FROM account_workspaces WHERE user_id = ? AND name = ?').bind(userId, name).first();
 }

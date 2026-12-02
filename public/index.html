@@ -21,6 +21,12 @@
       </div>
     </header>
 
+    <div class="workspace-picker">
+      <label for="active-workspace">Workspace</label>
+      <select id="active-workspace" disabled><option value="">Main workspace</option></select>
+      <button id="new-workspace" type="button" disabled>New workspace</button>
+    </div>
+
     <section class="metrics" aria-label="Bank sync status">
       <div class="metric"><span>Bank connection</span><strong id="connection">Loading…</strong></div>
       <div class="metric"><span>Last bank sync</span><strong id="last-sync">Loading…</strong></div>
@@ -51,9 +57,11 @@
           <ul id="chart-legend" class="chart-legend" aria-label="Spending breakdown"></ul>
         </div>
         <section id="category-details" class="category-details" hidden aria-labelledby="category-title">
-          <h3 id="category-title"></h3>
-          <ul id="category-transactions" class="transaction-list"></ul>
-          <button id="show-category-rows" class="subtle" type="button" hidden>Show more transactions</button>
+          <div id="category-content" class="category-content">
+            <h3 id="category-title"></h3>
+            <ul id="category-transactions" class="transaction-list"></ul>
+            <button id="show-category-rows" class="subtle" type="button" hidden>Show more transactions</button>
+          </div>
         </section>
         <button id="open-review" type="button" class="subtle" aria-haspopup="dialog" disabled>Charges pending review <span id="review-count">0</span> · <strong id="review-amount">€0.00</strong></button>
       </section>
@@ -111,10 +119,24 @@
     </section>
   </main>
 
+  <dialog id="workspace-dialog" aria-labelledby="workspace-title">
+    <h2 id="workspace-title">New workspace</h2>
+    <p>Use a separate workspace for each bank account.</p>
+    <form id="workspace-form">
+      <label class="field-label" for="workspace-name">Workspace name</label>
+      <input id="workspace-name" maxlength="48" required placeholder="e.g. Savings">
+      <p id="workspace-status" role="status" aria-live="polite"></p>
+      <div class="dialog-actions">
+        <button type="button" data-close="workspace-dialog">Cancel</button>
+        <button id="create-workspace" type="submit" class="primary">Create workspace</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="connect-dialog" aria-labelledby="connect-title">
     <h2 id="connect-title">Connect your bank</h2>
     <section id="bank-setup" hidden>
-      <p>Register your own Enable Banking application. BankExpenses creates the signing key and stores it encrypted in your workspace.</p>
+      <p>Register your own Enable Banking application. BankExpenses creates the signing key and stores it encrypted for your sign-in.</p>
       <ol class="connect-steps">
         <li>Create your public certificate below and open <a href="https://enablebanking.com/cp/applications" target="_blank" rel="noopener noreferrer">your Enable Banking Control Panel</a>.</li>
         <li>Choose <strong>Production</strong> and <strong>Generate outside the browser and import public certificate</strong>. Copy the certificate into a plain-text file named <code>bankexpenses.crt</code> and select it in Enable Banking.</li>
