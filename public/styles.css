@@ -108,6 +108,8 @@ button.trend-segment:not(:disabled):hover{background:var(--segment-color);filter
 .trend-month{color:var(--text);font-size:.72rem;font-weight:600;white-space:nowrap;background:transparent;border:0;min-height:1.35rem;padding:0 .16rem}
 .trend-month:not(:disabled):hover{background:transparent;text-decoration:underline;text-underline-offset:.16em}
 .trend-month:focus-visible{outline:none;text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:.16em}
+.trend-visibility{display:inline-flex;align-items:center;gap:.45rem;margin-top:.4rem;font-size:.88rem;cursor:pointer}
+.trend-visibility input{width:1rem;height:1rem;min-height:0;margin:0;accent-color:var(--accent)}
 .trend-legend{display:flex;flex-wrap:wrap;gap:.35rem .85rem;margin:.75rem 0 .4rem;padding:0;list-style:none}
 .trend-key{display:flex;align-items:center;font-size:.82rem;border:1px solid var(--line);border-radius:.5rem;transition:background-color .16s ease,border-color .16s ease}
 .trend-key.muted{background:#eef0ef;color:var(--soft)}

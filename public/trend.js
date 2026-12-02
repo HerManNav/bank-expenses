@@ -64,7 +64,7 @@ export function highlightTrendMonth(columns, selectedMonth) {
   }
 }
 
-export function renderTrend(view, summary, {onMonth, onDrill, onToggle, selectedMonth, subgroup, showAverage}) {
+export function renderTrend(view, summary, {onMonth, onDrill, onToggle, selectedMonth, subgroup, showAverage, hideExcluded}) {
   const {points, legend, totals, average, monthCount} = summary;
   const {period, columns, scale, legendNode, scroller, details, averageNote} = view;
   const firstRender = columns.childElementCount === 0;
@@ -73,7 +73,9 @@ export function renderTrend(view, summary, {onMonth, onDrill, onToggle, selected
   const start = fullMonth.format(monthDate(points[0].month));
   const end = fullMonth.format(monthDate(points.at(-1).month));
   period.textContent = `${start} to ${end}`;
-  const displayedCents = ({groups, cash}) => cash + (groups?.reduce((sum, item) => sum + item.excludedCents, 0) ?? 0);
+  const displayedCents = ({groups, cash}) => hideExcluded ? cash :
+    cash + (groups?.reduce((sum, item) => sum + item.excludedCents, 0) ?? 0);
+  const segmentModes = hideExcluded ? [false] : [false, true];
   const {step, intervals, upper} = trendScale(Math.max(...points.map(displayedCents)));
   columns.style.setProperty('--trend-grid-step', `${100 / intervals}%`);
   scale.replaceChildren(...Array.from({length: intervals + 1}, (_, index) =>
@@ -121,7 +123,7 @@ export function renderTrend(view, summary, {onMonth, onDrill, onToggle, selected
     if (groups) {
       const displayed = displayedCents(point);
       stack.style.height = displayed ? `${100 * displayed / upper}%` : '2px';
-      for (const muted of [false, true]) {
+      for (const muted of segmentModes) {
         for (const name of legend) {
           const group = groups.find(item => item.name === name);
           const cents = muted ? group?.excludedCents : group?.cents;

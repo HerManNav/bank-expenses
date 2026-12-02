@@ -16,7 +16,8 @@ const categoryOptions = Map.groupBy([...DEFAULT_RULES].sort((a, b) =>
   a.group.localeCompare(b.group) || a.category.localeCompare(b.category)), rule => rule.group);
 const monthRequests = new Map();
 const donut = byId('donut');
-const defaultView = {month: '', tag: '', group: undefined, category: undefined, selectedCategory: undefined, excluded: [], average: true};
+const defaultView = {month: '', tag: '', group: undefined, category: undefined, selectedCategory: undefined,
+  excluded: [], hideExcluded: false, average: true};
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const workspaceId = new URLSearchParams(location.search).get('workspace') ?? '';
 history.scrollRestoration = 'manual';
@@ -80,6 +81,7 @@ function updateButtons() {
   byId('copy-callback').disabled = !state;
   byId('month').disabled = busy || !state?.months.length;
   byId('tag-filter').disabled = busy || byId('tag-filter').options.length < 2;
+  byId('trend-hide-excluded').disabled = busy;
   for (const control of byId('review-rows').querySelectorAll('button, select')) control.disabled = busy;
 }
 
@@ -224,25 +226,26 @@ function toggleTrendSegment(name, include) {
 }
 
 function adjacentTrendMonth(step) {
-  if (!trendData) return;
-  const {months, reports} = trendData;
+  if (!state) return;
+  const months = trendData?.months ?? lastTwelveMonths();
   const current = chartView.month;
-  return step < 0 ? months.findLast(month => month < current && reports.has(month)) :
-    months.find(month => month > current && reports.has(month));
+  return step < 0 ? months.findLast(month => month < current && state.months.includes(month)) :
+    months.find(month => month > current && state.months.includes(month));
 }
 
-function selectTrendMonth(month, control) {
+function selectTrendMonth(month, control, source = 'trend') {
   if (!month || month === chartView.month) return;
+  const focus = source === 'trend' ? () => control && !control.disabled ? control :
+    byId('trend-columns').querySelector(`button[data-month="${month}"]`) : undefined;
   navigateCharts({...chartView, month}, {
-    source: 'trend',
-    focus: () => control && !control.disabled ? control : byId('trend-columns').querySelector(`button[data-month="${month}"]`),
+    source, focus,
   });
 }
 
 function renderTrendView() {
   if (!trendData) return;
   const {months, reports} = trendData;
-  const {group, category, month, average} = chartView;
+  const {group, category, month, average, hideExcluded} = chartView;
   byId('trend-title').textContent = category ?? group ?? 'Spending over the last 12 months';
   const back = byId('trend-back');
   back.hidden = !group;
@@ -251,11 +254,12 @@ function renderTrendView() {
   byId('trend-next-month').disabled = !adjacentTrendMonth(1);
   byId('trend-average').disabled = false;
   byId('trend-average').setAttribute('aria-pressed', String(average));
+  byId('trend-hide-excluded').checked = hideExcluded;
   renderTrend({period: byId('trend-period'), details: byId('trend-details'), columns: byId('trend-columns'),
     scale: byId('trend-scale'), scroller: byId('trend-scroll'), legendNode: byId('trend-legend'),
     averageNote: byId('trend-average-note')}, summarizeTrend(months, reports, chartView), {
     onMonth: selectTrendMonth, selectedMonth: month,
-    subgroup: Boolean(group), showAverage: average,
+    subgroup: Boolean(group), showAverage: average, hideExcluded,
     onDrill: category ? null : name => selectSegment(name, 'trend'),
     onToggle: toggleTrendSegment,
   });
@@ -823,14 +827,23 @@ byId('trend-back').addEventListener('click', () => drillUp('trend'));
 for (const [step, id] of [[-1, 'trend-previous-month'], [1, 'trend-next-month']]) {
   byId(id).addEventListener('click', event => selectTrendMonth(adjacentTrendMonth(step), event.currentTarget));
 }
-byId('trend-panel').addEventListener('keydown', event => {
-  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+document.addEventListener('keydown', event => {
   if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+  if (busy || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const target = event.target;
+  if (!(target instanceof HTMLElement) || target.isContentEditable ||
+      target.closest('select, textarea, input:not([type=checkbox])') || document.querySelector('dialog[open]')) return;
+  const month = adjacentTrendMonth(event.key === 'ArrowLeft' ? -1 : 1);
+  if (!month) return;
   event.preventDefault();
-  selectTrendMonth(adjacentTrendMonth(event.key === 'ArrowLeft' ? -1 : 1), event.target.closest('.trend-month-buttons button'));
+  const source = byId('trend-panel').contains(target) ? 'trend' : 'pie';
+  selectTrendMonth(month, target.closest('.trend-month-buttons button'), source);
 });
 byId('trend-average').addEventListener('click', () => {
   navigateCharts({...chartView, average: !chartView.average}, {source: 'trend'});
+});
+byId('trend-hide-excluded').addEventListener('change', event => {
+  navigateCharts({...chartView, hideExcluded: event.currentTarget.checked}, {source: 'trend'});
 });
 const reviewDialog = byId('review-dialog');
 let pressedReviewBackdrop = false;
