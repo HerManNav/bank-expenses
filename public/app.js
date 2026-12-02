@@ -270,7 +270,6 @@ function render() {
   renderChart();
   const {needsReview, reviewTotal, categorizedTotal} = report;
   byId('review-count').textContent = needsReview.length;
-  byId('review-count').hidden = !needsReview.length;
   byId('review-summary-status').textContent = needsReview.length
     ? `${needsReview.length} uncategorized ${needsReview.length === 1 ? 'charge' : 'charges'} · ${amount(reviewTotal)}`
     : 'No charges need categorizing this month.';
@@ -378,12 +377,31 @@ byId('all-groups').addEventListener('click', () => {
   [...byId('chart-legend').querySelectorAll('button')].find(button => button.dataset.name === previous)?.focus();
 });
 byId('show-category-rows').addEventListener('click', () => { categoryLimit += pageSize; renderChart(); });
+const reviewDialog = byId('review-dialog');
+let pressedReviewBackdrop = false;
+
+function onReviewBackdrop(event) {
+  if (event.target !== reviewDialog) return false;
+  const {left, top, right, bottom} = reviewDialog.getBoundingClientRect();
+  return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
+}
+
+reviewDialog.addEventListener('pointerdown', event => {
+  pressedReviewBackdrop = event.isPrimary && event.button === 0 && onReviewBackdrop(event);
+});
+reviewDialog.addEventListener('pointercancel', () => { pressedReviewBackdrop = false; });
+reviewDialog.addEventListener('click', event => {
+  const dismiss = pressedReviewBackdrop && onReviewBackdrop(event);
+  pressedReviewBackdrop = false;
+  if (dismiss) reviewDialog.close();
+});
 byId('open-review').addEventListener('click', () => {
+  pressedReviewBackdrop = false;
   reviewLimit = pageSize;
   byId('review-filter').value = 'all';
   show('', false, 'review-status');
   renderReview();
-  byId('review-dialog').showModal();
+  reviewDialog.showModal();
 });
 byId('review-filter').addEventListener('change', () => { reviewLimit = pageSize; renderReview(); });
 byId('show-review-rows').addEventListener('click', () => { reviewLimit += pageSize; renderReview(); });
