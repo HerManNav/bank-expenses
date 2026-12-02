@@ -14,7 +14,7 @@ export function workspace(db, key, userId = 'owner') {
 
   return {
     owner,
-    callbackPath: owner ? '/auth/callback' : `/auth/local/${userId}`,
+    callbackPath: owner ? '/auth/callback' : `/auth/bank/${userId}`,
     read: (name, fallback) => readVault(db, key, vaultName(name), fallback),
     write: (name, value) => writeVault(db, key, vaultName(name), value),
     clear: name => db.prepare('DELETE FROM vault WHERE name = ?').bind(vaultName(name)).run(),
@@ -41,7 +41,7 @@ export function workspace(db, key, userId = 'owner') {
         .bind(payload, slot, id, token).run();
       if (!result.meta.changes) throw new AppError('The review window ended. Reload the page and try again.');
     },
-    async commit(months, token, lastSync, day, status, connection) {
+    async commit(months, token, lastSync, day, status) {
       const writes = await Promise.all([...months].map(async ([month, entries]) => {
         const slot = monthKey(month);
         if (!entries.size) return db.prepare(`DELETE FROM months WHERE month = ? AND ${activeLease}`).bind(slot, id, token);
@@ -49,12 +49,6 @@ export function workspace(db, key, userId = 'owner') {
         return db.prepare(`INSERT INTO months SELECT ?, ? WHERE ${activeLease}
           ON CONFLICT(month) DO UPDATE SET payload = excluded.payload`).bind(slot, payload, id, token);
       }));
-      if (connection) {
-        const name = vaultName('connection');
-        const payload = await seal(key, `vault:${name}`, connection);
-        writes.push(db.prepare(`INSERT INTO vault SELECT ?, ? WHERE ${activeLease}
-          ON CONFLICT(name) DO UPDATE SET payload = excluded.payload`).bind(name, payload, id, token));
-      }
       const results = await db.batch([...writes, db.prepare(
         `UPDATE ${table} SET last_sync = ?, last_day = ?, status = ? WHERE id = ? AND lease = ?`,
       ).bind(lastSync, day, status, id, token)]);

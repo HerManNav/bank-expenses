@@ -6,11 +6,13 @@ const encoder = new TextEncoder();
 const scopeError = 'Use a Production Enable Banking app with Account Information (AIS) only.';
 const endpoint = /^\/accounts\/[0-9a-f-]{36}\/transactions$/;
 const bankName = /^ING(?: (?:Bank|Direct))?$/i;
-const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+export const applicationIdPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const encode = data => data.toBase64({alphabet: 'base64url', omitPadding: true});
 
+export const sameBank = (name, selected) => name === selected || selected === 'ING' && bankName.test(name);
+
 export async function banking(env, redirectUrl = `${env.APP_ORIGIN}/auth/callback`) {
-  if (!uuid.test(env.ENABLE_BANKING_APP_ID ?? '')) throw new AppError('Set the Enable Banking application ID first.');
+  if (!applicationIdPattern.test(env.ENABLE_BANKING_APP_ID ?? '')) throw new AppError('Set the Enable Banking application ID first.');
   const pem = env.ENABLE_BANKING_PRIVATE_KEY ?? '';
   if (!pem.trim().startsWith('-----BEGIN PRIVATE KEY-----')) throw new AppError('Set the Enable Banking PKCS#8 private key as a Worker secret.');
   const key = await crypto.subtle.importKey('pkcs8', Uint8Array.fromBase64(pem.replace(/-----[^-]+-----|\s/g, '')),
@@ -44,27 +46,35 @@ export async function banking(env, redirectUrl = `${env.APP_ORIGIN}/auth/callbac
     if (response.status >= 300 && response.status < 400) throw new AppError('Enable Banking returned an unexpected redirect. Try again later.');
     const data = await limitedJson(response, 512_000);
     if (response.ok && data && typeof data === 'object' && !Array.isArray(data)) return data;
-    if (['EXPIRED_SESSION', 'REVOKED_SESSION', 'CLOSED_SESSION'].includes(data?.error)) throw new AppError('Renew your ING read-only approval.');
-    if (response.status === 429 || data?.error === 'ASPSP_RATE_LIMIT_EXCEEDED') throw new AppError('ING rate limited the request. Try again later.');
+    if (['EXPIRED_SESSION', 'REVOKED_SESSION', 'CLOSED_SESSION'].includes(data?.error)) throw new AppError('Renew your bank’s read-only approval.');
+    if (response.status === 429 || data?.error === 'ASPSP_RATE_LIMIT_EXCEEDED') throw new AppError('Your bank rate limited the request. Try again later.');
     throw new AppError(`Enable Banking returned HTTP ${response.status}. Check the app and consent in its Control Panel.`);
   }
 
   async function check() {
     const app = await request('GET', '/application');
-    if (app.environment !== 'PRODUCTION' || app.active !== true || JSON.stringify(app.services) !== '["AIS"]') throw new AppError(scopeError);
+    if (app.environment !== 'PRODUCTION' || JSON.stringify(app.services) !== '["AIS"]') throw new AppError(scopeError);
+    if (app.active !== true) throw new AppError('Activate your application by linking your own bank account in Enable Banking first.');
     if (JSON.stringify(app.redirect_urls) !== JSON.stringify([redirectUrl]))
-      throw new AppError('Register only the exact callback URL shown in Connect ING.');
+      throw new AppError('Register only the exact redirect URL shown in Connect bank.');
+  }
+
+  async function banks() {
+    const {aspsps} = await request('GET', '/aspsps', {country: 'ES', psu_type: 'personal', service: 'AIS'});
+    if (!Array.isArray(aspsps)) throw new AppError('Enable Banking returned an invalid bank list.');
+    return aspsps.filter(bank => bank?.country === 'ES' && Array.isArray(bank.psu_types) && bank.psu_types.includes('personal') &&
+      typeof bank.name === 'string' && bank.name.length > 0 && bank.name.length <= 160 &&
+      Number.isSafeInteger(bank.maximum_consent_validity) && bank.maximum_consent_validity > 0);
   }
 
   return {
     check,
-    async start(state, extendedHistory = true) {
-      const {aspsps} = await request('GET', '/aspsps', {country: 'ES', psu_type: 'personal', service: 'AIS'});
-      const options = aspsps.filter(bank => bank.country === 'ES' && bank.psu_types.includes('personal') && bankName.test(bank.name));
-      if (options.length !== 1) throw new AppError('The provider did not return a unique personal ING Spain connection.');
-      const bank = options[0];
+    async banks() { return [...new Set((await banks()).map(bank => bank.name))].sort((a, b) => a.localeCompare(b, 'es')); },
+    async start(state, extendedHistory = true, selected = 'ING') {
+      const options = await banks();
+      const bank = options.find(bank => bank.name === selected) ?? options.find(bank => sameBank(bank.name, selected));
+      if (!bank) throw new AppError('Choose an available Spanish bank from the list.');
       const duration = Math.min(bank.maximum_consent_validity, 180 * 86400);
-      if (!Number.isSafeInteger(duration) || duration <= 0) throw new AppError('ING did not offer a valid consent period.');
       const {url} = await request('POST', '/auth', null, {
         aspsp: {name: bank.name, country: 'ES'}, psu_type: 'personal', state,
         redirect_url: redirectUrl, access: {
@@ -80,18 +90,28 @@ export async function banking(env, redirectUrl = `${env.APP_ORIGIN}/auth/callbac
     async finish(code, bank, previous) {
       const session = await request('POST', '/sessions', null, {code});
       if (session.aspsp?.name !== bank || session.aspsp?.country !== 'ES' || session.psu_type !== 'personal' || session.access?.transactions === false)
-        throw new AppError('The approved session does not match the ING Spain account information request.');
-      const accounts = session.accounts.filter(account => !previous || account.identification_hash === previous.account);
-      if (accounts.length !== 1) throw new AppError('Approve only your original personal ING spending account.');
-      const account = accounts[0];
-      if (!account.identification_hash || !uuid.test(account.uid) || account.usage === 'ORGA' || ![null, undefined, 'EUR', 'XXX'].includes(account.currency))
-        throw new AppError('ING did not make a personal EUR spending account available.');
-      const expiry = Date.parse(session.access.valid_until);
-      if (!Number.isFinite(expiry) || expiry <= Date.now()) throw new AppError('The approved session is expired. Connect ING again.');
-      return {account: account.identification_hash, uid: account.uid, expires: new Date(expiry).toISOString()};
+        throw new AppError('The approved session does not match the selected Spanish bank.');
+      const expiry = Date.parse(session.access?.valid_until);
+      if (!Number.isFinite(expiry) || expiry <= Date.now()) throw new AppError('The approved session is expired. Connect your bank again.');
+      if (!Array.isArray(session.accounts)) throw new AppError('Enable Banking returned an invalid account list.');
+      const accounts = session.accounts.filter(account => typeof account?.identification_hash === 'string' &&
+        account.identification_hash && applicationIdPattern.test(account.uid ?? '') &&
+        account.usage !== 'ORGA' && [null, undefined, 'EUR', 'XXX'].includes(account.currency) &&
+        (!previous || account.identification_hash === previous.account ||
+          Array.isArray(account.identification_hashes) && account.identification_hashes.includes(previous.account)));
+      const unique = [...new Map(accounts.map(account => [account.identification_hash, account])).values()];
+      if (!unique.length) throw new AppError(previous ? 'Select the bank account already linked to this workspace.' :
+        'The bank returned no eligible personal EUR accounts.');
+      if (unique.length > 20 || (previous && unique.length !== 1)) throw new AppError('Approve only the spending account you want to use.');
+      return unique.map((account, index) => {
+        const iban = account.account_id?.iban;
+        const lastFour = typeof iban === 'string' ? /\d{4}$/.exec(iban)?.[0] : null;
+        return {connection: {account: previous?.account ?? account.identification_hash, uid: account.uid, bank,
+          expires: new Date(expiry).toISOString()}, label: lastFour ? `Account ending in ${lastFour}` : `Account ${index + 1}`};
+      });
     },
     async *pages(uid, from, until) {
-      if (!uuid.test(uid)) throw new AppError('Reconnect ING to restore access.');
+      if (!applicationIdPattern.test(uid ?? '')) throw new AppError('Connect your bank again to restore access.');
       const query = {transaction_status: 'BOOK', date_from: from};
       if (until) query.date_to = until;
       else query.strategy = 'longest';

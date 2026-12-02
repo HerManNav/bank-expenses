@@ -12,17 +12,17 @@
     <header class="top">
       <div>
         <h1>BankExpenses</h1>
-        <p>Personal spending from ING Spain</p>
+        <p>Personal spending from Spanish banks</p>
       </div>
       <div class="top-actions">
-        <button id="open-connect">Connect ING</button>
+        <button id="open-connect">Connect bank</button>
         <button id="open-invite" type="button" hidden>Invite someone</button>
         <button id="sign-out">Sign out</button>
       </div>
     </header>
 
     <section class="metrics" aria-label="Bank sync status">
-      <div class="metric"><span>ING connection</span><strong id="connection">Loading…</strong></div>
+      <div class="metric"><span>Bank connection</span><strong id="connection">Loading…</strong></div>
       <div class="metric"><span>Last bank sync</span><strong id="last-sync">Loading…</strong></div>
     </section>
 
@@ -87,25 +87,55 @@
   </main>
 
   <dialog id="connect-dialog" aria-labelledby="connect-title">
-    <h2 id="connect-title">Connect your ING account</h2>
-    <ol class="connect-steps">
-      <li><strong>Open ING approval.</strong> Enable Banking opens the official ING sign-in.</li>
-      <li><strong>Approve read-only access.</strong> Select your personal EUR spending account and confirm in ING.</li>
-      <li><strong>Return to your dashboard.</strong> BankExpenses imports up to 12 months of available transactions. ING may ask for an extra confirmation for older history.</li>
-    </ol>
-    <details class="connection-setup">
-      <summary>Enable Banking setup details</summary>
-      <p>For a new deployment, create an account-information application and link your ING account in Enable Banking.</p>
-      <a href="https://enablebanking.com/cp/applications" target="_blank" rel="noopener noreferrer">Open Enable Banking Control Panel</a>
+    <h2 id="connect-title">Connect your bank</h2>
+    <section id="bank-setup" hidden>
+      <p>Register your own Enable Banking application. BankExpenses creates the signing key and stores it encrypted in your workspace.</p>
+      <ol class="connect-steps">
+        <li>Create your public certificate below and open <a href="https://enablebanking.com/cp/applications" target="_blank" rel="noopener noreferrer">your Enable Banking Control Panel</a>.</li>
+        <li>Choose <strong>Production</strong> and <strong>Generate outside the browser and import public certificate</strong>. Copy the certificate into a plain-text file named <code>bankexpenses.crt</code> and select it in Enable Banking.</li>
+        <li>Register the exact redirect URL shown below. Use <strong>Account Information (AIS)</strong> only and activate the application by linking your own account.</li>
+        <li>Paste the application ID shown by Enable Banking, then choose your bank.</li>
+      </ol>
+      <button id="prepare-certificate" type="button">Create public certificate</button>
+      <div id="certificate-fields" hidden>
+        <label class="field-label" for="public-certificate">Public certificate</label>
+        <textarea id="public-certificate" rows="4" readonly spellcheck="false"></textarea>
+        <button id="copy-certificate" type="button">Copy certificate</button>
+      </div>
+      <label class="field-label" for="application-id">Enable Banking application ID</label>
+      <div class="field-row"><input id="application-id" maxlength="36" autocomplete="off" spellcheck="false"><button id="save-application" type="button" class="primary">Save application ID</button></div>
+    </section>
+    <section id="bank-choice" hidden>
+      <p>Choose your bank and approve read-only access on its website. BankExpenses imports up to 12 months of available transactions when you return.</p>
+      <label class="field-label" for="bank-name">Bank</label>
+      <select id="bank-name"><option value="">Choose a Spanish bank</option></select>
+    </section>
+    <details id="connection-details" class="connection-setup">
+      <summary>Enable Banking registration details</summary>
       <label for="callback" class="field-label">Allowed redirect URL</label>
       <div class="field-row"><input id="callback" readonly><button id="copy-callback" type="button">Copy</button></div>
+      <p>Use your own data-protection email. If the registration form asks for privacy and terms links, use the app’s privacy and personal-use page.</p>
+      <div class="field-row"><input id="privacy-url" readonly aria-label="Privacy and personal-use URL"><button id="copy-privacy" type="button">Copy</button></div>
     </details>
     <p id="connect-status" role="status" aria-live="polite"></p>
     <div class="dialog-actions">
       <button data-close="connect-dialog">Close</button>
-      <button id="authorize" class="primary" disabled>Open ING approval</button>
+      <button id="authorize" class="primary" disabled>Open bank approval</button>
     </div>
   </dialog>
+
+  <dialog id="bank-account-dialog" aria-labelledby="bank-account-title">
+    <h2 id="bank-account-title">Choose your spending account</h2>
+    <p>Your bank shared more than one eligible account. Choose the account you want to use in this workspace.</p>
+    <label class="field-label" for="bank-account">Account</label>
+    <select id="bank-account"><option value="">Choose an account</option></select>
+    <p id="bank-account-status" role="status" aria-live="polite"></p>
+    <div class="dialog-actions">
+      <button data-close="bank-account-dialog">Close</button>
+      <button id="confirm-bank-account" class="primary" disabled>Import this account</button>
+    </div>
+  </dialog>
+
   <dialog id="review-dialog" class="review-dialog" aria-labelledby="review-title">
     <header class="review-heading">
       <div>
@@ -143,27 +173,5 @@
     </div>
   </dialog>
 
-  <dialog id="connector-dialog" aria-labelledby="connector-title">
-    <h2 id="connector-title">Sync ING from your computer</h2>
-    <details id="connector-setup" class="connection-setup">
-      <summary>First-time setup</summary>
-      <ol class="connect-steps">
-        <li>Create a restricted Production application in <a href="https://enablebanking.com/cp/applications" target="_blank" rel="noopener noreferrer">your Enable Banking Control Panel</a>. Select Account Information (AIS), generate a key, and save the private key file on this computer.</li>
-        <li>Register the redirect URL below and activate the application by linking your own personal ING account.</li>
-        <li>Install <a href="https://nodejs.org/en/download" target="_blank" rel="noopener noreferrer">Node.js 24 or later</a> and <a href="/bank-connector.mjs" download>download the BankExpenses connector</a>.</li>
-      </ol>
-      <label class="field-label" for="connector-callback">Allowed redirect URL</label>
-      <div class="field-row"><input id="connector-callback" readonly><button id="copy-connector-callback" type="button">Copy</button></div>
-    </details>
-    <p>Run <code>node bank-connector.mjs</code> from the download folder and paste the sync code below. The connector guides you through ING approval on the first run. Your Enable Banking private key stays on your computer.</p>
-    <label class="field-label" for="connector-code">Sync code</label>
-    <div class="field-row"><input id="connector-code" readonly><button id="copy-connector-code" type="button" disabled>Copy</button></div>
-    <p id="connector-status" role="status" aria-live="polite"></p>
-    <div class="dialog-actions">
-      <button data-close="connector-dialog">Close</button>
-      <button id="reload-connector" type="button">Check import</button>
-      <button id="generate-connector" class="primary" type="button">Get sync code</button>
-    </div>
-  </dialog>
 </body>
 </html>

@@ -10,7 +10,6 @@
     "node": ">=24"
   },
   "devDependencies": {
-    "esbuild": "0.28.2",
     "wrangler": "4.169.1"
   },
   "overrides": {
@@ -19,6 +18,8 @@
     }
   },
   "dependencies": {
-    "@simplewebauthn/server": "14.1.0"
+    "@peculiar/x509": "2.2.0",
+    "@simplewebauthn/server": "14.1.0",
+    "reflect-metadata": "0.2.2"
   }
 }

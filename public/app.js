@@ -41,15 +41,15 @@ async function request(path, data) {
 
 function updateButtons() {
   const approved = state?.expires && Date.parse(state.expires) > Date.now();
-  byId('sync').disabled = busy || !(state?.connector || approved);
+  byId('sync').disabled = busy || !approved;
   byId('open-connect').disabled = busy || !state;
   byId('open-review').disabled = busy || !currentRecords.length;
   byId('download').disabled = busy || !state?.lastSync;
-  byId('refresh-history').hidden = Boolean(state?.connector);
   byId('refresh-history').disabled = busy || !approved;
-  for (const id of ['generate-invite', 'generate-connector', 'reload-connector']) byId(id).disabled = busy;
+  for (const id of ['generate-invite', 'prepare-certificate', 'save-application']) byId(id).disabled = busy;
   byId('review-filter').disabled = busy || !currentRecords.length;
-  byId('authorize').disabled = busy || !state;
+  byId('authorize').disabled = busy || !state?.bankReady || !byId('bank-name').value;
+  byId('confirm-bank-account').disabled = busy || !state?.selection || !byId('bank-account').value;
   byId('copy-callback').disabled = !state;
   byId('month').disabled = busy || !state?.months.length;
   for (const control of byId('review-rows').querySelectorAll('button, select')) control.disabled = busy;
@@ -61,10 +61,11 @@ async function load() {
   const savedMonth = selector.value;
   state = await request('/api/status');
   byId('connection').textContent = state.expires ? Date.parse(state.expires) > Date.now()
-    ? `Approved until ${localDate.format(new Date(state.expires))}` : 'Renew approval' : 'Ready to connect';
+    ? `${state.bank} approved until ${localDate.format(new Date(state.expires))}` : 'Renew approval' : 'Ready to connect';
   byId('last-sync').textContent = state.lastSync ? localTime.format(new Date(state.lastSync)) : 'No sync yet';
-  byId('open-invite').hidden = state.connector;
-  byId('callback').value = byId('connector-callback').value = state.callback;
+  byId('open-invite').hidden = !state.owner;
+  byId('callback').value = state.callback;
+  byId('privacy-url').value = `${location.origin}/privacy.html`;
   selector.replaceChildren();
   if (!state.months.length) selector.add(new Option('No months available', ''));
   for (const month of state.months) selector.add(new Option(monthFormat.format(new Date(`${month}-01T00:00:00Z`)), month));
@@ -274,7 +275,7 @@ function render() {
     ? `${needsReview.length} uncategorized ${needsReview.length === 1 ? 'charge' : 'charges'} · ${amount(reviewTotal)}`
     : 'No charges need categorizing this month.';
   byId('empty').hidden = categorizedTotal > 0;
-  byId('empty').textContent = state.lastSync ? 'No categorized spending to show for this month.' : 'Connect ING and run your first sync to see your spending.';
+  byId('empty').textContent = state.lastSync ? 'No categorized spending to show for this month.' : 'Connect your bank to see your spending.';
   byId('transferred').textContent = report.internalTotal ? `${amount(report.internalTotal)} in internal transfers excluded.` : '';
   const pendingTransfers = needsReview.reduce((total, item) => item.possible ? total - item.cents : total, 0);
   byId('pending-transfers').textContent = pendingTransfers
@@ -307,25 +308,44 @@ async function work(loading, operation, target = 'status') {
 }
 
 for (const button of document.querySelectorAll('[data-close]')) button.addEventListener('click', () => byId(button.dataset.close).close());
-function openConnector(setup = false) {
-  byId('connector-setup').open = setup || !state.expires;
-  byId('connector-code').value = '';
-  byId('copy-connector-code').disabled = true;
-  show('', false, 'connector-status');
-  byId('connector-dialog').showModal();
+async function loadBankOptions() {
+  const select = byId('bank-name');
+  select.replaceChildren(new Option('Choose a Spanish bank', ''));
+  const {banks} = await request('/api/banks');
+  for (const bank of banks) select.add(new Option(bank, bank));
+  if (banks.length === 1) select.value = banks[0];
+  if (!banks.length) show('No Spanish bank is available for this application right now.', true, 'connect-status');
+}
+
+function showAccountSelection() {
+  const select = byId('bank-account');
+  select.replaceChildren(new Option('Choose an account', ''));
+  for (const [index, label] of state.selection.labels.entries()) select.add(new Option(label, String(index)));
+  show('', false, 'bank-account-status');
+  updateButtons();
+  byId('bank-account-dialog').showModal();
 }
 
 byId('open-connect').addEventListener('click', () => {
-  if (state.connector) openConnector(true);
-  else { show('', false, 'connect-status'); byId('connect-dialog').showModal(); }
+  if (state.selection) { showAccountSelection(); return; }
+  byId('bank-setup').hidden = state.bankReady;
+  byId('bank-choice').hidden = !state.bankReady;
+  byId('authorize').hidden = !state.bankReady;
+  byId('connection-details').open = !state.bankReady;
+  show('', false, 'connect-status');
+  byId('connect-dialog').showModal();
+  if (state.bankReady) work('Loading Spanish banks…', async () => {
+    show('', false, 'connect-status');
+    await loadBankOptions();
+  }, 'connect-status');
 });
 byId('sign-out').addEventListener('click', () => work('Signing out…', async () => {
   const response = await fetch('/auth/passkey/logout', {method: 'POST'});
   if (!response.ok) throw new Error('BankExpenses could not finish signing out. Try again.');
   location.replace('/');
 }));
-byId('authorize').addEventListener('click', () => work('Opening ING approval…', async () => {
-  const {url} = await request('/api/connect', {});
+byId('authorize').addEventListener('click', () => work('Opening bank approval…', async () => {
+  const {url} = await request('/api/connect', {bank: byId('bank-name').value});
   window.location.assign(url);
 }, 'connect-status'));
 async function copyField(field, target, label) {
@@ -334,8 +354,8 @@ async function copyField(field, target, label) {
   catch { input.select(); show(`Copy the selected ${label.toLowerCase()}.`, false, target); }
 }
 byId('copy-callback').addEventListener('click', () => copyField('callback', 'connect-status', 'Redirect URL'));
-byId('copy-connector-callback').addEventListener('click', () => copyField('connector-callback', 'connector-status', 'Redirect URL'));
-byId('copy-connector-code').addEventListener('click', () => copyField('connector-code', 'connector-status', 'Sync code'));
+byId('copy-privacy').addEventListener('click', () => copyField('privacy-url', 'connect-status', 'Privacy URL'));
+byId('copy-certificate').addEventListener('click', () => copyField('public-certificate', 'connect-status', 'Public certificate'));
 byId('copy-invite').addEventListener('click', () => copyField('invite-link', 'invite-status', 'Invitation link'));
 byId('open-invite').addEventListener('click', () => {
   byId('invite-link').value = '';
@@ -349,21 +369,30 @@ byId('generate-invite').addEventListener('click', () => work('Creating an invita
   byId('copy-invite').disabled = false;
   show('Send this link privately to the person you want to invite.', false, 'invite-status');
 }, 'invite-status'));
-byId('generate-connector').addEventListener('click', () => work('Preparing a sync code…', async () => {
-  const {code} = await request('/api/connector-grant', {});
-  byId('connector-code').value = code;
-  byId('copy-connector-code').disabled = false;
-  byId('sync').textContent = 'Waiting for connector…';
-  show('Use this code once in the connector within 20 minutes.', false, 'connector-status');
-}, 'connector-status'));
-byId('reload-connector').addEventListener('click', () => work('Checking the import…', async () => {
-  const previous = state.lastSync;
-  await load();
-  const completed = previous !== state.lastSync;
-  if (completed) byId('sync').textContent = 'Sync now';
-  show(completed ? state.status : 'Waiting for the connector to finish.', false, 'connector-status');
-}, 'connector-status'));
-byId('connector-dialog').addEventListener('close', () => { byId('sync').textContent = 'Sync now'; });
+byId('prepare-certificate').addEventListener('click', () => work('Creating your public certificate…', async () => {
+  const {certificate} = await request('/api/bank-certificate', {});
+  byId('public-certificate').value = certificate;
+  byId('certificate-fields').hidden = false;
+  show('Copy this public certificate for your Enable Banking application.', false, 'connect-status');
+}, 'connect-status'));
+byId('save-application').addEventListener('click', () => work('Checking your Enable Banking application…', async () => {
+  const {ready} = await request('/api/bank-application', {applicationId: byId('application-id').value.trim()});
+  state.bankReady = ready;
+  byId('bank-setup').hidden = true;
+  byId('bank-choice').hidden = false;
+  byId('authorize').hidden = false;
+  byId('connection-details').open = false;
+  show('', false, 'connect-status');
+  await loadBankOptions();
+}, 'connect-status'));
+byId('bank-name').addEventListener('change', updateButtons);
+byId('bank-account').addEventListener('change', updateButtons);
+byId('confirm-bank-account').addEventListener('click', () => work('Saving this account…', async () => {
+  const {extendedHistory} = await request('/api/bank-account', {
+    index: Number(byId('bank-account').value), nonce: state.selection.nonce,
+  });
+  location.replace(extendedHistory ? '/?approval=history' : '/?approval=connected');
+}, 'bank-account-status'));
 byId('month').addEventListener('change', event => chooseMonth(event.currentTarget.value));
 byId('tag-filter').addEventListener('change', () => {
   chartGroup = chartCategory = undefined;
@@ -405,7 +434,7 @@ byId('open-review').addEventListener('click', () => {
 });
 byId('review-filter').addEventListener('change', () => { reviewLimit = pageSize; renderReview(); });
 byId('show-review-rows').addEventListener('click', () => { reviewLimit += pageSize; renderReview(); });
-byId('refresh-history').addEventListener('click', () => work('Refreshing recent history from ING…', async () => {
+byId('refresh-history').addEventListener('click', () => work('Refreshing recent bank history…', async () => {
   const result = await request('/api/sync', {refreshHistory: true});
   await load();
   show(result.message, false, 'review-status');
@@ -423,10 +452,7 @@ async function syncFromBank(options = {}) {
     button.removeAttribute('aria-busy');
   }
 }
-byId('sync').addEventListener('click', () => {
-  if (state.connector) { openConnector(); return; }
-  return work('', () => syncFromBank());
-});
+byId('sync').addEventListener('click', () => work('', () => syncFromBank()));
 byId('download').addEventListener('click', () => work('Preparing your Excel workbook…', async () => {
   const {workbook} = await import('./excel.js');
   const months = [];
@@ -458,7 +484,8 @@ work('', async () => {
   if (approval) history.replaceState(null, '', '/');
   if (approval === 'history') {
     await syncFromBank({extendedHistory: true});
-  } else if (approval === 'connected') show('ING approved. Select Sync now to fetch transactions.');
-  else if (approval === 'retry') show('Approval could not be completed. Open Connect ING to try again.', true);
+  } else if (approval === 'choose' && state.selection) showAccountSelection();
+  else if (approval === 'connected') show('Bank approved. Select Sync now to fetch transactions.');
+  else if (approval === 'retry' || approval === 'choose') show('Approval could not be completed. Open Connect bank to try again.', true);
   else show('');
 });

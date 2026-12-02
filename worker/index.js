@@ -1,8 +1,8 @@
-import { banking, limitedJson } from './banking.js';
+import { limitedJson, sameBank } from './banking.js';
+import { bankClient, guestProfile, prepareCertificate, saveApplication } from './bank-profile.js';
 import { AppError, vaultKey } from './vault.js';
 import { madrid, sync, validMonth } from './sync.js';
 import { inviteGuest, passkey, signedIn, signInMode } from './auth.js';
-import { connectorRequest, grantSync } from './connector.js';
 import { workspace } from './workspace.js';
 import { categoryRule } from '../public/categories.js';
 import { reportRows, reviewCategory, reviewTransfer } from './transfers.js';
@@ -31,13 +31,37 @@ async function callback(env, store, url) {
         codes.length !== 1 || !codes[0] || codes[0].length > 4096 || url.searchParams.has('error'))
       return jump('/?approval=retry');
     await store.clear('pending');
-    const client = await banking(env);
+    const client = await bankClient(env, store);
     await client.check();
     const previous = await store.read('connection');
-    const connection = await client.finish(codes[0], pending.bank, previous);
+    const accounts = await client.finish(codes[0], pending.bank, previous);
     const extendedHistory = pending.extendedHistory === true;
-    await store.write('connection', {...connection, extendedHistory});
+    if (accounts.length > 1) {
+      await store.write('account-selection', {accounts, nonce: crypto.randomUUID(), extendedHistory, created: Date.now()});
+      return jump('/?approval=choose');
+    }
+    await store.write('connection', {...accounts[0].connection, extendedHistory});
     return jump(extendedHistory ? '/?approval=history' : '/?approval=connected');
+  });
+}
+
+const pendingSelection = async store => {
+  const selection = await store.read('account-selection');
+  return selection && Date.now() - selection.created <= 900_000 ? selection : null;
+};
+
+function selectAccount(store, input) {
+  return store.lease(async () => {
+    const selection = await pendingSelection(store);
+    const account = Number.isSafeInteger(input?.index) && input.index >= 0 ? selection?.accounts[input.index] : null;
+    if (!account || input.nonce !== selection.nonce || Date.parse(account.connection.expires) <= Date.now())
+      throw new AppError('The account selection expired. Open Connect bank and approve again.');
+    const previous = await store.read('connection');
+    if (previous && previous.account !== account.connection.account)
+      throw new AppError('Use the bank account already linked to this workspace.');
+    await store.write('connection', {...account.connection, extendedHistory: selection.extendedHistory});
+    await store.clear('account-selection');
+    return {extendedHistory: selection.extendedHistory};
   });
 }
 
@@ -48,13 +72,17 @@ async function api(request, env, url, userId) {
   if (!['GET', 'POST'].includes(method)) return text('Method not allowed.', 405);
   const key = await vaultKey(env, userId);
   const store = workspace(env.DB, key, userId);
-  if (path === '/auth/callback' && method === 'GET' && store.owner) return callback(env, store, url);
+  if (path.startsWith('/auth/')) {
+    return path === store.callbackPath && method === 'GET' ? callback(env, store, url) : text('Access required.', 403);
+  }
   if (path === '/api/status' && method === 'GET') {
-    const [connection, registry, months] = await Promise.all([
-      store.read('connection'), store.state(), store.months(),
+    const [connection, registry, months, profile, selection] = await Promise.all([
+      store.read('connection'), store.state(), store.months(), store.owner ? null : guestProfile(store), pendingSelection(store),
     ]);
-    return json({expires: connection?.expires ?? null, lastSync: registry.last_sync, status: registry.status,
-      connector: !store.owner, months, callback: `${env.APP_ORIGIN}${store.callbackPath}`});
+    return json({expires: connection?.uid ? connection.expires : null, bank: connection ? connection.bank ?? 'ING' : null,
+      lastSync: registry.last_sync, status: registry.status, owner: store.owner, bankReady: store.owner || Boolean(profile?.applicationId),
+      selection: selection ? {nonce: selection.nonce, labels: selection.accounts.map(account => account.label)} : null,
+      months, callback: `${env.APP_ORIGIN}${store.callbackPath}`});
   }
   if (path === '/api/month' && method === 'GET') {
     const month = url.searchParams.get('month');
@@ -66,22 +94,42 @@ async function api(request, env, url, userId) {
     return json(rows);
   }
   if (path === '/api/invite' && method === 'POST' && store.owner) return json(await inviteGuest(env.DB, env.APP_ORIGIN));
-  if (path === '/api/connector-grant' && method === 'POST' && !store.owner) return json(await grantSync(env.DB, userId));
-  if (path === '/api/connect' && method === 'POST' && store.owner) {
+  if (path === '/api/bank-certificate' && method === 'POST' && !store.owner) return json(await prepareCertificate(store));
+  if (path === '/api/bank-application' && method === 'POST' && !store.owner) {
+    const input = await limitedJson(request, 512);
+    return json(await saveApplication(env, store, input?.applicationId));
+  }
+  if (path === '/api/banks' && method === 'GET') {
+    const client = await bankClient(env, store);
+    await client.check();
+    const previous = await store.read('connection');
+    const options = await client.banks();
+    return json({banks: previous ? options.filter(name => sameBank(name, previous.bank ?? 'ING')) : options});
+  }
+  if (path === '/api/connect' && method === 'POST') {
+    const input = request.body ? await limitedJson(request, 512) : {};
     return store.lease(async () => {
-      const client = await banking(env);
+      const previous = await store.read('connection');
+      const selected = input?.bank ?? previous?.bank ?? 'ING';
+      if (typeof selected !== 'string' || selected.length > 160 || !selected ||
+          (previous && !sameBank(selected, previous.bank ?? 'ING')))
+        throw new AppError('Choose the Spanish bank associated with this workspace.');
+      const client = await bankClient(env, store);
       await client.check();
       const state = crypto.randomUUID();
-      const {url, bank} = await client.start(state);
+      const {url, bank} = await client.start(state, true, selected);
+      await store.clear('account-selection');
       await store.write('pending', {state, bank, extendedHistory: true, created: Date.now()});
       return json({url});
     });
   }
-  if (path === '/api/sync' && method === 'POST' && store.owner) {
+  if (path === '/api/bank-account' && method === 'POST')
+    return json(await selectAccount(store, await limitedJson(request, 512)));
+  if (path === '/api/sync' && method === 'POST') {
     const input = request.body ? await limitedJson(request, 512) : {};
-    return json(await sync(env, key, null, banking, {
+    return json(await sync(env, key, null, () => bankClient(env, store), {
       refreshHistory: input?.refreshHistory === true, extendedHistory: input?.extendedHistory === true,
-    }));
+    }, store));
   }
   if ((path === '/api/transfer-review' || path === '/api/category-review') && method === 'POST') {
     const input = await limitedJson(request, 512);
@@ -101,7 +149,7 @@ async function api(request, env, url, userId) {
       const connection = await store.read('connection');
       const state = await env.DB.prepare('SELECT last_sync FROM sync_state WHERE id = 1').first();
       if (!connection || Date.parse(connection.expires) <= Date.now() || !state.last_sync)
-        throw new AppError('Connect ING and complete a successful sync first.');
+        throw new AppError('Connect your bank and complete a successful sync first.');
     }
     await env.DB.prepare('UPDATE sync_state SET nightly = ? WHERE id = 1').bind(Number(enabled)).run();
     return json({message: enabled ? 'Nightly updates enabled at 01:00 Madrid time.' : 'Nightly updates paused.'});
@@ -124,10 +172,6 @@ export default {
         for (const header of cookies ?? []) response.headers.append('set-cookie', header);
         return response;
       }
-      if (path.startsWith('/connector/')) {
-        const {status, body} = await connectorRequest(request, env, path);
-        return status ? json({error: 'The sync code is invalid or expired.'}, status) : json(body);
-      }
       if (read && ['/styles.css', '/signin.js', '/privacy.html'].includes(path)) return page(assets.get(path), method);
       if (!env.AUTH_KEY) return text('Access required.', 403);
       const userId = await signedIn(request, env);
@@ -136,23 +180,12 @@ export default {
         const asset = assets.get('/signin.html');
         return page(asset, method, asset[1].replace('data-mode="locked"', `data-mode="${await signInMode(env)}"`));
       }
-      if (path.startsWith('/api/') || path === '/auth/callback') return await api(request, env, url, userId);
+      if (path.startsWith('/api/') || path.startsWith('/auth/')) return await api(request, env, url, userId);
       if (!read) return text('Method not allowed.', 405);
-      if (path.startsWith('/auth/local/')) {
-        if (userId === 'owner' || path !== `/auth/local/${userId}`) return text('Access required.', 403);
-        return page(assets.get('/connector-return.html'), method);
-      }
-      if (path === '/bank-connector.mjs') {
-        if (userId === 'owner') return text('Not found.', 404);
-        const [, source] = assets.get(path);
-        return new Response(method === 'HEAD' ? null : source.replaceAll('__BANK_EXPENSES_ORIGIN__', url.origin),
-          {headers: {...security, 'content-type': 'text/javascript; charset=utf-8',
-            'content-disposition': 'attachment; filename="bank-connector.mjs"'}});
-      }
       const asset = assets.get(path);
-      return asset && !['/signin.html', '/connector-return.html'].includes(path) ? page(asset, method) : text('Not found.', 404);
+      return asset && path !== '/signin.html' ? page(asset, method) : text('Not found.', 404);
     } catch (error) {
-      if (url.pathname === '/auth/callback') return jump('/?approval=retry');
+      if (url.pathname === '/auth/callback' || url.pathname.startsWith('/auth/bank/')) return jump('/?approval=retry');
       return json({error: error instanceof AppError ? error.message : 'BankExpenses could not finish this action.'}, error instanceof AppError ? 400 : 500);
     }
   },

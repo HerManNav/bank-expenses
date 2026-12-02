@@ -16,22 +16,22 @@ export const validMonth = month => /^\d{4}-(0[1-9]|1[0-2])$/.test(month ?? '');
 
 function cents(value) {
   if (typeof value !== 'string' || !/^-?\d{1,12}(?:\.\d{1,2}0{0,6})?$/.test(value))
-    throw new AppError('ING returned an unexpected amount. The previous report is still available.');
+    throw new AppError('The bank returned an unexpected amount. The previous report is still available.');
   const [whole, fraction = ''] = value.replace(/^-/, '').split('.');
   return Number(whole) * 100 + Number(fraction.padEnd(2, '0').slice(0, 2));
 }
 
 export function collect(pages, start, end, collected = new Map(), repeated = new Map()) {
   for (const row of pages) {
-    if (typeof row?.status !== 'string') throw new AppError('ING returned an unexpected transaction status.');
+    if (typeof row?.status !== 'string') throw new AppError('The bank returned an unexpected transaction status.');
     if (row.status !== 'BOOK') continue;
     const date = row.booking_date || row.value_date || row.transaction_date;
     if (typeof date !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(date))
-      throw new AppError('ING returned an unexpected transaction date.');
+      throw new AppError('The bank returned an unexpected transaction date.');
     if (date < start || date > end) continue;
     const delta = row.credit_debit_indicator;
     if (row.transaction_amount?.currency !== 'EUR' || !['CRDT', 'DBIT'].includes(delta))
-      throw new AppError('ING returned a transaction outside this personal EUR report’s scope.');
+      throw new AppError('The bank returned a transaction outside this personal EUR report’s scope.');
     const amount = cents(row.transaction_amount.amount) * (delta === 'DBIT' ? -1 : 1);
     const party = String((delta === 'DBIT' ? row.creditor : row.debtor)?.name ?? '').slice(0, 512);
     const description = String(row.remittance_information?.join(' | ') || row.note || '').slice(0, 1024);
@@ -41,7 +41,7 @@ export function collect(pages, start, end, collected = new Map(), repeated = new
     if (row.entry_reference) {
       key = `ref:${row.entry_reference}`;
       const previous = collected.get(key);
-      if (previous && JSON.stringify(previous.slice(0, 4)) !== JSON.stringify(record)) throw new AppError('ING returned conflicting entries with the same reference.');
+      if (previous && JSON.stringify(previous.slice(0, 4)) !== JSON.stringify(record)) throw new AppError('The bank returned conflicting entries with the same reference.');
     } else {
       const fingerprint = JSON.stringify([...record, row.reference_number, row.balance_after_transaction?.amount]);
       const index = (repeated.get(fingerprint) ?? 0) + 1;
@@ -55,8 +55,8 @@ export function collect(pages, start, end, collected = new Map(), repeated = new
   return collected;
 }
 
-export async function sync(env, key, scheduledTime = null, clientFactory = banking, {refreshHistory, extendedHistory} = {}) {
-  const store = workspace(env.DB, key);
+export async function sync(env, key, scheduledTime = null, clientFactory = banking,
+  {refreshHistory, extendedHistory} = {}, store = workspace(env.DB, key)) {
   const period = madrid(scheduledTime ?? Date.now());
   if (scheduledTime !== null && period.hour !== 1) return;
   return store.lease(async token => {
@@ -64,9 +64,9 @@ export async function sync(env, key, scheduledTime = null, clientFactory = banki
     if (scheduledTime !== null && (!state.nightly || state.last_day === period.day)) return;
     try {
       const connection = await store.read('connection');
-      if (!connection) throw new AppError('Connect ING before syncing.');
-      if (Date.parse(connection.expires) <= Date.now()) throw new AppError('Your consent expired. Renew it from Connect ING.');
-      if (extendedHistory && !connection.extendedHistory) throw new AppError('Approve older history in Connect ING first.');
+      if (!connection?.uid) throw new AppError('Connect your bank before syncing.');
+      if (Date.parse(connection.expires) <= Date.now()) throw new AppError('Your consent expired. Renew it from Connect bank.');
+      if (extendedHistory && !connection.extendedHistory) throw new AppError('Approve older history in Connect bank first.');
       const {from, today, until} = importWindow(state.last_sync, {refreshHistory, extendedHistory});
       const client = await clientFactory(env);
       await client.check();
@@ -93,7 +93,7 @@ export function importWindow(lastSync, {refreshHistory, extendedHistory} = {}, n
   return {from: new Date(start).toISOString().slice(0, 10), today, until: previous && !extendedHistory ? today : null};
 }
 
-export async function mergeTransactions(store, token, collected, from, today, day, extendedHistory, connection) {
+async function mergeTransactions(store, token, collected, from, today, day, extendedHistory) {
   const months = await store.readRange(from.slice(0, 7), today.slice(0, 7));
   // Remove matched IDs in the overlap before adding corrected booking dates.
   const changed = new Set();
@@ -129,9 +129,9 @@ export async function mergeTransactions(store, token, collected, from, today, da
     let earliest;
     for (const [date] of collected.values()) if (!earliest || date < earliest) earliest = date;
     status = earliest ? `Transactions imported. Earliest transaction returned: ${earliest}.` :
-      'ING returned no transactions for this history import.';
+      'The bank returned no transactions for this history import.';
   }
   await store.commit(new Map([...changed].map(month => [month, months.get(month)])), token,
-    new Date().toISOString(), day, status, connection);
+    new Date().toISOString(), day, status);
   return {message: status};
 }

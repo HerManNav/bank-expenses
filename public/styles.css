@@ -79,6 +79,8 @@ select{appearance:none;padding-right:2.1rem;background-image:linear-gradient(45d
 .awaiting-category{background:#fcf1e2;color:#684319}
 .connect-steps{padding-inline-start:1.35rem;margin:1rem 0}.connect-steps li+li{margin-top:.65rem}
 .connection-setup{border-top:1px solid var(--line);padding-top:.75rem}.connection-setup summary{cursor:pointer;font-weight:600}
+#bank-choice{margin-bottom:1rem}#bank-name,#bank-account{max-width:100%}#bank-setup{margin-bottom:1rem}
+#public-certificate{width:100%;margin-bottom:.4rem;padding:.45rem;border:1px solid var(--line);border-radius:.5rem;resize:vertical;font: .8rem/1.5 monospace}
 dialog{width:min(650px,calc(100vw - 2rem));max-height:calc(100dvh - 2rem);padding:1.6rem;border:1px solid var(--line);border-radius:1rem;color:var(--text);background:var(--panel)}dialog::backdrop{background:#152b27a1}dialog p{margin:.75rem 0}dialog a{color:var(--accent)}
 .field-label{display:block;margin:1.2rem 0 .4rem;font-weight:600}.field-row,.dialog-actions{display:flex;gap:.6rem}.field-row input{min-width:0;flex:1}.dialog-actions{justify-content:flex-end;margin-top:1.15rem}
 [hidden]{display:none!important}.visually-hidden{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}

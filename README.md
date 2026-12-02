@@ -1,6 +1,6 @@
 # BankExpenses
 
-BankExpenses is a private web app for personal EUR accounts at ING Spain. Each workspace has its own passkey, approved account, transaction archive, and spending summary. Select **Download Excel** to generate a workbook with **Monthly Summary** and **Transactions** from one completed sync.
+BankExpenses is a private web app for personal EUR accounts at Spanish banks supported by Enable Banking. Each workspace has its own passkey, approved account, transaction archive, and spending summary. Select **Download Excel** to generate a workbook with **Monthly Summary** and **Transactions** from one completed sync.
 
 ## Deploy on Cloudflare Free
 
@@ -44,14 +44,12 @@ Double-click `Open BankExpenses.cmd`. If prompted, paste the deployed Worker URL
 
 1. As owner, choose **Invite someone → Create invite** and send the link privately to one person. Each link expires after 48 hours and works once.
 2. The invited person opens the link, chooses **Create my passkey**, and enters their own workspace.
-3. In their workspace, **Connect ING** shows their redirect URL and setup steps. They create a restricted Production application in their own Enable Banking account and activate it by linking their own personal EUR account at ING Spain. They register the displayed redirect URL and generate or provide their own application key. [Enable Banking restricted setup](https://enablebanking.com/docs/api/linked-accounts/) · [Application registration](https://enablebanking.com/docs/api/control-panel/)
-4. They download the connector from their dashboard and install Node.js 24 or later. To import, they choose **Sync now → Get sync code**, run `node bank-connector.mjs` in the download folder, and paste the code. On their first run, the connector asks for the application ID and the path to their private key file. It opens the approval flow by providing a link. After approving, they copy the returned approval address into the connector, then choose **Check import** in the dashboard.
+3. In their workspace, choose **Connect bank → Create public certificate**. Register a restricted **Production** application in their own Enable Banking Control Panel. Select **Generate outside the browser and import public certificate**, paste the copied public certificate into a plain-text file named `bankexpenses.crt`, and select that file in Enable Banking. Enter the workspace’s exact redirect URL, select **Account Information (AIS)** only, and use **Activate by linking accounts** with their own bank account. [Enable Banking registration](https://enablebanking.com/docs/api/control-panel/) · [Restricted activation](https://enablebanking.com/docs/api/linked-accounts/)
+4. Copy the application ID into BankExpenses, choose a Spanish bank, and approve read-only access on the bank’s site. If the bank supplies multiple personal EUR accounts, choose which one to import. For later imports, use **Sync now** in the browser.
 
-On future imports, the connector uses the saved local profile and asks for a fresh sync code. Run it with `--renew` to ask ING for a fresh approval, or `--setup` to choose the key file again. The profile stores the consent encrypted and references the original private key file. The application key and bank session stay on the invited person's computer. The hosted app receives booked transactions and limited account metadata for the import. Each user’s archive uses a separate encryption key derived by the Worker. The hosting operator controls the Worker and its root key. [Enable Banking API key guidance](https://enablebanking.com/docs/api/reference/)
+BankExpenses stores the generated private signing key and approved bank session encrypted in the invited person’s workspace. The Cloudflare operator controls the server and its encryption keys. Each invitee registers and activates their own Enable Banking application. Someone moving from the old local setup registers a fresh application with the generated certificate and reapproves the same bank account. The existing transaction archive stays in their workspace. [Enable Banking terms](https://enablebanking.com/terms/)
 
-Enable Banking documents free restricted use for private individuals accessing their own linked accounts for personal purposes. Each invited person uses their own restricted application locally. [Enable Banking terms](https://enablebanking.com/terms/)
-
-## Connect the owner’s ING account
+## Connect the owner’s bank account
 
 1. Generate a dedicated signing key and certificate. If you have the Codex Python bundle on this Windows PC, it already includes `cryptography`.
 
@@ -62,13 +60,13 @@ Enable Banking documents free restricted use for private individuals accessing t
 
    You can also run `python tools/setup_keys.py bank` from any Python 3.11+ environment with `cryptography` installed. This sends the private signing key directly to the Worker’s `ENABLE_BANKING_PRIVATE_KEY` secret and writes only the public `enable-banking-public.crt` file locally.
 
-2. Open **Connect ING** in BankExpenses and copy its **Allowed redirect URL**. In [Enable Banking](https://enablebanking.com/cp/applications), create a **Production** application, upload the public certificate, and register the displayed callback as the only redirect URL. If the Control Panel offers a services choice, select **Account Information (AIS)** only. In restricted personal mode, use **Activate by linking accounts**, choose Spain and ING, and select your spending account. The same Worker’s `/privacy.html` provides the app’s privacy and personal-use text if the portal asks for links. Use your own email for its data protection contact. [Enable Banking restricted setup](https://enablebanking.com/docs/api/linked-accounts)
+2. Open **Connect bank** in BankExpenses and copy its **Allowed redirect URL**. In [Enable Banking](https://enablebanking.com/cp/applications), create a **Production** application, upload the public certificate, and register the displayed callback as the only redirect URL. If the Control Panel offers a services choice, select **Account Information (AIS)** only. In restricted personal mode, use **Activate by linking accounts**, choose Spain and your bank, and select your spending account. The same Worker’s `/privacy.html` provides the app’s privacy and personal-use text if the portal asks for links. Use your own email for its data protection contact. [Enable Banking restricted setup](https://enablebanking.com/docs/api/linked-accounts)
 
-3. Add the application UUID to the Worker as `ENABLE_BANKING_APP_ID`. In BankExpenses, choose **Open ING approval**. Approve read-only account information access to the same personal account in ING’s official flow. On return, BankExpenses imports up to 12 months of available transactions. Compare the imported history with ING and use **Sync now** for future updates.
+3. Add the application UUID to the Worker as `ENABLE_BANKING_APP_ID`. In BankExpenses, select your bank and choose **Open bank approval**. Approve read-only account information access to the same personal account on your bank’s site. On return, BankExpenses imports up to 12 months of available transactions. Compare the imported history with your bank and use **Sync now** for future updates.
 
 ## Daily use and safety
 
-- The bank connection requests up to 12 months of available history automatically. ING may ask for an extra confirmation and controls which dates it makes available. Later syncs refresh recent activity and keep the imported history. Repeat **Connect ING** when approval expires. Failed syncs preserve the last completed dataset. [Enable Banking history FAQ](https://enablebanking.com/docs/faq/#why-is-only-90-days-of-transactions-history-available)
+- The bank connection requests up to 12 months of available history automatically. Your bank may ask for extra confirmation and controls which dates it makes available. Later syncs refresh recent activity and keep the imported history. Repeat **Connect bank** when approval expires. Failed syncs preserve the last completed dataset. [Enable Banking history FAQ](https://enablebanking.com/docs/faq/#why-is-only-90-days-of-transactions-history-available)
 - Choose a month or tag, then select a chart label to see its categories and transactions. Use the back arrow to return one level. The bundled merchant catalogue recognizes Catalan and Spanish descriptions and shops and providers in Catalonia. The stacked 12-month chart uses the same category groups as the pie chart. Select a monthly bar to view that month in the pie chart.
 - **Review charges** under the pie chart opens a dialog with uncategorized charges first and internal transfers below. Use it to assign a category, mark a charge as an internal transfer, or correct an automatic transfer exclusion. Category and transfer decisions update the dashboard and the next Excel download. The workbook includes a separate row for amounts awaiting review.
 - Credits, refunds and excluded transfers remain visible in the Excel transaction detail. Download the workbook again for an updated snapshot. The Worker keeps the underlying data current while your PC is off.
@@ -78,7 +76,7 @@ Enable Banking documents free restricted use for private individuals accessing t
 
 ## Local checks
 
-Run `npm test`. The tests use synthetic bank responses and SQLite to exercise transaction import, encryption, passkey authorization, workspace isolation, and the Excel export without bank credentials. Verify your actual passkey, ING approval, and first sync in the deployed app.
+Run `npm test`. The tests use synthetic bank responses and SQLite to exercise transaction import, encryption, passkey authorization, workspace isolation, and the Excel export without bank credentials. Verify your actual passkey, bank approval, and first sync in the deployed app.
 
 ## Merchant directory sources
 

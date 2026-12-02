@@ -4,7 +4,7 @@
 <body><main class="card">
   <h1>Privacy and personal use</h1>
   <p>BankExpenses reads transaction information from the account you approve through Enable Banking. Cloudflare hosts the app, processes the records, and stores the archive encrypted in D1. The dashboard calculates categories and generates the Excel file in your browser. The downloaded workbook is readable by anyone who can open the file.</p>
-  <p>Invited users connect with their own Enable Banking application. The local connector uses the signing key and bank session on their computer and uploads posted transactions and the account metadata needed to keep the archive current. The Cloudflare operator controls the storage and its encryption keys. A passkey restricts each dashboard to its workspace.</p>
+  <p>Invited users connect with their own Enable Banking application. BankExpenses creates the application signing key and stores it encrypted with the bank consent in that workspace. Bank sign-in takes place on the bank’s own website. The Cloudflare operator controls the server and its encryption keys. A passkey restricts each dashboard to its workspace.</p>
   <p>Use this app only for your own personal account. You can revoke future access through <a href="https://enablebanking.com/data-sharing-consents/">Enable Banking</a>. Revoking consent leaves existing records in D1 and your own downloads intact.</p>
   <p><a href="/">Back to BankExpenses</a></p>
 </main></body>

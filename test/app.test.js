@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign, verify, X509Certificate } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import Worker from '../worker/index.js';
@@ -261,9 +261,8 @@ test('a standard ING connection requests extended history and returns to the aut
   assert.equal(connection.extendedHistory, true);
 });
 
-test('invites enroll separate passkeys and one-time connector imports stay in their own workspaces', async t => {
+test('invited browser-only banking keeps certificates, approved accounts, and imports in their own workspaces', async t => {
   const {env, DB} = fixture();
-  t.mock.method(globalThis, 'fetch', () => { throw new Error('The shared Worker must never make bank requests for a guest.'); });
   const key = await vaultKey(env);
   const date = new Date().toISOString().slice(0, 10);
   const month = date.slice(0, 7);
@@ -333,38 +332,97 @@ test('invites enroll separate passkeys and one-time connector imports stay in th
   const alice = await enroll(firstInvite, secondInvite);
   const bob = await enroll(secondInvite);
   assert.equal((await post('/api/invite', {}, alice.cookie)).status, 404);
-  assert.equal((await post('/api/connector-grant', {}, ownerCookie)).status, 404);
-  assert.equal((await post('/api/connect', {}, bob.cookie)).status, 404);
-  assert.equal((await post('/api/sync', {}, alice.cookie)).status, 404);
+  assert.equal((await post('/api/bank-certificate', {}, ownerCookie)).status, 404);
+  assert.equal((await post('/api/connect', {bank: 'BBVA'}, bob.cookie)).status, 400);
+  assert.equal((await post('/api/sync', {}, alice.cookie)).status, 400);
   assert.equal((await post('/api/nightly', {enabled: true}, ownerCookie)).status, 404);
   const status = async session => (await (await get('/api/status?user=owner', session)).json());
   assert.deepEqual((await status(alice.cookie)).months, []);
-  assert.equal((await status(ownerCookie)).connector, false);
-  assert.ok((await status(bob.cookie)).connector);
+  assert.equal((await status(ownerCookie)).owner, true);
+  assert.equal((await status(bob.cookie)).bankReady, false);
   const aliceCallback = new URL((await status(alice.cookie)).callback).pathname;
   assert.equal((await get(aliceCallback, bob.cookie)).status, 403);
   assert.equal((await get(aliceCallback, ownerCookie)).status, 403);
-  assert.match(await (await get(`${aliceCallback}?code=synthetic&state=state`, alice.cookie)).text(), /Copy/);
-  const download = await get('/bank-connector.mjs', alice.cookie);
-  assert.match(download.headers.get('content-disposition'), /attachment/);
-  assert.match(await download.text(), new RegExp(origin.replaceAll('.', '\\.')));
-  assert.equal((await get('/bank-connector.mjs')).status, 403);
+  assert.equal((await get('/bank-connector.mjs', alice.cookie)).status, 404);
+  assert.equal((await post('/api/connector-grant', {}, alice.cookie)).status, 404);
 
-  const makeGrant = async session => (await (await post('/api/connector-grant', {}, session)).json()).code;
-  const call = (path, code, body) => post(path, body ?? {}, '', {authorization: `Bearer ${code}`});
-  const rotated = await makeGrant(alice.cookie);
-  const aliceGrant = await makeGrant(alice.cookie);
-  const bobGrant = await makeGrant(bob.cookie);
-  assert.equal((await call('/connector/status', rotated)).status, 403);
-  assert.equal((await call('/connector/status', token())).status, 403);
-  assert.equal((await (await call('/connector/status', aliceGrant)).json()).callback, `${origin}${aliceCallback}`);
-  const upload = (label, account) => ({revision: null, account, applicationId: crypto.randomUUID(), extendedHistory: true,
-    expires: new Date(Date.now() + 60_000).toISOString(), rows: [row(date, {remittance_information: [label], entry_reference: 'same-reference'})]});
-  const aliceImport = upload('Alice merchant', 'alice-account');
-  assert.equal((await call('/connector/import', aliceGrant, {...aliceImport, revision: ownerSync})).status, 400);
-  assert.equal((await call('/connector/import', aliceGrant, aliceImport)).status, 200);
-  assert.equal((await call('/connector/import', aliceGrant, aliceImport)).status, 403);
-  assert.equal((await call('/connector/import', bobGrant, upload('Bob merchant', 'bob-account'))).status, 200);
+  const banks = ['Banco Sabadell', 'Banco Santander', 'BBVA', 'CaixaBank', 'ING'];
+  const applications = new Map();
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(url.origin, 'https://api.enablebanking.com');
+    const [header, claims, signature] = init.headers.authorization.slice(7).split('.');
+    const id = JSON.parse(Buffer.from(header, 'base64url')).kid;
+    const app = applications.get(id);
+    assert.ok(app);
+    assert.ok(verify('RSA-SHA256', Buffer.from(`${header}.${claims}`), app.certificate.publicKey, Buffer.from(signature, 'base64url')));
+    if (url.pathname === '/application') return Response.json({environment: 'PRODUCTION', active: true,
+      services: app.services, redirect_urls: [app.callback]});
+    if (url.pathname === '/aspsps') {
+      assert.equal(url.searchParams.get('country'), 'ES');
+      assert.equal(url.searchParams.get('service'), 'AIS');
+      assert.equal(url.searchParams.get('psu_type'), 'personal');
+      return Response.json({aspsps: [...banks.map(name => ({country: 'ES', psu_types: ['personal'],
+        name, maximum_consent_validity: 86400})), {country: 'FR', psu_types: ['personal'], name: 'French bank', maximum_consent_validity: 86400},
+      {country: 'ES', psu_types: ['business'], name: 'Business bank', maximum_consent_validity: 86400}]});
+    }
+    if (url.pathname === '/auth') {
+      const body = JSON.parse(init.body);
+      assert.deepEqual(body.aspsp, {country: 'ES', name: app.bank});
+      assert.equal(body.redirect_url, app.callback);
+      assert.equal(body.access.transactions, true);
+      assert.equal(body.access.balances, false);
+      assert.equal(body.access.transactions_extended_history, true);
+      app.state = body.state;
+      return Response.json({url: 'https://auth.enablebanking.com/ais/start?sessionid=synthetic'});
+    }
+    if (url.pathname === '/sessions') {
+      assert.equal(JSON.parse(init.body).code, app.approval);
+      return Response.json({aspsp: {name: app.bank, country: 'ES'}, psu_type: 'personal', access: {transactions: true,
+        valid_until: new Date(Date.now() + 60_000).toISOString()}, accounts: app.accounts});
+    }
+    assert.equal(url.pathname, `/accounts/${app.accounts[0].uid}/transactions`);
+    return Response.json({transactions: [row(date, {remittance_information: [app.merchant], entry_reference: 'same-reference'})]});
+  });
+  const setup = async (session, bank, merchant, multiple = false) => {
+    const cert = await post('/api/bank-certificate', {}, session);
+    assert.equal(cert.status, 200);
+    const {certificate, privateKey} = await cert.json();
+    assert.equal(privateKey, undefined);
+    const parsed = new X509Certificate(certificate);
+    assert.ok(parsed.verify(parsed.publicKey));
+    const repeated = await post('/api/bank-certificate', {}, session);
+    assert.equal((await repeated.json()).certificate, certificate);
+    const id = crypto.randomUUID();
+    const account = {uid: crypto.randomUUID(), identification_hash: `${bank}-account`, currency: 'EUR', account_id: {iban: 'ES00001111'}};
+    const app = {certificate: parsed, bank, merchant, callback: (await status(session)).callback, approval: token(),
+      services: ['AIS', 'PIS'], accounts: multiple ? [account, {...account, uid: crypto.randomUUID(), identification_hash: 'another-account',
+        account_id: {iban: 'ES00002222'}}, {...account, uid: crypto.randomUUID(), identification_hash: 'business', usage: 'ORGA'}] : [account]};
+    applications.set(id, app);
+    assert.equal((await post('/api/bank-application', {applicationId: id}, session)).status, 400);
+    app.services = ['AIS'];
+    assert.equal((await post('/api/bank-application', {applicationId: id}, session)).status, 200);
+    const choices = await get('/api/banks', session);
+    assert.deepEqual((await choices.json()).banks, [...banks].sort((a, b) => a.localeCompare(b, 'es')));
+    assert.equal((await post('/api/connect', {bank: 'French bank'}, session)).status, 400);
+    assert.equal((await post('/api/connect', {bank}, session)).status, 200);
+    return app;
+  };
+  const aliceApp = await setup(alice.cookie, 'CaixaBank', 'Alice merchant', true);
+  const bobApp = await setup(bob.cookie, 'BBVA', 'Bob merchant');
+  assert.notEqual(aliceApp.certificate.fingerprint256, bobApp.certificate.fingerprint256);
+  const approvalPath = app => `${new URL(app.callback).pathname}?code=${app.approval}&state=${app.state}`;
+  assert.equal((await get(approvalPath(aliceApp), bob.cookie)).status, 403);
+  const selectedAlice = await get(approvalPath(aliceApp), alice.cookie);
+  assert.equal(selectedAlice.headers.get('location'), '/?approval=choose');
+  const selection = (await status(alice.cookie)).selection;
+  assert.deepEqual(selection.labels, ['Account ending in 1111', 'Account ending in 2222']);
+  assert.equal((await post('/api/bank-account', {nonce: selection.nonce, index: 0}, bob.cookie)).status, 400);
+  assert.equal((await post('/api/bank-account', {nonce: selection.nonce, index: 0}, alice.cookie)).status, 200);
+  assert.equal((await get(approvalPath(aliceApp), alice.cookie)).headers.get('location'), '/?approval=retry');
+  assert.equal((await get(approvalPath(bobApp), bob.cookie)).headers.get('location'), '/?approval=history');
+  assert.equal((await post('/api/connect', {bank: 'BBVA'}, alice.cookie)).status, 400);
+  assert.equal((await post('/api/sync', {extendedHistory: true}, alice.cookie)).status, 200);
+  assert.equal((await post('/api/sync', {extendedHistory: true}, bob.cookie)).status, 200);
   const monthly = async session => (await (await get(`/api/month?month=${month}`, session)).json());
   assert.deepEqual(await monthly(alice.cookie), [[date, -2649, '', 'Alice merchant']]);
   assert.deepEqual(await monthly(bob.cookie), [[date, -2649, '', 'Bob merchant']]);
@@ -545,6 +603,8 @@ test('the bundled directory classifies local merchant names and the new shopping
   assert.equal(findMerchantCategory('', 'COMPRA TARGETA MACXIPA BCN 1234'), 'Bakeries');
   assert.equal(findMerchantCategory('La Tagliatella', ''), 'Dining & cafés');
   assert.equal(findMerchantCategory('BodyLab Fitness Barcelona', ''), 'Gyms & fitness');
+  assert.equal(findMerchantCategory('', 'COMPRA TARGETA HEYMEI BCN 4321'), 'Dining & cafés');
+  assert.equal(findMerchantCategory('', 'TPV BODYLABFITNESSBARCELONA 1234'), 'Gyms & fitness');
   assert.equal(findMerchantCategory('Tienda local', 'Transferencia emitida'), undefined);
 
   const examples = [
