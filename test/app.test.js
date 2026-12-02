@@ -224,7 +224,7 @@ test('spending groups keep meal subscriptions and fuel distinct and flag uncerta
   assert.deepEqual(report.transactions[0].tags, ['Subscription', 'Delivery']);
   assert.equal(report.transactions[0].category, 'Meal subscriptions');
   assert.equal(report.transactions[1].category, 'Groceries');
-  assert.equal(report.transactions[2].category, 'Fuel');
+  assert.equal(report.transactions[2].category, 'Gas');
   assert.equal(report.transactions[6].kind, 'spending');
   assert.equal(report.transactions[7].kind, 'spending');
   assert.equal(report.transactions[8].kind, 'internal');
@@ -244,7 +244,7 @@ test('spending catalog recognizes Catalan descriptions across all default catego
     ['Menjar per emportar', 'Takeaway & delivery'],
     ['Menú del dia', 'Dining & cafés'],
     ['Recàrrega de vehicle elèctric', 'EV charging'],
-    ['Benzina 95', 'Fuel'],
+    ['Benzina 95', 'Gas'],
     ['Aparcament zona blava', 'Parking & tolls'],
     ['Canvi de pneumàtics', 'Vehicle maintenance'],
     ['Bitllet d’autobús', 'Public transport'],
@@ -282,10 +282,10 @@ test('merchant aliases distinguish overlapping Catalan labels, rentals and Amazo
     ['CONSUM', '', 'Groceries'], ['', 'COMPRA TARGETA CONSUM 0356', 'Groceries'],
     ['Ametller Origen', '', 'Groceries'], ['Caprabo', '', 'Groceries'], ['Condis', '', 'Groceries'],
     ['Plusfresc', '', 'Groceries'], ['Bon Àrea', '', 'Groceries'], ['Sorli', '', 'Groceries'],
-    ['Benzinera', '', 'Fuel'], ['Petrolis', '', 'Fuel'], ['PETROLIS INDEPENDENTS', '', 'Fuel'], ['PETRO7', '', 'Fuel'],
-    ['EsclatOil', '', 'Fuel'], ['BonpreuEsclat Mobilitat', '', 'Fuel'],
-    ['E.S. ESCLAT', '', 'Fuel'], ['Compra tarjeta E.S. Sant Jordi', '', 'Fuel'],
-    ['Operació amb targeta', 'Barcelona ES | Pagament amb targeta E. S. La Ronda', 'Fuel'],
+    ['Benzinera', '', 'Gas'], ['Petrolis', '', 'Gas'], ['PETROLIS INDEPENDENTS', '', 'Gas'], ['PETRO7', '', 'Gas'],
+    ['EsclatOil', '', 'Gas'], ['BonpreuEsclat Mobilitat', '', 'Gas'],
+    ['E.S. ESCLAT', '', 'Gas'], ['Compra tarjeta E.S. Sant Jordi', '', 'Gas'],
+    ['Operació amb targeta', 'Barcelona ES | Pagament amb targeta E. S. La Ronda', 'Gas'],
     ['Comercio local', 'COMPRA TARJETA ES', 'Needs review'], ['E-S Digital', 'Barcelona ES', 'Needs review'],
     ['BonpreuEsclat Energia', '', 'Electricity & gas'], ['Bonpreu Esclat', '', 'Groceries'],
     ['Mobilitat', '', 'Public transport'], ['T-MOBILITAT', 'Metro', 'Public transport'], ['Rodalies', '', 'Public transport'],
@@ -313,6 +313,28 @@ test('merchant aliases distinguish overlapping Catalan labels, rentals and Amazo
   assert.equal(moved.internalTotal, 300);
   assert.equal(moved.possibleTotal, 300);
   assert.equal(transferEvidence({bank_transaction_code: {description: 'Transferència emesa'}}, true)?.transfer, true);
+});
+
+test('dotted E.S. identifies gas stations anywhere on a charge while preserving bank codes and saved categories', () => {
+  const date = '2026-12-01';
+  const report = summarize([
+    [date, -5000, '', 'COMPRA CON TARJETA EN E.S. SANT JORDI'],
+    [date, -2000, 'TPV*E.S.MONTORNÈS', ''],
+    [date, -4000, 'CAFETERÍA E. S. LA RONDA', 'Barcelona ES'],
+    [date, -3000, 'Sant Jordi', 'PAGAMENT A E.S'],
+    [date, -2500, 'SUPERMERCAT', 'COMPRA ABONOS E.S. COSTA'],
+    [date, -1000, 'Tienda local', 'BARCELONA ES'],
+    [date, -1000, 'Entidad E.S.A.', ''],
+    [date, -1000, 'Factura', 'Consum de gas'],
+    [date, -1000, 'PAYPAL * E.S. SANT JORDI', ''],
+    [date, -5000, 'Cargo revisado', '', {category: 'Fuel'}],
+    [date, -1000, 'E.S. La Ronda', '', {category: 'Bars'}],
+  ]);
+  assert.deepEqual(report.transactions.map(row => row.category), [
+    'Gas', 'Gas', 'Gas', 'Gas', 'Gas', 'Needs review', 'Needs review', 'Electricity & gas', 'PayPal', 'Gas', 'Bars',
+  ]);
+  assert.equal(report.transactions.at(-2).manualCategory, 'Gas');
+  assert.deepEqual(report.groups.find(group => group.name === 'Transport').categories, [{name: 'Gas', cents: 21_500}]);
 });
 
 test('known subscription products share a tag while keeping their spending categories', () => {

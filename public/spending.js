@@ -11,7 +11,7 @@ const baseRules = [
     contains: ['restaurante', 'cafetería', 'starbucks', 'burger king', 'mcdonald', 'telepizza']},
   {group: 'Transport', category: 'EV charging', tags: ['Vehicle', 'Electric'],
     contains: ['electromaps', 'ionity', 'tesla supercharger', 'iberdrola recarga', 'zunder']},
-  {group: 'Transport', category: 'Fuel', tags: ['Vehicle'],
+  {group: 'Transport', category: 'Gas', tags: ['Vehicle'],
     contains: ['gasolinera', 'gasolina', 'gasóleo', 'estación de servicio', 'repsol', 'petronor', 'cepsa', 'moeve', 'plenoil', 'ballenoil', 'galp']},
   {group: 'Transport', category: 'Parking & tolls', tags: ['Vehicle'],
     contains: ['aparcamiento', 'parking', 'peaje', 'telpark', 'elparking']},
@@ -32,7 +32,7 @@ const regionalTerms = {
   'Takeaway & delivery': ['menjar per emportar', 'menjar per endur', 'menjar a domicili', 'plats per emportar'],
   'Dining & cafés': ['restaurant', 'cafè bar', 'menú del dia', 'servei de restauració'],
   'EV charging': ['recàrrega de vehicle', 'recàrrega vehicle elèctric', 'recàrrega elèctrica', 'carregador de vehicle'],
-  Fuel: ['benzina', 'benzinera', 'gasoil', 'gasoli', 'carburant', 'estació de servei', 'repostatge'],
+  Gas: ['benzina', 'benzinera', 'gasoil', 'gasoli', 'carburant', 'estació de servei', 'repostatge'],
   'Parking & tolls': ['aparcament', 'peatge', 'zona blava', 'túnel del cadí'],
   'Vehicle maintenance': ['taller mecànic', 'revisió del vehicle', 'reparació del cotxe', 'canvi de pneumàtics', 'canvi d’oli'],
   'Public transport': ['transport públic', 'bitllet de tren', 'bitllet d’autobús'],
@@ -100,7 +100,7 @@ const subscriptionDefaults = [
 export const DEFAULT_RULES = [...priorityCategories.map(withCatalogue), ...baseRules.map(withCatalogue),
   ...additionalCategories.map(withCatalogue), ...subscriptionDefaults];
 const categories = new Map(DEFAULT_RULES.map(rule => [rule.category, rule]));
-export const categoryRule = name => categories.get(name);
+export const categoryRule = name => categories.get(name === 'Fuel' ? 'Gas' : name);
 export const reviewCategory = 'Needs review';
 
 function normalized(value) {
@@ -123,7 +123,8 @@ const bonpreuServices = /\b(?:esclatoil|esclat oil|bonpreu ?esclat (?:mobilitat|
 const utilityConsumption = /\bconsum (?:(?:d|de|del) )?(?:aigua|energia|energetic|electricitat|electric|llum|gas)\b/;
 const amazonGateway = /\b(?:amazon pay|amzn pmts|amzn com pmts|amazon (?:com )?pmt svc)\b/;
 const amazonPrime = /\b(?:amazon prime|amz prime|amzn prime|prime video)\b/;
-const stationPrefix = /^\s*(?:(?:compra|pago|pagament|tpv|pos)(?:\s+(?:(?:amb|con)\s+)?(?:targeta|tarjeta))?[\s:*-]+)?e\.\s*s\.?(?![\p{L}\p{N}.])/iu;
+// Some statements join the station name directly to the abbreviation.
+const stationAbbreviation = /(?<![\p{L}\p{N}.])e\.\s*s(?:\.(?![\p{L}\p{N}](?:\.|$))|(?![\p{L}\p{N}.]))/iu;
 const wholeWordTerms = new Set([
   'amazon', 'amzn', 'consum', 'mobilitat', 'parlem', 'mango', 'wala', 'drim', 'fgc', 'petrolis', 'spar', 'paypal', 'bizum', 'bizums', 'bar', 'bars',
   'impost', 'impostos', 'impuesto', 'impuestos', 'aeat', 'hisenda', 'hacienda', 'orgt', 'tribut', 'tributs', 'tributo', 'tributos',
@@ -136,8 +137,7 @@ const paymentCategories = new Set(['PayPal', 'Bizum']);
 const sorted = (a, b) => b.cents - a.cents || a.name.localeCompare(b.name);
 const compileRules = rules => rules.map(rule => ({rule, terms: rule.contains.map(normalized).filter(Boolean)}));
 const compiledDefaults = compileRules(DEFAULT_RULES);
-const defaultFuel = categoryRule('Fuel');
-const defaultGroceries = categoryRule('Groceries');
+const gasRule = categoryRule('Gas');
 
 export function spendingGroups(transactions, tag = '') {
   const grouped = new Map();
@@ -156,15 +156,14 @@ export function summarize(records) {
   let internalTotal = 0;
   let possibleTotal = 0;
   const transactions = records.map(([date, cents, party, description, evidence], index) => {
-    const text = normalized(`${party} ${description}`);
+    const label = `${party} ${description}`;
+    const text = normalized(label);
     const bordered = ` ${text} `;
-    const fuelStation = bordered.includes(' e s ') &&
-      [party, ...description.split(' | ')].some(label => stationPrefix.test(label));
+    const fuelStation = stationAbbreviation.test(label);
     const hasTerm = term => wholeWordTerms.has(term) || rentTerms.has(term)
       ? bordered.includes(` ${term} `) : text.includes(term);
     const matches = ({rule, terms}) => {
-      if (fuelStation && rule === defaultFuel) return true;
-      if (fuelStation && rule === defaultGroceries) return false;
+      if (fuelStation && !paymentCategories.has(rule.category) && rule.category !== 'Taxes') return rule === gasRule;
       if (rule.category === 'Groceries' && bonpreuServices.test(text)) return false;
       if (rule.category === 'Amazon' && amazonGateway.test(text)) return false;
       return terms.some(term => {

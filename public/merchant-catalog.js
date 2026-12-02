@@ -17,7 +17,7 @@ const merchants = {
     Keisy: ['keisy'],
     SPAR: ['spar'],
   },
-  Fuel: {
+  Gas: {
     Petrolis: ['petrolis', 'petro7', 'petro 7'],
     EsclatOil: ['esclatoil', 'esclat oil', 'bonpreuesclat mobilitat', 'bonpreu esclat mobilitat'],
     Petrocat: ['petrocat'],
