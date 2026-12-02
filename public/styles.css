@@ -11,6 +11,7 @@ p,span{color:var(--soft)}
 .metric,.card{border:1px solid var(--line);border-radius:1rem;background:var(--panel)}
 .metric{padding:1rem 1.15rem;background:var(--wash);overflow-wrap:anywhere}.metric span{display:block;font-size:.9rem}.metric strong{display:block;font-size:1.04rem;margin-top:.25rem}
 .workspace{display:grid;grid-template-columns:minmax(0,2.1fr) minmax(15rem,1fr);gap:1.15rem;align-items:start}
+.workspace-side{display:grid;min-width:0;gap:1.15rem}
 .card{padding:clamp(1.15rem,2.2vw,1.65rem)}
 .section-title{display:flex;align-items:start;justify-content:space-between;gap:1rem;margin-bottom:1rem}.section-title select{margin-top:.7rem;max-width:100%}
 .chart-filters{display:flex;flex-wrap:wrap;gap:.45rem}
@@ -22,6 +23,8 @@ select{appearance:none;padding-right:2.1rem;background-image:linear-gradient(45d
 .empty{display:grid;place-items:center;min-height:13rem;border:1px dashed var(--line);border-radius:.65rem;padding:1.25rem;text-align:center}.status{margin:0 0 1.15rem;padding:.65rem 1rem;border:1px solid var(--line);border-radius:.65rem;background:var(--panel)}.status:empty{display:none}.error{color:var(--error)}
 .subtle{background:transparent}
 .chart-layout{display:grid;grid-template-columns:minmax(0,.92fr) minmax(0,1.08fr);align-items:center;gap:clamp(.65rem,2vw,1.8rem);padding:.8rem 0 1.3rem}
+.chart-visual{position:relative;padding-inline:2.35rem}
+.chart-back{position:absolute;inset-inline-start:0;top:50%;transform:translateY(-50%);width:2.2rem;min-height:2.2rem;padding:0;border-radius:50%;font-size:1.2rem}
 .chart-ring{position:relative;width:min(100%,18rem);margin:auto;aspect-ratio:1}
 .chart-ring canvas{display:block;width:100%;height:auto}
 .chart-center{position:absolute;inset:0;display:grid;align-content:center;justify-items:center;margin:auto;width:62%;text-align:center;pointer-events:none}
@@ -30,7 +33,7 @@ select{appearance:none;padding-right:2.1rem;background-image:linear-gradient(45d
 .chart-legend,.transaction-list{padding:0;margin:0;list-style:none}
 .chart-legend{display:grid;gap:.24rem}
 .chart-key{display:grid;grid-template-columns:.6rem minmax(0,1fr) max-content minmax(3rem,max-content);gap:.5rem;align-items:center;width:100%;text-align:left;border-color:transparent;padding:.38rem .48rem;min-height:2.55rem;font-size:.89rem}
-.chart-key[aria-pressed=true]{border-color:#86ad9c;background:var(--wash)}
+.chart-key[aria-pressed=true],.chart-key.highlighted{border-color:#86ad9c;background:var(--wash)}
 .chart-swatch{display:block;width:.58rem;height:.58rem;border-radius:50%}
 .chart-name{color:var(--text);overflow-wrap:anywhere;font-weight:600}
 .chart-share{font-size:.8rem;font-weight:500;text-align:right}
@@ -46,31 +49,44 @@ select{appearance:none;padding-right:2.1rem;background-image:linear-gradient(45d
 .transaction-actions{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:.35rem;align-items:center}
 .transaction-actions button{font-size:.82rem;min-height:2rem;padding:.25rem .55rem}
 #show-category-rows,#show-review-rows{margin-top:.65rem}
+.investments p,.investment-totals dt{font-size:.87rem;color:var(--soft)}
+.investment-totals{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem;margin:.75rem 0 0}
+.investment-totals div{border-top:1px solid var(--line);padding-top:.55rem;overflow-wrap:anywhere}
+.investment-totals dd{margin:0;font-size:1.1rem;font-weight:700;font-variant-numeric:tabular-nums}
+#investment-details{margin-top:.85rem}#investment-details summary{cursor:pointer;font-weight:600}
+#show-investment-rows{margin-top:.65rem}
 .trend-panel{--trend-height:clamp(10rem,24vw,15rem);margin-top:1.15rem}
 .trend-heading{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:end;gap:.45rem 1rem;margin-bottom:.8rem}
 .trend-heading p,.trend-note,.trend-message{font-size:.87rem}
 #trend-details{font-variant-numeric:tabular-nums;color:var(--text);font-weight:600}
+.trend-actions,.trend-readout{display:flex;flex-wrap:wrap;gap:.45rem 1rem;align-items:center}
+.trend-actions button{font-size:.88rem}
+#trend-average[aria-pressed=true]{background:var(--wash);border-color:#5b8d7a}
+.trend-readout{justify-content:space-between;font-size:.86rem;margin-bottom:.6rem;min-height:1.35rem}
+.trend-readout p:empty{display:none}
+#trend-average-note{font-variant-numeric:tabular-nums;color:#183346}
 .trend-heading p:empty,.trend-message:empty{display:none}
 .trend-layout{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.5rem}
 .trend-scale{height:var(--trend-height);display:flex;flex-direction:column;justify-content:space-between;text-align:right;font-size:.74rem;line-height:1;font-variant-numeric:tabular-nums;white-space:nowrap}
 .trend-scroll{min-width:0;overflow-x:auto;overflow-y:hidden;padding:.25rem .25rem .4rem}
-.trend-columns{display:grid;grid-template-columns:repeat(12,minmax(2.6rem,1fr));min-width:33rem;background-image:repeating-linear-gradient(to top,transparent 0,transparent calc(var(--trend-grid-step, 25%) - 1px),var(--line) calc(var(--trend-grid-step, 25%) - 1px),var(--line) var(--trend-grid-step, 25%));background-size:100% var(--trend-height);background-repeat:no-repeat}
-.trend-column{display:grid;grid-template-rows:var(--trend-height) auto;gap:.32rem;justify-items:center;min-height:0;min-width:0;padding:0 .2rem .25rem;border-color:transparent;border-radius:.28rem;background:transparent}
-.trend-column:disabled{opacity:1}.trend-column:not(:disabled):hover{background:#e6f0e970}
-.trend-column:focus-visible{outline-offset:-2px}
-.trend-column[aria-pressed=true]{background:var(--wash);border-color:#5b8d7a}
-.trend-column[aria-pressed=true] .trend-month{color:#084e39;font-weight:800}
+.trend-columns{position:relative;display:grid;grid-template-columns:repeat(12,minmax(2.6rem,1fr));min-width:33rem;background-image:repeating-linear-gradient(to top,transparent 0,transparent calc(var(--trend-grid-step, 25%) - 1px),var(--line) calc(var(--trend-grid-step, 25%) - 1px),var(--line) var(--trend-grid-step, 25%));background-size:100% var(--trend-height);background-repeat:no-repeat}
+.trend-column{display:grid;grid-template-rows:var(--trend-height) auto;gap:.32rem;justify-items:center;min-height:0;min-width:0;padding:0 .2rem .25rem;outline:1px solid transparent;outline-offset:-1px;border-radius:.28rem}
+.trend-column:has(.trend-month:enabled):hover{background:#e6f0e970;cursor:pointer}
+.trend-column.selected{background:var(--wash);outline-color:#5b8d7a}
+.trend-column.selected .trend-month{color:#084e39;font-weight:800}
 .trend-plot{width:100%;height:100%;display:flex;align-items:end;justify-content:center}
 .trend-stack{width:min(68%,3rem);display:flex;flex-direction:column-reverse;overflow:hidden;background:var(--accent);border-radius:.23rem .23rem 0 0}
 .trend-stack.missing{height:0;border-bottom:1px dashed #7c9186;background:transparent}
-.trend-segment{display:block;min-height:0}
-.trend-month{color:var(--text);font-size:.72rem;font-weight:600;white-space:nowrap}
+.trend-segment{display:block;min-height:0;border:0;border-radius:0;padding:0;background:var(--segment-color)}
+button.trend-segment:not(:disabled):hover{background:var(--segment-color);filter:brightness(.78)}
+.trend-average-line{position:absolute;inset-inline:0;border-top:2px dashed #183346;filter:drop-shadow(0 1px 0 white);pointer-events:none}
+.trend-month{color:var(--text);font-size:.72rem;font-weight:600;white-space:nowrap;background:transparent;border:0;min-height:1.35rem;padding:0 .16rem}
 .trend-legend{display:flex;flex-wrap:wrap;gap:.35rem .85rem;margin:.75rem 0 .4rem;padding:0;list-style:none}
-.trend-legend li{display:flex;align-items:center;gap:.35rem;font-size:.82rem}
+.trend-key{display:flex;align-items:center;gap:.35rem;font-size:.82rem;min-height:1.9rem;padding:.13rem .38rem;background:transparent}
 .trend-note{margin-top:.25rem}
 .charge-category{max-width:100%;font-size:.87rem}
 #open-review{margin-top:.7rem}.review-dialog{width:min(720px,calc(100vw - 2rem))}
-#review-count{margin-left:.3rem;color:var(--accent)}.sync-note:empty{display:none}
+#review-count{margin-inline-start:.3rem;color:var(--accent)}#review-amount{font-variant-numeric:tabular-nums}.sync-note:empty{display:none}
 .review-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:.7rem;margin-bottom:.75rem}
 .review-heading p,.review-note{font-size:.87rem}.review-heading p{margin-top:.2rem}
 .review-note:empty{display:none}.review-note:not(:empty){margin-bottom:.35rem}

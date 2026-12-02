@@ -15,13 +15,26 @@ const amazonGateway = /\b(?:amazon pay|amzn pmts|amzn com pmts|amazon (?:com )?p
 const amazonPrime = /\b(?:amazon prime|amz prime|amzn prime|prime video)\b/;
 // Some statements join the station name directly to the abbreviation.
 const stationAbbreviation = /(?<![\p{L}\p{N}.])e\.\s*s(?:\.(?![\p{L}\p{N}](?:\.|$))|(?![\p{L}\p{N}.]))/iu;
+const stationWords = /\b(?:estacion|estacio|estac|est) ?(?:(?:de|del) ?)?(?:serv(?:icios?|eis?)?|srv)(?= |$)/;
+const genericFood = /\b(?:food|foods|comida|alimentacio|alimentacion|queviures)\b/;
+const charterTravel = /\b(?:vuelo|voli?|flight|boat|yacht|jet|aereo|bus) charter\b|\bcharter (?:vuelo|voli?|flight|boat|yacht|jet|aereo|bus)\b/;
+const merchantPatterns = new Map([
+  ['Groceries', /\b(?:super(?:mercats?|mercados?)? ?charter|bon ?area|corporacio alimentaria (?:de )?guissona)\b/],
+  ['Bars & cafés', /\b(?:horchaterias?|orxateries?|horchatas?|orxates?|orxata|(?:frankfurt )?bon ?profit ?gava|casa ?nancy|la ?rambleta)\b/],
+  ['General merchandise', /\bba[sz]ar ?oriental\b/],
+  ['Clothing & footwear', /\b(?:rapid ?regidor|zee ?man)\b/],
+  ['Sports & outdoors', /\bguara ?(?:mascun|deportes)\b/],
+  ['Cinema', /\bmooby(?: ?cinem(?:a|as|es))?\b/],
+  ['Wallapop', /\bwalla ?pop\b/],
+]);
 const paymentCategories = new Set(['PayPal', 'Bizum']);
 const sorted = (a, b) => b.cents - a.cents || a.name.localeCompare(b.name);
 const compileRules = rules => rules.map(rule => ({rule, terms: rule.contains.map(normalized).filter(Boolean)}));
 const compiledDefaults = compileRules(DEFAULT_RULES);
-const namedVenues = ['Bars', 'Dining & cafés', 'Takeaway & delivery', 'Stays & accommodation']
+const namedVenues = ['Stays & accommodation', 'Takeaway & delivery']
   .map(category => ({rule: categoryRule(category), terms: merchantAliases(category).map(normalized)}));
 const gasRule = categoryRule('Gas');
+const otherFoodRule = categoryRule('Other food & drink');
 
 export function spendingGroups(transactions, tag = '') {
   const grouped = new Map();
@@ -43,13 +56,15 @@ export function summarize(records) {
     const label = `${party} ${description}`;
     const text = normalized(label);
     const bordered = ` ${text} `;
-    const fuelStation = stationAbbreviation.test(label);
+    const fuelStation = stationAbbreviation.test(label) || stationWords.test(text);
     const hasTerm = term => wholeWordTerms.has(term) || rentTerms.has(term)
       ? bordered.includes(` ${term} `) : text.includes(term);
     const matches = ({rule, terms}) => {
       if (fuelStation && !paymentCategories.has(rule.category) && rule.category !== 'Taxes') return rule === gasRule;
       if (rule.category === 'Groceries' && bonpreuServices.test(text)) return false;
       if (rule.category === 'Amazon' && amazonGateway.test(text)) return false;
+      if (rule.category === 'Groceries' && charterTravel.test(text) && /\bcharter\b/.test(text)) return false;
+      if (merchantPatterns.get(rule.category)?.test(text)) return true;
       return terms.some(term => {
         if (rule.category === 'Rent' && rentTerms.has(term) && otherRental.test(text)) return false;
         if (rule.category === 'Groceries' && term === 'consum' && utilityConsumption.test(text)) return false;
@@ -62,15 +77,16 @@ export function summarize(records) {
     const internal = evidence?.decision ?? automatic;
     const manual = cents < 0 ? categoryRule(evidence?.category) : undefined;
     const inferred = manual ?? compiledDefaults.find(matches)?.rule;
-    const namedVenue = !manual && inferred?.category === 'Bars' ? namedVenues.find(matches)?.rule : undefined;
-    const rule = namedVenue ?? inferred ?? (cents < 0 && !internal ? categoryRule(findMerchantCategory(party, description)) : undefined);
+    const namedVenue = !manual && inferred?.category === 'Bars & cafés' ? namedVenues.find(matches)?.rule : undefined;
+    const rule = namedVenue ?? inferred ?? (cents < 0 && !internal ?
+      categoryRule(findMerchantCategory(party, description)) ?? (genericFood.test(text) ? otherFoodRule : undefined) : undefined);
     const candidate = Boolean(evidence?.transfer || transferWords.test(text));
-    const possible = cents < 0 && candidate && !internal && evidence?.decision === undefined;
-    const kind = internal ? 'internal' : cents >= 0 ? 'credit' : 'spending';
+    const kind = internal ? 'internal' : cents !== 0 && rule?.group === 'Investments' ? 'investment' : cents >= 0 ? 'credit' : 'spending';
+    const possible = kind === 'spending' && candidate && evidence?.decision === undefined;
     const creditCategory = paymentCategories.has(rule?.category) || rule?.category === 'Taxes' ? rule.category : 'Credit or zero';
     const category = {internal: 'Internal transfer', credit: creditCategory}[kind] ??
       (rule?.category ?? reviewCategory);
-    const group = kind === 'spending' || (kind === 'credit' && category !== 'Credit or zero')
+    const group = kind === 'spending' || kind === 'investment' || (kind === 'credit' && category !== 'Credit or zero')
       ? (rule?.group ?? reviewCategory) : '';
     let tags = kind === 'spending' ? rule?.tags ?? [] : [];
     if (category === 'Gyms & fitness' && gymMembershipTerms.some(hasTerm)) tags = [...tags, 'Subscription'];
@@ -84,6 +100,9 @@ export function summarize(records) {
   const needsReview = transactions.filter(row => row.kind === 'spending' && row.category === reviewCategory);
   const reviewTotal = needsReview.reduce((sum, row) => sum - row.cents, 0);
   const categorizedTotal = groups.reduce((sum, group) => sum + group.cents, 0);
+  const investments = transactions.filter(row => row.kind === 'investment');
+  const invested = investments.reduce((sum, row) => sum - Math.min(0, row.cents), 0);
+  const returned = investments.reduce((sum, row) => sum + Math.max(0, row.cents), 0);
   return {transactions, groups, categorizedTotal, needsReview, reviewTotal, total: categorizedTotal + reviewTotal,
-    internalTotal, possibleTotal};
+    internalTotal, possibleTotal, investments, invested, returned};
 }

@@ -469,7 +469,7 @@ test('spending groups keep meal subscriptions and fuel distinct and flag uncerta
   assert.equal(report.total, 18_600);
   assert.equal(report.internalTotal, 169_900);
   assert.equal(report.possibleTotal, 3600);
-  assert.deepEqual(report.transactions[0].tags, ['Subscription', 'Delivery']);
+  assert.deepEqual(report.transactions[0].tags, ['Food', 'Subscription', 'Delivery']);
   assert.equal(report.transactions[0].category, 'Meal subscriptions');
   assert.equal(report.transactions[1].category, 'Groceries');
   assert.equal(report.transactions[2].category, 'Gas');
@@ -486,11 +486,11 @@ test('spending catalog recognizes Catalan descriptions across all default catego
     ['Pagament via PayPal', 'PayPal'],
     ['Bizum enviat', 'Bizum'],
     ['Impost sobre vehicles', 'Taxes'],
-    ['Taverna del barri', 'Bars'],
+    ['Taverna del barri', 'Bars & cafés'],
     ['Subscripció de plats preparats', 'Meal subscriptions'],
     ['Botiga d’alimentació del barri', 'Groceries'],
     ['Menjar per emportar', 'Takeaway & delivery'],
-    ['Menú del dia', 'Dining & cafés'],
+    ['Menú del dia', 'Bars & cafés'],
     ['Recàrrega de vehicle elèctric', 'EV charging'],
     ['Benzina 95', 'Gas'],
     ['Aparcament zona blava', 'Parking & tolls'],
@@ -522,6 +522,15 @@ test('spending catalog recognizes Catalan descriptions across all default catego
     ['Jocs de taula', 'Toys & games'],
     ['Grans magatzems', 'Department stores'],
     ['Reserva d’hotel', 'Stays & accommodation'],
+    ['Suplements esportius', 'Sports nutrition'],
+    ['Components per a PC', 'Computer parts & hardware'],
+    ['Article de Wallapop', 'Wallapop'],
+    ['Botiga multipreu', 'General merchandise'],
+    ['Entrades cinemes', 'Cinema'],
+    ['Alimentació', 'Other food & drink'],
+    ['Fons d’inversió', 'Brokerage & funds'],
+    ['Aportació al pla de pensions', 'Pensions'],
+    ['Compra de criptomonedes', 'Crypto investments'],
   ];
   assert.deepEqual(new Set(examples.map(([, category]) => category)), new Set(DEFAULT_RULES.map(rule => rule.category)));
   const result = summarize(examples.map(([label]) => ['2026-11-18', -100, '', label]));
@@ -542,13 +551,13 @@ test('merchant aliases distinguish overlapping Catalan labels, rentals and Amazo
     ['Mobilitat', '', 'Public transport'], ['T-MOBILITAT', 'Metro', 'Public transport'], ['Rodalies', '', 'Public transport'],
     ['Mobilitat taxi', '', 'Taxi & rideshare'], ['AMZ*PRIME', '', 'Amazon'], ['Amazon.es', '', 'Amazon'],
     ['AMZN Mktp ES', '', 'Amazon'], ['AMAZONMKTPLACE PMTS', '', 'Amazon'],
-    ['Amazon Pay', '', 'Needs review'], ['Amazonia', '', 'Needs review'],
+    ['Amazon Pay', '', 'Needs review'], ['Amazonia', '', 'Bars & cafés'],
     ['', 'Alquiler noviembre', 'Rent'], ['', 'Arrendament de l’habitatge', 'Rent'],
     ['', 'Lloguer d’una furgoneta', 'Needs review'], ['', 'Alquiler de coche', 'Needs review'],
-    ['EL REY DEL BOCATA BCN', 'Compra en restaurante', 'Bars'], ['Quimet & Quimet', '', 'Bars'],
-    ['', 'TPV Frankfurt Hessen Sant Cugat', 'Bars'], ['La Flama Bellvitge', '', 'Bars'],
-    ['Botanics Badalona', '', 'Bars'], ['Donzella de la Costa', '', 'Dining & cafés'],
-    ['HEYMEI', '', 'Dining & cafés'], ['', 'TPV HEY-MEI BCN CAFETERIA', 'Dining & cafés'],
+    ['EL REY DEL BOCATA BCN', 'Compra en restaurante', 'Bars & cafés'], ['Quimet & Quimet', '', 'Bars & cafés'],
+    ['', 'TPV Frankfurt Hessen Sant Cugat', 'Bars & cafés'], ['La Flama Bellvitge', '', 'Bars & cafés'],
+    ['Botanics Badalona', '', 'Bars & cafés'], ['Donzella de la Costa', '', 'Bars & cafés'],
+    ['HEYMEI', '', 'Bars & cafés'], ['', 'TPV HEY-MEI BCN CAFETERIA', 'Bars & cafés'],
     ['HEYMEIWORKS', '', 'Needs review'],
     ['APARTHOTEL RODELLAR', '', 'Stays & accommodation'], ['', 'TPV APARTAHOTEL RODELLAR', 'Stays & accommodation'],
     ['APARTHOTELRODELLAR', '', 'Stays & accommodation'], ['VALLE DE RODELLAR', '', 'Stays & accommodation'],
@@ -587,7 +596,7 @@ test('dotted E.S. identifies gas stations anywhere on a charge while preserving 
     [date, -1000, 'E.S. La Ronda', '', {category: 'Bars'}],
   ]);
   assert.deepEqual(report.transactions.map(row => row.category), [
-    'Gas', 'Gas', 'Gas', 'Gas', 'Gas', 'Needs review', 'Needs review', 'Electricity & gas', 'PayPal', 'Gas', 'Bars',
+    'Gas', 'Gas', 'Gas', 'Gas', 'Gas', 'Needs review', 'Needs review', 'Electricity & gas', 'PayPal', 'Gas', 'Bars & cafés',
   ]);
   assert.equal(report.transactions.at(-2).manualCategory, 'Gas');
   assert.deepEqual(report.groups.find(group => group.name === 'Transport').categories, [{name: 'Gas', cents: 21_500}]);
@@ -596,21 +605,21 @@ test('dotted E.S. identifies gas stations anywhere on a charge while preserving 
 test('the bundled directory classifies local merchant names and the new shopping, sports and event labels', () => {
   const categories = new Set(DEFAULT_RULES.map(rule => rule.category));
   const allNames = Object.values(directoryData).flat();
-  assert.ok(allNames.length >= 1000);
+  assert.ok(allNames.length >= 50_000);
   assert.equal(new Set(allNames).size, allNames.length);
   assert.ok(Object.keys(directoryData).every(category => categories.has(category)));
   assert.ok(directoryData['Gyms & fitness'].length >= 400);
-  assert.equal(findMerchantCategory('', 'COMPRA TARGETA MACXIPA BCN 1234'), 'Bakeries');
-  assert.equal(findMerchantCategory('La Tagliatella', ''), 'Dining & cafés');
+  assert.equal(findMerchantCategory('', 'COMPRA TARGETA PA ARTESÀ MACXIPA BCN 1234'), 'Bakeries');
+  assert.equal(findMerchantCategory('La Tagliatella', ''), 'Bars & cafés');
   assert.equal(findMerchantCategory('BodyLab Fitness Barcelona', ''), 'Gyms & fitness');
-  assert.equal(findMerchantCategory('', 'COMPRA TARGETA HEYMEI BCN 4321'), 'Dining & cafés');
+  assert.equal(findMerchantCategory('', 'COMPRA TARGETA HEYMEI BCN 4321'), 'Bars & cafés');
   assert.equal(findMerchantCategory('', 'TPV BODYLABFITNESSBARCELONA 1234'), 'Gyms & fitness');
   assert.equal(findMerchantCategory('Tienda local', 'Transferencia emitida'), undefined);
 
   const examples = [
     ['SHARMA CLIMBING', 'Gyms & fitness'], ['DAYDAYGO', 'Groceries'], ['Supermercado del barrio', 'Groceries'],
-    ['AISHANG SUSHI RESTAURANT BAR', 'Dining & cafés'], ['PIZZAMARKET', 'Takeaway & delivery'],
-    ['Compra en café Estació', 'Bars'], ['Autoescuela Zona F', 'Driving schools'],
+    ['AISHANG SUSHI RESTAURANT BAR', 'Bars & cafés'], ['PIZZAMARKET', 'Takeaway & delivery'],
+    ['Compra en café Estació', 'Bars & cafés'], ['Autoescuela Zona F', 'Driving schools'],
     ['Alfasoni', 'Musical instruments'], ['Fira Barcelona', 'Events, fairs & festivals'],
     ['Primavera Sound', 'Events, fairs & festivals'], ['Ticketmaster', 'Events, fairs & festivals'],
     ['Feria', 'Events, fairs & festivals'], ['Hotel Fira', 'Stays & accommodation'],
@@ -651,6 +660,48 @@ test('known subscription products share a tag while keeping their spending categ
     examples.length * 100);
 });
 
+test('statement variants recognize the requested merchants, food services, supplements and hardware', () => {
+  const examples = [
+    ['EST. SERV. SANT JORDI', 'Gas'], ['Est. servicio Can Puig', 'Gas'], ['Estació Servei Puig', 'Gas'],
+    ['EST. DE SERVEI MONTORNÈS', 'Gas'], ['ESTSERV 1234', 'Gas'], ['ES CATALUNYA', 'Needs review'],
+    ['SUPERMERCAT CHARTER', 'Groceries'], ['Corporació Alimentària Guissona', 'Groceries'],
+    ['TPV HORCHATAS BCN', 'Bars & cafés'], ['BAR BON-PROFIT GAVÀ', 'Bars & cafés'],
+    ['SUMUP*CASANANCY', 'Bars & cafés'], ['LA RAMBLETA', 'Bars & cafés'], ['BAZARORIENTAL', 'General merchandise'],
+    ['ZEEMAN 410', 'Clothing & footwear'], ['RÀPID-REGIDOR', 'Clothing & footwear'],
+    ['GUARAMASCUN', 'Sports & outdoors'], ['MOOBYCINEMAS', 'Cinema'], ['WALLA*POP ENVÍOS', 'Wallapop'],
+    ['TPV MACXIPA BCN', 'Bakeries'], ['FOOD', 'Other food & drink'],
+    ['HSNSTORE COM', 'Sports nutrition'], ['H.S.N. SPORTS NUTRITION', 'Sports nutrition'], ['MY PROTEIN ES', 'Sports nutrition'],
+    ['PC COMPONENTES ES', 'Computer parts & hardware'], ['COOL-MOD', 'Computer parts & hardware'],
+    ['NEO BYTE', 'Computer parts & hardware'], ['LIFEINFORMATICA', 'Computer parts & hardware'],
+    ['TAPPER SHOP', 'Meal subscriptions'], ['SIN-SARTEN', 'Meal subscriptions'], ['WETACA', 'Meal subscriptions'],
+    ['KNOWEATS', 'Meal subscriptions'], ['VERITAS KOOKIT', 'Meal subscriptions'], ['HELLO FRESH', 'Meal subscriptions'],
+    ['BENDITOTUPPER', 'Meal subscriptions'], ['FITNESSPOWERFOOD', 'Meal subscriptions'], ['EATSANA', 'Meal subscriptions'],
+    ['PHOSH FOOD', 'Meal subscriptions'], ['COMEDIDA', 'Meal subscriptions'], ['MENUDIET', 'Takeaway & delivery'],
+    ['NO COCINO MÁS', 'Takeaway & delivery'],
+  ];
+  const {transactions} = summarize(examples.map(([label]) => ['2026-12-01', -100, '', label]));
+  for (const [index, [label, expected]] of examples.entries()) assert.equal(transactions[index].category, expected, label);
+  assert.ok(transactions.filter(row => row.group === 'Food & drink').every(row => row.tags.includes('Food')));
+  assert.ok(transactions.filter(row => row.category === 'Meal subscriptions').every(row => row.tags.includes('Subscription')));
+});
+
+test('investments show bank cash flows separately from spending, review and internal transfers', () => {
+  const date = '2026-12-01';
+  const report = summarize([
+    [date, -22000, 'DEGIRO', 'Transferencia emitida', {transfer: true}],
+    [date, 4000, 'Interactive Brokers', 'Transferencia recibida'],
+    [date, -6000, 'Manual contribution', '', {category: 'Pensions'}],
+    [date, -10000, '', 'Traspaso entre cuentas propias', {internal: true}],
+    [date, -700, 'Mercadona', ''],
+  ]);
+  assert.equal(report.invested, 28000);
+  assert.equal(report.returned, 4000);
+  assert.deepEqual(report.investments.map(row => row.category), ['Brokerage & funds', 'Brokerage & funds', 'Pensions']);
+  assert.equal(report.internalTotal, 10000);
+  assert.equal(report.total, 700);
+  assert.deepEqual(report.needsReview, []);
+});
+
 test('taxes, bars, PayPal and Bizum stay distinct without inflating spending with incoming or internal transfers', () => {
   const date = '2026-11-18';
   const report = summarize([
@@ -666,7 +717,7 @@ test('taxes, bars, PayPal and Bizum stay distinct without inflating spending wit
     [date, -1000, '', 'Bizum', {decision: true}],
   ]);
   assert.deepEqual(report.transactions.map(row => [row.category, row.kind]), [
-    ['Bars', 'spending'], ['Needs review', 'spending'], ['Dining & cafés', 'spending'],
+    ['Bars & cafés', 'spending'], ['Needs review', 'spending'], ['Bars & cafés', 'spending'],
     ['Taxes', 'spending'], ['Taxes', 'credit'], ['PayPal', 'spending'], ['PayPal', 'credit'],
     ['Bizum', 'spending'], ['Bizum', 'credit'], ['Internal transfer', 'internal'],
   ]);
@@ -694,6 +745,16 @@ test('monthly trend follows Madrid months and separates missing history from zer
   assert.equal(trend.points.at(-2).groups.map(group => group.cents).reduce((sum, cents) => sum + cents), 5000);
   assert.deepEqual(trend.points.at(-1).groups, []);
   assert.deepEqual(trend.legend, ['Transport', 'Food & drink']);
+  assert.equal(trend.average, 2500);
+  assert.equal(trend.monthCount, 2);
+  const food = summarizeTrend(months, reports, 'Food & drink');
+  assert.deepEqual(food.legend, ['Meal subscriptions']);
+  assert.equal(food.points.at(-2).cash, 2000);
+  assert.equal(food.average, 1000);
+  const gas = summarizeTrend(months, reports, 'Transport', 'Gas');
+  assert.equal(gas.average, 1500);
+  assert.deepEqual(gas.legend, ['Gas']);
+  assert.equal(summarizeTrend(months, new Map()).average, null);
 });
 
 test('charge review validates input and preserves manual categories across a bank refresh', async () => {

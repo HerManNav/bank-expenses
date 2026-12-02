@@ -1,4 +1,4 @@
-import { groupColor } from './chart.js';
+import { chartColor } from './chart-palette.js';
 
 const madridMonth = new Intl.DateTimeFormat('en', {timeZone: 'Europe/Madrid', year: 'numeric', month: 'numeric'});
 const shortMonth = new Intl.DateTimeFormat(undefined, {month: 'short', timeZone: 'UTC'});
@@ -15,18 +15,22 @@ export function lastTwelveMonths(now = new Date()) {
   return Array.from({length: 12}, (_, index) => new Date(Date.UTC(year, month - 12 + index, 1)).toISOString().slice(0, 7));
 }
 
-export function summarizeTrend(months, reports) {
+export function summarizeTrend(months, reports, groupName, categoryName) {
   const groupTotals = new Map();
   const points = months.map(month => {
     const report = reports.get(month);
     if (!report) return {month, groups: null, cash: 0};
-    const groups = report.groups;
+    const categories = report.groups.find(group => group.name === groupName)?.categories ?? [];
+    const groups = groupName ? categories.filter(category => !categoryName || category.name === categoryName) : report.groups;
     for (const {name, cents} of groups) groupTotals.set(name, (groupTotals.get(name) ?? 0) + cents);
-    return {month, groups, cash: report.categorizedTotal, reviewTotal: report.reviewTotal};
+    return {month, groups, cash: groups.reduce((sum, group) => sum + group.cents, 0),
+      reviewTotal: groupName ? 0 : report.reviewTotal};
   });
   const legend = [...groupTotals].sort(([nameA, centsA], [nameB, centsB]) => centsB - centsA || nameA.localeCompare(nameB))
     .map(([name]) => name);
-  return {points, legend};
+  const imported = points.filter(point => point.groups !== null);
+  const average = imported.length ? imported.reduce((sum, point) => sum + point.cash, 0) / imported.length : null;
+  return {points, legend, average, monthCount: imported.length};
 }
 
 function node(tag, className, value) {
@@ -49,12 +53,16 @@ export function trendScale(maximum) {
 }
 
 export function highlightTrendMonth(columns, selectedMonth) {
-  for (const column of columns.querySelectorAll('button[data-month]'))
-    column.setAttribute('aria-pressed', String(!column.disabled && column.dataset.month === selectedMonth));
+  for (const button of columns.querySelectorAll('button[data-month]')) {
+    const selected = !button.disabled && button.dataset.month === selectedMonth;
+    button.setAttribute('aria-pressed', String(selected));
+    button.parentElement.classList.toggle('selected', selected);
+  }
 }
 
-export function renderTrend(view, {points, legend}, onMonth, selectedMonth) {
-  const {period, columns, scale, legendNode, scroller, details} = view;
+export function renderTrend(view, summary, {onMonth, onDrill, selectedMonth, subgroup, showAverage}) {
+  const {points, legend, average, monthCount} = summary;
+  const {period, columns, scale, legendNode, scroller, details, averageNote} = view;
   const firstRender = columns.childElementCount === 0;
   const scrollLeft = scroller.scrollLeft;
   const start = fullMonth.format(monthDate(points[0].month));
@@ -66,9 +74,15 @@ export function renderTrend(view, {points, legend}, onMonth, selectedMonth) {
     node('span', '', ticks.format((intervals - index) * step / 100))));
   legendNode.replaceChildren(...legend.map(name => {
     const item = node('li');
+    const entry = onDrill ? node('button', 'trend-key') : node('span', 'trend-key');
+    if (onDrill) {
+      entry.type = 'button';
+      entry.addEventListener('click', () => onDrill(name));
+    }
     const swatch = node('span', 'chart-swatch');
-    swatch.style.backgroundColor = groupColor(name);
-    item.append(swatch, node('span', '', name));
+    swatch.style.backgroundColor = chartColor(name, subgroup);
+    entry.append(swatch, node('span', '', name));
+    item.append(entry);
     return item;
   }));
   const describe = ({month, cash, groups, reviewTotal}) => {
@@ -79,37 +93,54 @@ export function renderTrend(view, {points, legend}, onMonth, selectedMonth) {
   columns.replaceChildren(...points.map(point => {
     const {month, cash, groups, reviewTotal} = point;
     const monthName = fullMonth.format(monthDate(month));
-    const column = node('button', 'trend-column');
-    column.type = 'button';
-    column.dataset.month = month;
+    const column = node('div', 'trend-column');
+    const monthButton = node('button', 'trend-month', shortMonth.format(monthDate(month)));
+    monthButton.type = 'button';
+    monthButton.dataset.month = month;
     const breakdown = groups?.map(({name, cents}) => `${name} ${amount(cents)}`).join(', ');
     const pending = reviewTotal ? `${amount(reviewTotal)} needs review` : '';
     const label = groups ? [monthName, `${amount(cash)} categorized`, breakdown, pending].filter(Boolean).join(' · ')
       : `${monthName} · no imported data`;
-    column.setAttribute('aria-label', label);
-    column.title = label;
-    column.disabled = !groups;
-    const plot = node('span', 'trend-plot');
-    plot.setAttribute('aria-hidden', 'true');
-    const stack = node('span', groups ? 'trend-stack' : 'trend-stack missing');
+    monthButton.setAttribute('aria-label', label);
+    monthButton.title = label;
+    monthButton.disabled = !groups;
+    const plot = node('div', 'trend-plot');
+    const stack = node('div', groups ? 'trend-stack' : 'trend-stack missing');
     if (groups) {
       stack.style.height = cash ? `${100 * cash / upper}%` : '2px';
       for (const name of legend) {
         const group = groups.find(item => item.name === name);
         if (!group || !cash) continue;
-        const segment = node('span', 'trend-segment');
+        const segment = node(onDrill ? 'button' : 'span', 'trend-segment');
+        const description = `${monthName} · ${name} · ${amount(group.cents)}`;
+        segment.title = description;
+        if (onDrill) {
+          segment.type = 'button';
+          segment.tabIndex = -1;
+          segment.setAttribute('aria-label', description);
+          segment.dataset.category = name;
+          segment.addEventListener('click', event => { event.stopPropagation(); onDrill(name); });
+        }
         segment.style.flexBasis = `${100 * group.cents / cash}%`;
-        segment.style.backgroundColor = groupColor(name);
+        segment.style.setProperty('--segment-color', chartColor(name, subgroup));
         stack.append(segment);
       }
     }
     plot.append(stack);
-    column.append(plot, node('span', 'trend-month', shortMonth.format(monthDate(month))));
+    column.append(plot, monthButton);
     column.addEventListener('mouseenter', () => describe(point));
-    column.addEventListener('focus', () => describe(point));
+    column.addEventListener('focusin', () => describe(point));
     if (groups) column.addEventListener('click', () => onMonth(month));
     return column;
   }));
+  if (showAverage && average !== null) {
+    const line = node('div', 'trend-average-line');
+    line.style.top = `calc(var(--trend-height) * ${1 - average / upper})`;
+    line.setAttribute('aria-hidden', 'true');
+    columns.append(line);
+  }
+  averageNote.textContent = showAverage ? (average === null ? 'Monthly average unavailable'
+    : `Monthly average ${amount(average)} across ${monthCount} imported ${monthCount === 1 ? 'month' : 'months'}`) : '';
   highlightTrendMonth(columns, selectedMonth);
   const latest = points.find(point => point.month === selectedMonth && point.groups) ?? points.findLast(point => point.groups);
   if (latest) describe(latest);

@@ -1,5 +1,6 @@
 import { DEFAULT_RULES, reviewCategory, spendingGroups, summarize } from './spending.js';
-import { chartColor, drawDonut, groupColor } from './chart.js';
+import { donutHit, donutSlices, drawDonut } from './chart.js';
+import { chartColor } from './chart-palette.js';
 import { lastTwelveMonths, highlightTrendMonth, renderTrend, summarizeTrend } from './trend.js';
 
 const byId = id => document.getElementById(id);
@@ -13,16 +14,26 @@ const pageSize = 25;
 const categoryOptions = Map.groupBy([...DEFAULT_RULES].sort((a, b) =>
   a.group.localeCompare(b.group) || a.category.localeCompare(b.category)), rule => rule.group);
 const monthRequests = new Map();
+const donut = byId('donut');
 let state;
 let currentRecords = [];
 let report;
 let busy = false;
 let chartGroup;
 let chartCategory;
+let chartSlices = [];
+let chartHighlight;
+let chartFocus;
+let chartRestore;
 let categoryLimit = pageSize;
 let reviewLimit = pageSize;
+let investmentLimit = pageSize;
 let trendVisible = false;
 let trendGeneration = 0;
+let trendData;
+let trendGroup;
+let trendCategory;
+let showTrendAverage = false;
 
 function show(message, error = false, target = 'status') {
   const element = byId(target);
@@ -55,10 +66,10 @@ function updateButtons() {
   for (const control of byId('review-rows').querySelectorAll('button, select')) control.disabled = busy;
 }
 
-async function load() {
+async function load(view) {
   invalidateReports();
   const selector = byId('month');
-  const savedMonth = selector.value;
+  const savedMonth = view?.month ?? selector.value;
   state = await request('/api/status');
   byId('connection').textContent = state.expires ? Date.parse(state.expires) > Date.now()
     ? `${state.bank} approved until ${localDate.format(new Date(state.expires))}` : 'Renew approval' : 'Ready to connect';
@@ -70,7 +81,7 @@ async function load() {
   if (!state.months.length) selector.add(new Option('No months available', ''));
   for (const month of state.months) selector.add(new Option(monthFormat.format(new Date(`${month}-01T00:00:00Z`)), month));
   if (state.months.includes(savedMonth)) selector.value = savedMonth;
-  await loadMonth();
+  await loadMonth(view?.tag);
   updateTrend();
 }
 
@@ -89,26 +100,76 @@ function monthRecords(month, revision = state.lastSync) {
   return entry.promise;
 }
 
-async function loadMonth() {
+async function loadMonth(tag) {
   const month = byId('month').value;
   currentRecords = month ? await monthRecords(month) : [];
-  render();
+  render(tag);
   highlightTrendMonth(byId('trend-columns'), month);
 }
 
 async function chooseMonth(month, focus = false) {
-  if (busy) return;
+  if (busy || month === byId('month').value && !chartGroup && !byId('tag-filter').value &&
+      history.state?.spending?.month === month) return;
   byId('month').value = month;
   await work('Loading spending…', async () => {
     chartGroup = chartCategory = undefined;
-    reviewLimit = pageSize;
+    reviewLimit = investmentLimit = pageSize;
     byId('review-filter').value = 'all';
     show('', false, 'review-status');
     byId('tag-filter').value = '';
-    await loadMonth();
+    await loadMonth('');
+    saveChartView();
     show('');
   });
   if (focus) byId('month').focus();
+}
+
+function saveChartView(replace = false, leafSteps = 0) {
+  const spending = {month: byId('month').value, tag: byId('tag-filter').value, group: chartGroup, category: chartCategory, leafSteps};
+  if (replace) history.replaceState({spending}, '', '/');
+  else history.pushState({spending}, '');
+}
+
+function restoreChartView(view) {
+  if (!view || !state) return;
+  if (busy) { chartRestore = view; return; }
+  const month = state.months.includes(view.month) ? view.month : state.months[0] ?? '';
+  chartGroup = view.group;
+  chartCategory = view.category;
+  categoryLimit = pageSize;
+  if (month === byId('month').value) {
+    byId('tag-filter').value = report.transactions.some(item => item.tags.includes(view.tag)) ? view.tag : '';
+    renderChart();
+  } else {
+    byId('month').value = month;
+    reviewLimit = investmentLimit = pageSize;
+    byId('review-filter').value = 'all';
+    work('Loading spending…', async () => { await loadMonth(view.tag); show(''); });
+  }
+}
+
+function renderTrendView() {
+  if (!trendData) return;
+  const {months, reports} = trendData;
+  const title = byId('trend-title');
+  title.textContent = trendCategory ?? trendGroup ?? 'Spending over the last 12 months';
+  const back = byId('trend-back');
+  back.hidden = !trendGroup;
+  back.textContent = trendCategory ? `← ${trendGroup}` : '← All categories';
+  byId('trend-average').disabled = false;
+  byId('trend-average').setAttribute('aria-pressed', String(showTrendAverage));
+  renderTrend({period: byId('trend-period'), details: byId('trend-details'), columns: byId('trend-columns'),
+    scale: byId('trend-scale'), scroller: byId('trend-scroll'), legendNode: byId('trend-legend'),
+    averageNote: byId('trend-average-note')}, summarizeTrend(months, reports, trendGroup, trendCategory), {
+    onMonth: month => chooseMonth(month, true), selectedMonth: byId('month').value,
+    subgroup: Boolean(trendGroup), showAverage: showTrendAverage,
+    onDrill: trendCategory ? null : name => {
+      if (trendGroup) trendCategory = name;
+      else trendGroup = name;
+      renderTrendView();
+      back.focus({preventScroll: true});
+    },
+  });
 }
 
 async function updateTrend() {
@@ -128,9 +189,8 @@ async function updateTrend() {
     }
     if (generation !== trendGeneration) return;
     byId('trend-chart').hidden = false;
-    renderTrend({period: byId('trend-period'), details: byId('trend-details'), columns: byId('trend-columns'),
-      scale: byId('trend-scale'), scroller: byId('trend-scroll'), legendNode: byId('trend-legend')},
-    summarizeTrend(months, reports), month => chooseMonth(month, true), byId('month').value);
+    trendData = {months, reports};
+    renderTrendView();
     byId('trend-status').textContent = '';
   } catch (error) {
     if (generation === trendGeneration) byId('trend-status').textContent = error.message || 'Could not load spending history.';
@@ -149,36 +209,37 @@ function renderChart() {
   const groups = tag ? spendingGroups(report.transactions, tag) : report.groups;
   const group = groups.find(item => item.name === chartGroup);
   const category = group?.categories.find(item => item.name === chartCategory);
-  const segments = group?.categories ?? groups.map(item => ({...item, color: groupColor(item.name)}));
+  const segments = (group?.categories ?? groups).map(item => ({...item, color: chartColor(item.name, Boolean(group))}));
   const chartTotal = group?.cents ?? segments.reduce((sum, item) => sum + item.cents, 0);
   byId('all-groups').hidden = !group;
-  byId('all-groups').textContent = category ? `← ${group.name}` : '← All categories';
+  byId('all-groups').title = category ? `Back to ${group.name}` : 'Back to all categories';
+  byId('all-groups').setAttribute('aria-label', byId('all-groups').title);
   byId('spending-title').textContent = group?.name ?? 'Spending by category';
   byId('spending-chart').hidden = segments.length === 0;
   byId('chart-caption').textContent = category?.name ?? (group ? group.name : tag || 'Categorized spending');
   byId('chart-amount').textContent = amount(category?.cents ?? chartTotal);
-  drawDonut(byId('donut'), segments, category?.name);
+  chartSlices = donutSlices(segments);
+  chartHighlight = undefined;
+  donut.style.cursor = '';
+  drawDonut(donut, chartSlices, category?.name);
   const legend = byId('chart-legend');
   legend.replaceChildren();
-  for (const [index, segment] of segments.entries()) {
+  for (const segment of segments) {
     const item = element('li');
     const button = element('button', undefined, 'chart-key');
     button.dataset.name = segment.name;
     const swatch = element('span', undefined, 'chart-swatch');
-    swatch.style.backgroundColor = segment.color ?? chartColor(index);
+    swatch.style.backgroundColor = segment.color;
     const name = element('span', segment.name, 'chart-name');
     const value = element('strong', amount(segment.cents), 'chart-value');
     const portion = element('span', percent.format(segment.cents / chartTotal), 'chart-share');
     button.append(swatch, name, value, portion);
     button.setAttribute('aria-pressed', String(category?.name === segment.name));
-    button.addEventListener('click', () => {
-      if (group) chartCategory = chartCategory === segment.name ? undefined : segment.name;
-      else { chartGroup = segment.name; chartCategory = undefined; }
-      categoryLimit = pageSize;
-      renderChart();
-      if (group) byId('chart-legend').querySelectorAll('button')[index]?.focus();
-      else byId('all-groups').focus();
-    });
+    button.addEventListener('click', () => selectSegment(segment.name));
+    button.addEventListener('pointerenter', () => highlightSlice(segment.name));
+    button.addEventListener('pointerleave', () => highlightSlice());
+    button.addEventListener('focus', () => highlightSlice(segment.name));
+    button.addEventListener('blur', () => highlightSlice());
     item.append(button);
     legend.append(item);
   }
@@ -189,6 +250,49 @@ function renderChart() {
   byId('category-title').textContent = category?.name ?? '';
   byId('category-transactions').replaceChildren(...categoryRows.slice(0, categoryLimit).map(transactionRow));
   byId('show-category-rows').hidden = categoryRows.length <= categoryLimit;
+  if (chartFocus) {
+    legendButton(chartFocus)?.focus({preventScroll: true});
+    chartFocus = undefined;
+  }
+}
+
+function legendButton(name) {
+  return [...byId('chart-legend').querySelectorAll('button')].find(button => button.dataset.name === name);
+}
+
+function highlightSlice(name) {
+  if (chartHighlight === name) return;
+  legendButton(chartHighlight)?.classList.remove('highlighted');
+  chartHighlight = name;
+  legendButton(name)?.classList.add('highlighted');
+  drawDonut(donut, chartSlices, name ?? chartCategory);
+}
+
+function sliceAt(event) {
+  const {left, top, width, height} = donut.getBoundingClientRect();
+  return donutHit(chartSlices, (event.clientX - left) * 2 / width - 1, (event.clientY - top) * 2 / height - 1,
+    chartHighlight ?? chartCategory);
+}
+
+function selectSegment(name) {
+  if (busy || !chartSlices.some(slice => slice.name === name)) return;
+  const drillingFromRoot = byId('all-groups').hidden;
+  if (drillingFromRoot) { chartGroup = name; chartCategory = undefined; }
+  else if (chartCategory === name) { backInChart(); return; }
+  else {
+    chartCategory = name;
+    chartFocus = name;
+  }
+  categoryLimit = pageSize;
+  saveChartView(false, drillingFromRoot ? 0 : (history.state?.spending?.leafSteps ?? 0) + 1);
+  renderChart();
+  if (drillingFromRoot) byId('all-groups').focus({preventScroll: true});
+}
+
+function backInChart() {
+  if (busy || byId('all-groups').hidden) return;
+  chartFocus = chartCategory ?? chartGroup;
+  history.go(chartCategory ? -(history.state?.spending?.leafSteps || 1) : -1);
 }
 
 function byDate(a, b) { return b.date.localeCompare(a.date); }
@@ -201,8 +305,9 @@ function transactionRow(item) {
   const secondary = element('div', undefined, 'transaction-meta');
   secondary.append(element('span', monthDay(item.date)));
   for (const tag of item.tags) secondary.append(element('span', tag, 'tag'));
+  if (item.kind === 'investment') secondary.append(element('span', item.category, 'tag'));
   description.append(secondary);
-  row.append(description, element('strong', amount(Math.abs(item.cents)), 'transaction-amount'));
+  row.append(description, element('strong', amount(item.kind === 'investment' ? item.cents : Math.abs(item.cents)), 'transaction-amount'));
   return row;
 }
 
@@ -260,17 +365,30 @@ function renderReview() {
   byId('show-review-rows').hidden = rows.length <= reviewLimit;
 }
 
-function render() {
+function renderInvestments() {
+  const {investments, invested, returned} = report;
+  const month = byId('month').value;
+  byId('investment-month').textContent = month ? monthFormat.format(new Date(`${month}-01T00:00:00Z`)) : 'No imported month';
+  byId('invested').textContent = amount(invested);
+  byId('investment-returns').textContent = amount(returned);
+  byId('investment-details').hidden = !investments.length;
+  byId('investment-rows').replaceChildren(...investments.toSorted(byDate).slice(0, investmentLimit).map(transactionRow));
+  byId('show-investment-rows').hidden = investments.length <= investmentLimit;
+}
+
+function render(savedTag) {
   report = summarize(currentRecords);
   const select = byId('tag-filter');
-  const previous = select.value;
+  const previous = savedTag ?? select.value;
   const tags = [...new Set(report.transactions.flatMap(item => item.tags))].sort((a, b) => a.localeCompare(b));
   select.replaceChildren(new Option('All tags', ''), ...tags.map(tag => new Option(tag, tag)));
   if (tags.includes(previous)) select.value = previous;
   select.disabled = tags.length === 0;
   renderChart();
+  renderInvestments();
   const {needsReview, reviewTotal, categorizedTotal} = report;
   byId('review-count').textContent = needsReview.length;
+  byId('review-amount').textContent = amount(reviewTotal);
   byId('review-summary-status').textContent = needsReview.length
     ? `${needsReview.length} uncategorized ${needsReview.length === 1 ? 'charge' : 'charges'} · ${amount(reviewTotal)}`
     : 'No charges need categorizing this month.';
@@ -304,7 +422,15 @@ async function work(loading, operation, target = 'status') {
   show(loading, false, target);
   try { await operation(); }
   catch (error) { show(error instanceof SyntaxError ? 'The server returned an unexpected response. Try again.' : error.message, true, target); }
-  finally { busy = false; updateButtons(); }
+  finally {
+    busy = false;
+    updateButtons();
+    if (chartRestore) {
+      const view = chartRestore;
+      chartRestore = undefined;
+      restoreChartView(view);
+    }
+  }
 }
 
 for (const button of document.querySelectorAll('[data-close]')) button.addEventListener('click', () => byId(button.dataset.close).close());
@@ -396,16 +522,33 @@ byId('confirm-bank-account').addEventListener('click', () => work('Saving this a
 byId('month').addEventListener('change', event => chooseMonth(event.currentTarget.value));
 byId('tag-filter').addEventListener('change', () => {
   chartGroup = chartCategory = undefined;
+  saveChartView();
   renderChart();
 });
-byId('all-groups').addEventListener('click', () => {
-  const previous = chartCategory ?? chartGroup;
-  if (!chartCategory) chartGroup = undefined;
-  chartCategory = undefined;
-  renderChart();
-  [...byId('chart-legend').querySelectorAll('button')].find(button => button.dataset.name === previous)?.focus();
+window.addEventListener('popstate', event => restoreChartView(event.state?.spending));
+byId('all-groups').addEventListener('click', backInChart);
+donut.addEventListener('pointermove', event => {
+  const slice = sliceAt(event);
+  donut.style.cursor = slice ? 'pointer' : '';
+  highlightSlice(slice?.name);
+});
+donut.addEventListener('pointerleave', () => highlightSlice());
+donut.addEventListener('click', event => {
+  const slice = sliceAt(event);
+  if (slice) selectSegment(slice.name);
 });
 byId('show-category-rows').addEventListener('click', () => { categoryLimit += pageSize; renderChart(); });
+byId('show-investment-rows').addEventListener('click', () => { investmentLimit += pageSize; renderInvestments(); });
+byId('trend-back').addEventListener('click', () => {
+  if (trendCategory) trendCategory = undefined;
+  else trendGroup = undefined;
+  renderTrendView();
+  if (!trendGroup) byId('trend-legend').querySelector('button')?.focus({preventScroll: true});
+});
+byId('trend-average').addEventListener('click', () => {
+  showTrendAverage = !showTrendAverage;
+  renderTrendView();
+});
 const reviewDialog = byId('review-dialog');
 let pressedReviewBackdrop = false;
 
@@ -479,9 +622,12 @@ const trendObserver = new IntersectionObserver(entries => {
 trendObserver.observe(byId('trend-panel'));
 
 work('', async () => {
-  await load();
   const approval = new URLSearchParams(location.search).get('approval');
-  if (approval) history.replaceState(null, '', '/');
+  const view = approval ? null : history.state?.spending;
+  chartGroup = view?.group;
+  chartCategory = view?.category;
+  await load(view);
+  saveChartView(true, view?.leafSteps);
   if (approval === 'history') {
     await syncFromBank({extendedHistory: true});
   } else if (approval === 'choose' && state.selection) showAccountSelection();

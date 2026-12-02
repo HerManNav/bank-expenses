@@ -1,11 +1,16 @@
 import { directoryData } from './merchant-directory-data.js';
 import { normalized } from './transaction-text.js';
 
-const bankPrefix = /^(?:(?:compra|pagament|pago)(?: (?:amb|con))?(?: (?:targeta|tarjeta))?(?: (?:a|en))?|tpv|pos) /;
-const branchCode = /^(?:bcn|barcelona|terrassa|es|\d+)$/;
+const bankPrefix = /^(?:(?:compra|pagament|pago)(?: (?:amb|con))?(?: (?:targeta|tarjeta))?(?: (?:a|en))?|tpv|pos|sum ?up|paycomet|stripe) /;
+const branchCode = /^(?:bcn|barcelona|terrassa|madrid|espana|es|\d+)$/;
+const legalSuffix = / (?:s l u|s l|s a u|s a|sl|slu|sa|sau|scp|sccp)$/;
 const genericLead = /^(?:alimentacio|alimentacion|apartaments?|apartamentos?|barcelona|bocadillos|cafeteria|centre|centro|comercial|distribucio|distribuciones|farmacia|ferreteria|fruteria|gimnasio|hotel|market|mercado|pasteleria|pastisseria|peluqueria|perruqueria|restaurante?|supermercad[oa]s?|supermercats?|tienda)$/;
 let index;
 let shortNames;
+
+function merchantText(label) {
+  return normalized(label).replace(bankPrefix, '').replace(bankPrefix, '');
+}
 
 function buildIndex() {
   const root = new Map();
@@ -25,7 +30,7 @@ function buildIndex() {
 }
 
 function matchLabel(label) {
-  const text = normalized(label).replace(bankPrefix, '');
+  const text = merchantText(label);
   if (!text) return undefined;
   const words = text.split(' ');
   index ??= buildIndex();
@@ -53,13 +58,18 @@ function buildShortNameIndex() {
     for (const name of names) {
       const words = name.split(' ');
       const [first, second] = words;
-      const aliases = new Set([name]);
+      const aliases = new Set();
+      const compact = words.join('');
+      if (words.length <= 5 && name.length >= 6) aliases.add(name);
+      if (compact.length >= 9) aliases.add(compact);
       if (words.length > 1) {
-        const joined = words.join('');
-        if (joined.length >= 9) aliases.add(joined);
         if (words.length > 2 && /^\p{L}{6,}$/u.test(first) && !genericLead.test(first)) aliases.add(first);
-        if (words.length > 2 && first.length + second.length >= 10 && !genericLead.test(first))
-          aliases.add(`${first} ${second}`);
+        for (let length = 2; length < Math.min(words.length, 6); length++) {
+          if (genericLead.test(first) || branchCode.test(first) || first.length + second.length < 10) break;
+          const prefix = words.slice(0, length);
+          aliases.add(prefix.join(' '));
+          aliases.add(prefix.join(''));
+        }
       }
       for (const alias of aliases) namesByAlias.set(alias, namesByAlias.has(alias) ? null : category);
     }
@@ -68,12 +78,16 @@ function buildShortNameIndex() {
 }
 
 function matchShortName(label) {
-  const words = normalized(label).replace(bankPrefix, '').split(' ');
+  let words = merchantText(label).split(' ');
   while (words.length > 1 && branchCode.test(words.at(-1))) words.pop();
-  if (words.length > 2 || words.join('').length < 6 || (words.length === 1 && (branchCode.test(words[0]) ||
-      genericLead.test(words[0])))) return undefined;
+  words = words.join(' ').replace(legalSuffix, '').split(' ');
+  const compact = words.join('');
+  if (words.length > 5 || compact.length < 6 || branchCode.test(words[0]) || genericLead.test(words[0])) return undefined;
   shortNames ??= buildShortNameIndex();
-  return shortNames.get(words.join(' ')) ?? undefined;
+  const spaced = shortNames.get(words.join(' '));
+  const joined = compact.length >= 9 ? shortNames.get(compact) : undefined;
+  if (spaced === null || joined === null || (spaced && joined && spaced !== joined)) return undefined;
+  return spaced ?? joined;
 }
 
 export function findMerchantCategory(party, description) {

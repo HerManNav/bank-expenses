@@ -1,4 +1,4 @@
-"""Build the browser merchant directory from the published Barcelona-area CSVs."""
+"""Build the browser merchant directory from published Spanish business directories."""
 
 import argparse
 import csv
@@ -12,8 +12,7 @@ from pathlib import Path
 BARCELONA_CODES = {
     'Groceries': '1000020 1002000 1003000 1005000 1007000',
     'Bakeries': '1006000',
-    'Bars': '1400001 1400004',
-    'Dining & cafés': '1400002 1400005',
+    'Bars & cafés': '1400001 1400002 1400004 1400005',
     'Takeaway & delivery': '1000010 1400003',
     'Stays & accommodation': '1400100',
     'Gyms & fitness': '1700310',
@@ -33,8 +32,7 @@ BARCELONA_CODES = {
 TERRASSA_CODES = {
     'Groceries': '641 6421 6422 6423 6424 6425 6426 6431 6432 6471 6472 6473 6474',
     'Bakeries': '6441 6442 6443',
-    'Bars': '6731 6732',
-    'Dining & cafés': '6711 6712 6713 6714 6715 6721 6722 6723',
+    'Bars & cafés': '6711 6712 6713 6714 6715 6721 6722 6723 6731 6732',
     'Takeaway & delivery': '6779',
     'Stays & accommodation': '681 682 683 684 685 687',
     'Driving schools': '9331',
@@ -46,6 +44,41 @@ TERRASSA_CODES = {
     'Clothing & footwear': '6512 6513 6514 6515 6516',
     'Books & stationery': '6594',
     'Beauty & personal care': '6523 9721 9722',
+}
+ACTIVITY_CODES = {
+    'Groceries': '4711 472 4721 4722 4723 4725 4729',
+    'Bakeries': '4724 1071',
+    'Bars & cafés': '561 5610 563 5630',
+    'Stays & accommodation': '551 5510 552 5520 553 5530 559 5590',
+    'Driving schools': '8553',
+    'Gas': '4730',
+    'Parking & tolls': '5221',
+    'Vehicle maintenance': '452 4520',
+    'Pharmacy': '4773',
+    'Electronics & appliances': '474 4741 4742 4743 4754',
+    'Home & DIY': '4751 4752 4753 4759',
+    'Clothing & footwear': '4771 4772 9523',
+    'Books & stationery': '4761 4762',
+    'Sports & outdoors': '4764',
+    'Toys & games': '4765',
+    'Beauty & personal care': '4775 9602',
+    'General merchandise': '4719',
+    'Cinema': '5914',
+    'Gyms & fitness': '9313',
+    'Events, fairs & festivals': '9004',
+}
+LOCAL_ACTIVITY_LABELS = {
+    'Bars & cafés': r'\b(?:restaurant(?:e|s|es)?|bar|cafeteria|orxateria|horchateria)\b',
+    'Groceries': r'\b(?:supermercat|supermercado|queviures|carnisseria|peixateria|fruteria)\b',
+    'Bakeries': r'\b(?:fleca|forn de pa|pastisseria|panaderia)\b',
+    'Stays & accommodation': r'\b(?:hotel|hostal|camping|turisme rural)\b',
+    'Beauty & personal care': r'\b(?:perruqueria|peluqueria|centre d estetica)\b',
+    'Gas': r'\b(?:gasolinera|benzinera|estacio de servei)\b',
+    'Vehicle maintenance': r'\b(?:taller mecanic|taller de reparacio de vehicles)\b',
+    'Home & DIY': r'\b(?:ferreteria|bricolatge)\b',
+    'Clothing & footwear': r'\b(?:botiga de roba|sabateria|reparacio de calcat)\b',
+    'Pharmacy': r'\bfarmacia\b',
+    'Driving schools': r'\bautoescola\b',
 }
 GENERIC = set('''bar bars cafe cafeteria coffee restaurant restaurante restaurantes rest restoracio food take away
     menjar comer catering tap tapas tapes tapasbar taverna taberna local privat bcn barcelona terrassa catalunya
@@ -61,7 +94,9 @@ GENERIC = set('''bar bars cafe cafeteria coffee restaurant restaurante restauran
     studio estudio sport wellness club equipaments equipamiento wellness centre cultural esportiu poliesportiu
     municipal instalaciones instal lacions deporte esports sa sl slne slu scp sccp s l u no name sense nom
     sn sz sin nombre actividad activitat buits oficina articulos generales varios altres'''.split())
-PLACEHOLDER = re.compile(r'^(?:s n|sn|s d|n d|nd|n a|na|sense nom|sin nombre|no consta|sense retol|sin rotulo)\b')
+PLACEHOLDER = re.compile(r'^(?:s n|sn|s d|n d|nd|n a|na|sense nom|sin nombre|no consta|sense retol|sin rotulo|'
+                         r'vivienda(?: de uso)? turistic[ao]|habitatge(?: d us| us)? turistic|hut(?:b|g|l|t)?|'
+                         r'comunitat de propietaris|comunidad de propietarios|parking privat|aparcament privat)\b')
 DRIVING = re.compile(r'\b(?:auto ?escol(?:a|es)|auto ?escuel(?:a|as)|escola de conduccio|escuela de conduccion)\b')
 FITNESS = re.compile(r'\b(?:gimnas(?:os|io|ios)?|climbing|rocodrom(?:o|s)?|boulder|crossfit|fitness|centre esportiu|centro deportivo)\b')
 MUSIC_STORE = re.compile(r'\b(?:disc[os]+|disqueria|vinils?|vinil[oa]s?|vinyl|records?|record shop)\b')
@@ -96,7 +131,7 @@ def code_lookup(groups):
     return {code: category for category, codes in groups.items() for code in codes.split()}
 
 
-def build(barcelona, sports, terrassa):
+def build(barcelona, sports, terrassa, diba, madrid, tourism):
     candidates = defaultdict(set)
 
     def add(name, category):
@@ -127,12 +162,27 @@ def build(barcelona, sports, terrassa):
         if section == '1':
             add(normalized(raw), categories.get(code))
 
+    categories = code_lookup(ACTIVITY_CODES)
+    labels = [(re.compile(pattern), category) for category, pattern in LOCAL_ACTIVITY_LABELS.items()]
+    for raw, code, activity in rows(diba, ('NOM_COMERCIAL', 'CODI_CCAE', 'DESCRIPCIO_ACTIVITAT')):
+        category = categories.get(code)
+        if not code and raw:
+            description = normalized(activity)
+            category = next((name for pattern, name in labels if pattern.search(description)), None)
+        add(normalized(raw), category)
+
+    for raw, code, status in rows(madrid, ('rotulo', 'id_epigrafe', 'id_situacion_local'), ';'):
+        if status == '1' and code != '551005':
+            add(normalized(raw), categories.get(code[:4]))
+
+    for raw, kind, status in rows(tourism, ('r_tol', 'tipus_establiment', 'estat')):
+        if status == 'Alta' and not normalized(kind).startswith(('habitatge', 'llar')):
+            add(normalized(raw), 'Stays & accommodation')
+
     grouped = defaultdict(list)
     for name, assigned in sorted(candidates.items()):
         if len(assigned) == 1:
             grouped[next(iter(assigned))].append(name)
-    if sum(map(len, grouped.values())) < 1000:
-        raise ValueError('The directory has fewer than 1,000 distinct merchant names.')
     return grouped
 
 
@@ -153,9 +203,11 @@ def write(groups, output):
 
 if __name__ == '__main__':
     cli = argparse.ArgumentParser(description=__doc__)
-    for name in ('barcelona', 'sports', 'terrassa', 'output'):
+    for name in ('barcelona', 'sports', 'terrassa', 'diba', 'madrid', 'tourism', 'output'):
         cli.add_argument(name, type=Path)
     args = cli.parse_args()
-    directory = build(args.barcelona, args.sports, args.terrassa)
+    directory = build(args.barcelona, args.sports, args.terrassa, args.diba, args.madrid, args.tourism)
+    if sum(map(len, directory.values())) < 50_000:
+        raise ValueError('The directory has fewer than 50,000 distinct categorized merchant names.')
     write(directory, args.output)
     print(f'{sum(map(len, directory.values())):,} unique names across {len(directory)} categories.')

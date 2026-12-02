@@ -1,41 +1,42 @@
-const colors = [
-  '#176a54', '#ca7940', '#536ca4', '#956186', '#438488',
-  '#9b6b46', '#7d8146', '#7b8dae', '#a76461', '#708175',
-];
+const turn = Math.PI * 2;
+const ring = 0.81;
+const thickness = 0.29;
+const emphasis = 0.08;
 
-export const chartColor = index => colors[index % colors.length];
-
-const groupColors = new Map([
-  ['Food & drink', colors[0]], ['Transport', colors[2]], ['Housing & bills', colors[1]],
-  ['Shopping', colors[3]], ['Health', colors[4]], ['Entertainment', colors[5]], ['Travel', colors[6]],
-  ['Payment services', colors[7]], ['Taxes', colors[8]],
-  ['Technology', '#6740a2'],
-]);
-
-export function groupColor(name) {
-  const known = groupColors.get(name);
-  if (known) return known;
-  const index = [...name].reduce((hash, character) => (hash + character.codePointAt(0)) % colors.length, 0);
-  return chartColor(index);
+export function donutSlices(segments) {
+  const total = segments.reduce((sum, segment) => sum + segment.cents, 0);
+  let start = 0;
+  return segments.map(segment => {
+    const length = segment.cents / total * turn;
+    const gap = segments.length > 1 ? Math.min(0.023, length * 0.16) : 0;
+    const slice = {...segment, from: start + gap, to: start + length - gap};
+    start += length;
+    return slice;
+  });
 }
 
-export function drawDonut(canvas, segments, selected) {
+export function donutHit(slices, x, y, highlighted) {
+  const radius = Math.hypot(x, y);
+  const angle = (Math.atan2(y, x) + Math.PI / 2 + turn) % turn;
+  return slices.find(slice => {
+    const width = thickness + (highlighted === slice.name ? emphasis : 0);
+    return Math.abs(radius - ring) <= width / 2 && angle >= slice.from && angle <= slice.to;
+  });
+}
+
+export function drawDonut(canvas, slices, highlighted) {
   const context = canvas.getContext('2d');
   if (!context) return;
   const center = canvas.width / 2;
-  const total = segments.reduce((sum, segment) => sum + segment.cents, 0);
   context.clearRect(0, 0, canvas.width, canvas.height);
-  context.lineWidth = center * 0.31;
-  let start = -Math.PI / 2;
-  for (const [index, segment] of segments.entries()) {
-    const length = (segment.cents / total) * Math.PI * 2;
-    const gap = segments.length > 1 ? Math.min(0.023, length * 0.16) : 0;
-    context.globalAlpha = selected && selected !== segment.name ? 0.32 : 1;
-    context.strokeStyle = segment.color ?? chartColor(index);
+  for (const slice of slices) {
+    const active = highlighted === slice.name;
+    context.globalAlpha = highlighted && !active ? 0.36 : 1;
+    context.strokeStyle = slice.color;
+    context.lineWidth = center * (thickness + (active ? emphasis : 0));
     context.beginPath();
-    context.arc(center, center, center * 0.82, start + gap, start + length - gap);
+    context.arc(center, center, center * ring, slice.from - Math.PI / 2, slice.to - Math.PI / 2);
     context.stroke();
-    start += length;
   }
   context.globalAlpha = 1;
 }

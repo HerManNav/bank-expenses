@@ -3,13 +3,15 @@ import { normalized } from './transaction-text.js';
 
 const baseRules = [
   {group: 'Food & drink', category: 'Meal subscriptions', tags: ['Subscription', 'Delivery'],
-    contains: ['wetaca', 'hello fresh', 'hellofresh', 'foodinthebox']},
+    contains: []},
   {group: 'Food & drink', category: 'Groceries',
     contains: ['mercadona', 'lidl', 'aldi', 'carrefour', 'eroski', 'bonpreu', 'consum s.coop', 'hipercor', 'ahorramas']},
   {group: 'Food & drink', category: 'Takeaway & delivery', tags: ['Delivery'],
     contains: ['glovo', 'just eat', 'uber eats', 'deliveroo']},
-  {group: 'Food & drink', category: 'Dining & cafés',
-    contains: ['restaurante', 'burger king', 'mcdonald', 'telepizza']},
+  {group: 'Food & drink', category: 'Bars & cafés',
+    contains: ['bar', 'bars', 'café', 'cafetería', 'taverna', 'taberna', 'cerveseria', 'cervecería',
+      'cocteleria', 'cocktail bar', 'restaurante', 'burger king', 'mcdonald', 'telepizza',
+      'horchata', 'horchatas', 'horchatería', 'horchaterías', 'orxata', 'orxates', 'orxateria', 'orxateries']},
   {group: 'Transport', category: 'EV charging', tags: ['Vehicle', 'Electric'],
     contains: ['electromaps', 'ionity', 'tesla supercharger', 'iberdrola recarga', 'zunder']},
   {group: 'Transport', category: 'Gas', tags: ['Vehicle'],
@@ -31,7 +33,7 @@ const regionalTerms = {
   'Meal subscriptions': ['subscripció de menjar', 'subscripció de plats preparats', 'subscripció a menús', 'pla setmanal d’àpats'],
   Groceries: ['supermercat', 'supermercats', 'supermercado', 'supermercados', 'hipermercat', 'hipermercado', 'minimarket', 'queviures', 'botiga d’alimentació'],
   'Takeaway & delivery': ['menjar per emportar', 'menjar per endur', 'menjar a domicili', 'plats per emportar'],
-  'Dining & cafés': ['restaurant', 'cafè bar', 'menú del dia', 'servei de restauració'],
+  'Bars & cafés': ['restaurant', 'cafè bar', 'menú del dia', 'servei de restauració'],
   'EV charging': ['recàrrega de vehicle', 'recàrrega vehicle elèctric', 'recàrrega elèctrica', 'carregador de vehicle'],
   Gas: ['benzina', 'benzinera', 'gasoil', 'gasoli', 'carburant', 'estació de servei', 'repostatge'],
   'Parking & tolls': ['aparcament', 'peatge', 'zona blava', 'túnel del cadí'],
@@ -55,7 +57,15 @@ const additionalCategories = [
     contains: ['fleca', 'forn de pa']},
   {group: 'Health', category: 'Opticians',
     contains: ['òptica', 'òptiques']},
+  {group: 'Health', category: 'Sports nutrition',
+    contains: ['nutrición deportiva', 'nutrició esportiva', 'suplementos deportivos', 'suplements esportius',
+      'proteína whey', 'whey protein', 'proteína de suero']},
+  {group: 'Shopping', category: 'Computer parts & hardware',
+    contains: ['componentes pc', 'components pc', 'componentes de pc', 'components per a pc',
+      'placa base pc', 'targeta gràfica', 'tarjeta gráfica']},
   {group: 'Shopping', category: 'Amazon', tags: ['Online shopping'], contains: []},
+  {group: 'Shopping', category: 'Wallapop', tags: ['Online shopping', 'Secondhand'], contains: []},
+  {group: 'Shopping', category: 'General merchandise', contains: ['bazar', 'basar', 'botiga multipreu', 'tienda multiprecio']},
   {group: 'Shopping', category: 'Clothing & footwear',
     contains: ['botiga de roba', 'roba i calçat', 'sabateria']},
   {group: 'Shopping', category: 'Electronics & appliances',
@@ -86,6 +96,16 @@ const additionalCategories = [
   {group: 'Entertainment', category: 'Events, fairs & festivals',
     contains: ['festival', 'festivals', 'festivales', 'fira', 'fires', 'feria', 'ferias',
       'entrades concert', 'entrada concierto', 'esdeveniment', 'esdeveniments']},
+  {group: 'Entertainment', category: 'Cinema', contains: ['cine', 'cines', 'cinema', 'cinemes', 'cinemas']},
+  {group: 'Food & drink', category: 'Other food & drink', contains: []},
+  {group: 'Investments', category: 'Brokerage & funds',
+    contains: ['fondo de inversión', 'fondos de inversión', 'fons d’inversió', 'compra de acciones', 'compra d’accions',
+      'venta de acciones', 'venda d’accions', 'aportación cartera de inversión', 'abono de dividendos', 'abonament de dividends',
+      'compra de valores', 'venta de valores', 'suscripción de participaciones', 'reembolso de participaciones', 'broker naranja']},
+  {group: 'Investments', category: 'Pensions',
+    contains: ['aportación plan de pensiones', 'aportación a plan de pensiones', 'aportació pla de pensions',
+      'aportació a pla de pensions', 'aportació al pla de pensions', 'rescate plan de pensiones', 'rescat pla de pensions']},
+  {group: 'Investments', category: 'Crypto investments', contains: ['compra de criptomonedas', 'compra de criptomonedes']},
 ];
 const priorityCategories = [
   {group: 'Payment services', category: 'PayPal', contains: ['paypal', 'pay pal']},
@@ -95,11 +115,10 @@ const priorityCategories = [
       'hacienda', 'tributs de catalunya', 'organisme de gestió tributària', 'orgt', 'tribut', 'tributs', 'tributo', 'tributos',
       'ibi', 'i.b.i.', 'irpf', 'ivtm', 'taxa municipal', 'tasa municipal', 'taxa de residus', 'taxa d’escombraries',
       'model 303', 'modelo 303', 'plusvàlua municipal']},
-  {group: 'Food & drink', category: 'Bars',
-    contains: ['bar', 'bars', 'café', 'cafetería', 'taverna', 'taberna', 'cerveseria', 'cervecería', 'cocteleria', 'cocktail bar']},
 ];
 const withCatalogue = rule => ({
   ...rule,
+  ...(rule.group === 'Food & drink' ? {tags: ['Food', ...(rule.tags ?? [])]} : {}),
   contains: [...new Set([...rule.contains, ...(regionalTerms[rule.category] ?? []), ...merchantAliases(rule.category)])],
 });
 const membershipTerms = ['quota gimnàs', 'quota de gimnàs', 'quota del gimnàs', 'cuota gimnasio',
@@ -115,7 +134,8 @@ const subscriptionDefaults = [
 export const DEFAULT_RULES = [...priorityCategories.map(withCatalogue), ...baseRules.map(withCatalogue),
   ...additionalCategories.map(withCatalogue), ...subscriptionDefaults];
 const categories = new Map(DEFAULT_RULES.map(rule => [rule.category, rule]));
-const priorNames = new Map([['Fuel', 'Gas'], ['Gym memberships', 'Gyms & fitness']]);
+const priorNames = new Map([['Fuel', 'Gas'], ['Gym memberships', 'Gyms & fitness'],
+  ['Bars', 'Bars & cafés'], ['Dining & cafés', 'Bars & cafés']]);
 export const categoryRule = name => categories.get(priorNames.get(name) ?? name);
 
 export const wholeWordTerms = new Set([
@@ -124,9 +144,12 @@ export const wholeWordTerms = new Set([
   'ibi', 'i b i', 'irpf', 'ivtm',
   ...subscriptionDefaults.flatMap(rule => rule.contains.map(normalized)),
   ...merchantAliases('Streaming & music').map(normalized),
-  ...merchantAliases('Bars').map(normalized),
-  ...['Driving schools', 'Musical instruments', 'Events, fairs & festivals', 'Stays & accommodation']
+  ...merchantAliases('Bars & cafés').map(normalized),
+  ...merchantAliases('Bakeries').map(normalized),
+  ...['Meal subscriptions', 'Driving schools', 'Musical instruments', 'Events, fairs & festivals', 'Stays & accommodation', 'Wallapop',
+      'Sports nutrition', 'Computer parts & hardware',
+      'General merchandise', 'Cinema', 'Brokerage & funds', 'Pensions', 'Crypto investments']
     .flatMap(category => categoryRule(category).contains.map(normalized)),
   'cafe', 'cafeteria', 'supermercat', 'supermercats', 'supermercado', 'supermercados', 'hipermercat', 'hipermercado', 'minimarket',
-  'heymei', 'hey mei',
+  'charter', 'guissona', 'zeeman', 'guara mascun', 'guaramascun', 'guara deportes', 'guaradeportes',
 ]);

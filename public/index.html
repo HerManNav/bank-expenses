@@ -38,13 +38,15 @@
               <select id="tag-filter" disabled><option value="">All tags</option></select>
             </div>
           </div>
-          <button id="all-groups" type="button" class="subtle" hidden>← All categories</button>
         </header>
         <p id="empty" class="empty">Loading your spending summary…</p>
         <div id="spending-chart" class="chart-layout" hidden>
-          <div class="chart-ring">
-            <canvas id="donut" width="600" height="600" aria-hidden="true"></canvas>
-            <div class="chart-center"><span id="chart-caption">Categorized spending</span><strong id="chart-amount"></strong></div>
+          <div class="chart-visual">
+            <button id="all-groups" type="button" class="subtle chart-back" aria-label="Back one category level" hidden>←</button>
+            <div class="chart-ring">
+              <canvas id="donut" width="600" height="600" aria-hidden="true"></canvas>
+              <div class="chart-center"><span id="chart-caption">Categorized spending</span><strong id="chart-amount"></strong></div>
+            </div>
           </div>
           <ul id="chart-legend" class="chart-legend" aria-label="Spending breakdown"></ul>
         </div>
@@ -53,16 +55,31 @@
           <ul id="category-transactions" class="transaction-list"></ul>
           <button id="show-category-rows" class="subtle" type="button" hidden>Show more transactions</button>
         </section>
-        <button id="open-review" type="button" class="subtle" aria-haspopup="dialog" disabled>Review charges <span id="review-count">0</span></button>
+        <button id="open-review" type="button" class="subtle" aria-haspopup="dialog" disabled>Charges pending review <span id="review-count">0</span> · <strong id="review-amount">€0.00</strong></button>
       </section>
 
-      <aside class="card controls" aria-label="Workbook and sync controls">
-        <h2>Excel workbook</h2>
-        <p>Monthly Summary and Transactions</p>
-        <button id="download" class="primary" disabled>Download Excel</button>
-        <button id="sync" type="button" aria-live="polite" disabled>Sync now</button>
-        <p id="status" class="sync-note" aria-live="polite" role="status"></p>
-      </aside>
+      <div class="workspace-side">
+        <aside class="card controls" aria-label="Workbook and sync controls">
+          <h2>Excel workbook</h2>
+          <p>Monthly Summary and Transactions</p>
+          <button id="download" class="primary" disabled>Download Excel</button>
+          <button id="sync" type="button" aria-live="polite" disabled>Sync now</button>
+          <p id="status" class="sync-note" aria-live="polite" role="status"></p>
+        </aside>
+        <section class="card investments" aria-labelledby="investment-title">
+          <h2 id="investment-title">Investments</h2>
+          <p id="investment-month"></p>
+          <dl class="investment-totals">
+            <div><dt>Money invested</dt><dd id="invested">€0.00</dd></div>
+            <div><dt>Money returned</dt><dd id="investment-returns">€0.00</dd></div>
+          </dl>
+          <details id="investment-details" hidden>
+            <summary>Investment transactions</summary>
+            <ul id="investment-rows" class="transaction-list"></ul>
+            <button id="show-investment-rows" type="button" class="subtle" hidden>Show more transactions</button>
+          </details>
+        </section>
+      </div>
     </div>
     <section class="card trend-panel" id="trend-panel" aria-labelledby="trend-title">
       <header class="trend-heading">
@@ -70,10 +87,17 @@
           <h2 id="trend-title">Spending over the last 12 months</h2>
           <p id="trend-period"></p>
         </div>
-        <p id="trend-details"></p>
+        <div class="trend-actions">
+          <button id="trend-back" type="button" class="subtle" hidden>← All categories</button>
+          <button id="trend-average" type="button" class="subtle" aria-pressed="false" disabled>Monthly average</button>
+        </div>
       </header>
       <p class="trend-message" id="trend-status" role="status">Loading spending history…</p>
       <div id="trend-chart" hidden>
+        <div class="trend-readout">
+          <p id="trend-details"></p>
+          <p id="trend-average-note" aria-live="polite"></p>
+        </div>
         <div class="trend-layout">
           <div class="trend-scale" id="trend-scale" aria-hidden="true"></div>
           <div class="trend-scroll" id="trend-scroll">
@@ -81,7 +105,7 @@
           </div>
         </div>
         <ul class="trend-legend" id="trend-legend" aria-label="Category groups"></ul>
-        <p class="trend-note">Uncategorized charges appear first in Review charges. Dashed bars indicate months without imported data.</p>
+        <p class="trend-note">Dashed bars indicate months without imported data.</p>
       </div>
     </section>
   </main>
