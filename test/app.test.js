@@ -420,6 +420,7 @@ test('invited browser-only banking keeps certificates, approved accounts, and im
   assert.equal((await post('/api/bank-account', {nonce: selection.nonce, index: 0}, alice.cookie)).status, 200);
   assert.equal((await get(approvalPath(aliceApp), alice.cookie)).headers.get('location'), '/?approval=retry');
   assert.equal((await get(approvalPath(bobApp), bob.cookie)).headers.get('location'), '/?approval=history');
+  assert.deepEqual((await (await get('/api/banks', alice.cookie)).json()).banks, ['CaixaBank']);
   assert.equal((await post('/api/connect', {bank: 'BBVA'}, alice.cookie)).status, 400);
   assert.equal((await post('/api/sync', {extendedHistory: true}, alice.cookie)).status, 200);
   assert.equal((await post('/api/sync', {extendedHistory: true}, bob.cookie)).status, 200);
@@ -747,14 +748,23 @@ test('monthly trend follows Madrid months and separates missing history from zer
   assert.deepEqual(trend.legend, ['Transport', 'Food & drink']);
   assert.equal(trend.average, 2500);
   assert.equal(trend.monthCount, 2);
-  const food = summarizeTrend(months, reports, 'Food & drink');
+  const food = summarizeTrend(months, reports, {group: 'Food & drink'});
   assert.deepEqual(food.legend, ['Meal subscriptions']);
   assert.equal(food.points.at(-2).cash, 2000);
   assert.equal(food.average, 1000);
-  const gas = summarizeTrend(months, reports, 'Transport', 'Gas');
+  const gas = summarizeTrend(months, reports, {group: 'Transport', category: 'Gas'});
   assert.equal(gas.average, 1500);
   assert.deepEqual(gas.legend, ['Gas']);
   assert.equal(summarizeTrend(months, new Map()).average, null);
+  const excluded = summarizeTrend(months, reports, {excluded: ['Gas']});
+  assert.equal(excluded.points.at(-2).cash, 2000);
+  assert.equal(excluded.points.at(-1).cash, 0);
+  assert.equal(excluded.average, 1000);
+  assert.deepEqual(excluded.totals.get('Transport'), {cents: 0, excludedCents: 3000});
+  const filtered = summarizeTrend(months, reports, {tag: 'Food', excluded: ['Meal subscriptions']});
+  assert.deepEqual(filtered.legend, ['Food & drink']);
+  assert.deepEqual(filtered.totals.get('Food & drink'), {cents: 0, excludedCents: 2000});
+  assert.equal(filtered.average, 0);
 });
 
 test('charge review validates input and preserves manual categories across a bank refresh', async () => {

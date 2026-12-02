@@ -1,4 +1,5 @@
 import { chartColor } from './chart-palette.js';
+import { spendingSegments } from './spending.js';
 
 const madridMonth = new Intl.DateTimeFormat('en', {timeZone: 'Europe/Madrid', year: 'numeric', month: 'numeric'});
 const shortMonth = new Intl.DateTimeFormat(undefined, {month: 'short', timeZone: 'UTC'});
@@ -15,22 +16,25 @@ export function lastTwelveMonths(now = new Date()) {
   return Array.from({length: 12}, (_, index) => new Date(Date.UTC(year, month - 12 + index, 1)).toISOString().slice(0, 7));
 }
 
-export function summarizeTrend(months, reports, groupName, categoryName) {
-  const groupTotals = new Map();
+export function summarizeTrend(months, reports, filter = {}) {
+  const totals = new Map();
   const points = months.map(month => {
     const report = reports.get(month);
     if (!report) return {month, groups: null, cash: 0};
-    const categories = report.groups.find(group => group.name === groupName)?.categories ?? [];
-    const groups = groupName ? categories.filter(category => !categoryName || category.name === categoryName) : report.groups;
-    for (const {name, cents} of groups) groupTotals.set(name, (groupTotals.get(name) ?? 0) + cents);
+    const groups = spendingSegments(report, filter);
+    for (const {name, cents, excludedCents} of groups) {
+      const total = totals.get(name) ?? {cents: 0, excludedCents: 0};
+      totals.set(name, {cents: total.cents + cents, excludedCents: total.excludedCents + excludedCents});
+    }
     return {month, groups, cash: groups.reduce((sum, group) => sum + group.cents, 0),
-      reviewTotal: groupName ? 0 : report.reviewTotal};
+      reviewTotal: filter.group || filter.tag ? 0 : report.reviewTotal};
   });
-  const legend = [...groupTotals].sort(([nameA, centsA], [nameB, centsB]) => centsB - centsA || nameA.localeCompare(nameB))
+  const combined = entry => entry.cents + entry.excludedCents;
+  const legend = [...totals].sort(([nameA, a], [nameB, b]) => combined(b) - combined(a) || nameA.localeCompare(nameB))
     .map(([name]) => name);
   const imported = points.filter(point => point.groups !== null);
   const average = imported.length ? imported.reduce((sum, point) => sum + point.cash, 0) / imported.length : null;
-  return {points, legend, average, monthCount: imported.length};
+  return {points, legend, totals, average, monthCount: imported.length};
 }
 
 function node(tag, className, value) {
@@ -60,29 +64,40 @@ export function highlightTrendMonth(columns, selectedMonth) {
   }
 }
 
-export function renderTrend(view, summary, {onMonth, onDrill, selectedMonth, subgroup, showAverage}) {
-  const {points, legend, average, monthCount} = summary;
+export function renderTrend(view, summary, {onMonth, onDrill, onToggle, selectedMonth, subgroup, showAverage}) {
+  const {points, legend, totals, average, monthCount} = summary;
   const {period, columns, scale, legendNode, scroller, details, averageNote} = view;
   const firstRender = columns.childElementCount === 0;
   const scrollLeft = scroller.scrollLeft;
   const start = fullMonth.format(monthDate(points[0].month));
   const end = fullMonth.format(monthDate(points.at(-1).month));
   period.textContent = `${start} to ${end}`;
-  const {step, intervals, upper} = trendScale(Math.max(...points.map(point => point.cash)));
+  const displayedCents = ({groups, cash}) => cash + (groups?.reduce((sum, item) => sum + item.excludedCents, 0) ?? 0);
+  const {step, intervals, upper} = trendScale(Math.max(...points.map(displayedCents)));
   columns.style.setProperty('--trend-grid-step', `${100 / intervals}%`);
   scale.replaceChildren(...Array.from({length: intervals + 1}, (_, index) =>
     node('span', '', ticks.format((intervals - index) * step / 100))));
   legendNode.replaceChildren(...legend.map(name => {
     const item = node('li');
-    const entry = onDrill ? node('button', 'trend-key') : node('span', 'trend-key');
-    if (onDrill) {
-      entry.type = 'button';
-      entry.addEventListener('click', () => onDrill(name));
-    }
+    const total = totals.get(name);
+    const included = total.cents > 0;
+    item.className = 'trend-key';
+    item.dataset.name = name;
+    item.classList.toggle('muted', !included);
+    const toggle = node('button', 'trend-toggle');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-label', `Count ${name} in totals`);
+    toggle.setAttribute('aria-pressed', total.excludedCents && included ? 'mixed' : String(included));
+    toggle.title = `${included ? 'Exclude' : 'Include'} ${name}`;
+    toggle.addEventListener('click', () => onToggle(name, !included, '.trend-toggle'));
     const swatch = node('span', 'chart-swatch');
     swatch.style.backgroundColor = chartColor(name, subgroup);
-    entry.append(swatch, node('span', '', name));
-    item.append(entry);
+    toggle.append(swatch);
+    const label = node('button', 'trend-drill', name);
+    label.type = 'button';
+    label.title = onDrill && included ? `Show ${name}` : `${included ? 'Exclude' : 'Include'} ${name}`;
+    label.addEventListener('click', () => onDrill && included ? onDrill(name) : onToggle(name, !included, '.trend-drill'));
+    item.append(toggle, label);
     return item;
   }));
   const describe = ({month, cash, groups, reviewTotal}) => {
@@ -97,7 +112,7 @@ export function renderTrend(view, summary, {onMonth, onDrill, selectedMonth, sub
     const monthButton = node('button', 'trend-month', shortMonth.format(monthDate(month)));
     monthButton.type = 'button';
     monthButton.dataset.month = month;
-    const breakdown = groups?.map(({name, cents}) => `${name} ${amount(cents)}`).join(', ');
+    const breakdown = groups?.filter(item => item.cents).map(({name, cents}) => `${name} ${amount(cents)}`).join(', ');
     const pending = reviewTotal ? `${amount(reviewTotal)} needs review` : '';
     const label = groups ? [monthName, `${amount(cash)} categorized`, breakdown, pending].filter(Boolean).join(' · ')
       : `${monthName} · no imported data`;
@@ -107,23 +122,26 @@ export function renderTrend(view, summary, {onMonth, onDrill, selectedMonth, sub
     const plot = node('div', 'trend-plot');
     const stack = node('div', groups ? 'trend-stack' : 'trend-stack missing');
     if (groups) {
-      stack.style.height = cash ? `${100 * cash / upper}%` : '2px';
-      for (const name of legend) {
-        const group = groups.find(item => item.name === name);
-        if (!group || !cash) continue;
-        const segment = node(onDrill ? 'button' : 'span', 'trend-segment');
-        const description = `${monthName} · ${name} · ${amount(group.cents)}`;
-        segment.title = description;
-        if (onDrill) {
+      const displayed = displayedCents(point);
+      stack.style.height = displayed ? `${100 * displayed / upper}%` : '2px';
+      for (const muted of [false, true]) {
+        for (const name of legend) {
+          const group = groups.find(item => item.name === name);
+          const cents = muted ? group?.excludedCents : group?.cents;
+          if (!cents) continue;
+          const segment = node('button', muted ? 'trend-segment muted' : 'trend-segment');
+          const description = `${monthName} · ${name} · ${amount(cents)} · ${muted ? 'click to include' : 'click to exclude'}`;
           segment.type = 'button';
           segment.tabIndex = -1;
+          segment.title = description;
           segment.setAttribute('aria-label', description);
+          segment.setAttribute('aria-pressed', String(!muted));
           segment.dataset.category = name;
-          segment.addEventListener('click', event => { event.stopPropagation(); onDrill(name); });
+          segment.addEventListener('click', event => { event.stopPropagation(); onToggle(name, muted, '.trend-toggle'); });
+          segment.style.flexBasis = `${100 * cents / displayed}%`;
+          segment.style.setProperty('--segment-color', chartColor(name, subgroup));
+          stack.append(segment);
         }
-        segment.style.flexBasis = `${100 * group.cents / cash}%`;
-        segment.style.setProperty('--segment-color', chartColor(name, subgroup));
-        stack.append(segment);
       }
     }
     plot.append(stack);

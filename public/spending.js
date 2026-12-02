@@ -49,6 +49,20 @@ export function spendingGroups(transactions, tag = '') {
   return [...grouped.values()].map(group => ({...group, categories: [...group.categories.values()].sort(sorted)})).sort(sorted);
 }
 
+export function spendingSegments(report, {group, category, tag, excluded = []} = {}) {
+  const groups = tag ? spendingGroups(report.transactions, tag) : report.groups;
+  const omitted = new Set(excluded);
+  if (group) {
+    const categories = groups.find(item => item.name === group)?.categories ?? [];
+    return categories.filter(item => !category || item.name === category).map(({name, cents}) =>
+      omitted.has(name) ? {name, cents: 0, excludedCents: cents} : {name, cents, excludedCents: 0});
+  }
+  return groups.map(({name, cents, categories}) => {
+    const excludedCents = categories.reduce((total, item) => total + (omitted.has(item.name) ? item.cents : 0), 0);
+    return {name, cents: cents - excludedCents, excludedCents};
+  });
+}
+
 export function summarize(records) {
   let internalTotal = 0;
   let possibleTotal = 0;
