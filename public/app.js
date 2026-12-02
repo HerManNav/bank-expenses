@@ -511,19 +511,22 @@ function renderPaypalBreakdown(visible) {
       renderPaypalBreakdown(true);
     });
   }
-  const {source, synced, rows, error} = paypalBreakdown;
-  const pending = rows ? [...rows.values()].filter(row => row.candidates.length).length : 0;
+  const {source, synced, matched, pending, unmatched, error} = paypalBreakdown;
   byId('connect-paypal').hidden = source !== false;
   show(error || (source === undefined ? 'Checking PayPal matches…' :
     !source ? 'Link PayPal to your Enable Banking application, then connect it as a separate account.' :
     !synced ? 'Sync your PayPal account to look for matching purchases.' :
-    pending ? `${pending} PayPal ${pending === 1 ? 'charge has' : 'charges have'} matches to review.` :
-    !rows.size ? 'No matching PayPal purchases were found in the synced activity.' : ''), Boolean(error), 'paypal-status');
+    paypalMatchCounts({matched, pending, unmatched})), Boolean(error), 'paypal-status');
+}
+
+function paypalMatchCounts({matched, pending, unmatched}) {
+  return `${matched} matched · ${pending} to review · ${unmatched} unmatched`;
 }
 
 function savePaypalMatch(index, choice) {
   work('Saving PayPal review…', async () => {
     await request('/api/paypal-review', {month: chartView.month, revision: state.lastSync, index, choice});
+    byId('paypal-sync-results').hidden = true;
     paypalBreakdown = undefined;
     keepChartPosition(undefined, renderChart);
   }, 'paypal-status');
@@ -533,26 +536,27 @@ function paypalRow(item) {
   const row = transactionRow(item);
   const review = paypalBreakdown?.rows?.get(item.index);
   if (!review) return row;
-  const {match, candidates, reviewed, unavailable} = review;
+  const {match, method, candidates, reviewed, unavailable} = review;
   if (match) {
     const note = match.description.replace(/\bpay\s?pal\b/gi, '');
     const [{category}] = summarize([[match.date, item.cents, match.merchant, note]]).transactions;
     const label = category === reviewCategory ? 'Uncategorized purchase' : category;
     row.querySelector('.transaction-description').append(
       element('p', `${match.merchant} · ${label}`),
-      element('span', reviewed ? 'Confirmed PayPal match' : 'Matched by reference', 'tag'));
+      element('span', reviewed ? 'Confirmed PayPal match' :
+        method === 'amount-date' ? 'Matched by amount and date' : 'Matched by reference', 'tag'));
   } else if (reviewed) {
     row.querySelector('.transaction-description').append(
       element('p', unavailable ? 'Saved PayPal match is unavailable.' : 'Reviewed as PayPal.'));
   }
-  if (!reviewed && !candidates.length) return row;
+  if (!reviewed && !match && !candidates.length) return row;
   const controls = element('fieldset', undefined, 'transaction-actions paypal-controls');
   controls.disabled = busy;
   if (reviewed) {
     const reset = element('button', 'Review again', 'subtle');
     reset.addEventListener('click', () => savePaypalMatch(item.index, 'reset'));
     controls.append(reset);
-  } else {
+  } else if (candidates.length) {
     const choices = element('select');
     choices.setAttribute('aria-label', `PayPal match for ${amount(-item.cents)} on ${monthDay(item.date)}`);
     choices.add(new Option('Choose a possible PayPal match', ''));
@@ -565,6 +569,10 @@ function paypalRow(item) {
     const dismiss = element('button', 'Keep as PayPal', 'subtle');
     dismiss.addEventListener('click', () => savePaypalMatch(item.index, null));
     controls.append(choices, confirm, dismiss);
+  } else {
+    const dismiss = element('button', 'Keep as PayPal', 'subtle');
+    dismiss.addEventListener('click', () => savePaypalMatch(item.index, null));
+    controls.append(dismiss);
   }
   row.append(controls);
   return row;
@@ -633,6 +641,7 @@ function renderInvestments() {
 
 function render(monthChanged) {
   report = summarize(currentRecords);
+  if (monthChanged) byId('paypal-sync-results').hidden = true;
   renderCharts(monthChanged);
   renderInvestments();
   const {needsReview, reviewTotal} = report;
@@ -956,10 +965,45 @@ byId('refresh-history').addEventListener('click', () => work('Refreshing recent 
   await load();
   show(result.message, false, 'review-status');
 }, 'review-status'));
+
+async function showPaypalSyncResults(targets) {
+  const results = byId('paypal-sync-results');
+  const month = chartView.month || lastTwelveMonths().at(-1);
+  const banks = targets.filter(target => !isPaypalBank(target.bank));
+  const wallets = targets.some(target => isPaypalBank(target.bank));
+  const entries = [];
+  for (const {id, name, bank} of banks) {
+    const item = element('article');
+    try {
+      if (id === workspaceId && !report.transactions.some(row => row.kind === 'spending' && row.category === 'PayPal')) continue;
+      const cached = id === workspaceId && paypalBreakdown?.month === month && paypalBreakdown.rows ? paypalBreakdown : null;
+      const details = cached ?? await request(`/api/paypal-breakdown?${new URLSearchParams({month, summary: '1'})}`, undefined, id);
+      if (!details.count) continue;
+      const date = monthFormat.format(new Date(`${month}-01T00:00:00Z`));
+      item.append(element('strong', `${name} (${bank}) · ${date}`));
+      item.append(element('p', !details.source ? 'Connect PayPal to find the merchants behind these charges.' :
+        !details.synced ? 'PayPal activity is waiting for its first successful sync.' : paypalMatchCounts(details)));
+      const link = element('a', 'View PayPal breakdown');
+      const query = new URLSearchParams({paypal: month});
+      if (id) query.set('workspace', id);
+      link.href = `/?${query}`;
+      item.append(link);
+    } catch (error) {
+      item.append(element('p', `Couldn’t refresh PayPal matches for ${name} (${bank}). ${error.message}`));
+    }
+    entries.push(item);
+  }
+  if (!entries.length && wallets)
+    entries.push(element('p', banks.length ? 'No bank PayPal charges in this month.' : 'Connect a bank account to compare PayPal payments.'));
+  results.replaceChildren(...entries);
+  results.hidden = !entries.length;
+}
+
 async function syncFromBank({extendedHistory = false, includePaypal = false} = {}) {
   const button = byId('sync');
   button.textContent = 'Syncing…';
   button.setAttribute('aria-busy', 'true');
+  byId('paypal-sync-results').hidden = true;
   try {
     const targets = includePaypal ? (await request('/api/sync-targets')).targets :
       [{id: workspaceId, bank: state.bank, extendedHistory}];
@@ -977,7 +1021,11 @@ async function syncFromBank({extendedHistory = false, includePaypal = false} = {
       }
     }
     await load();
+    if (includePaypal && (targets.some(target => isPaypalBank(target.bank)) ||
+        report.transactions.some(row => row.kind === 'spending' && row.category === 'PayPal')))
+      button.textContent = 'Refreshing PayPal matches…';
     await paypalBreakdown?.pending;
+    if (includePaypal) await showPaypalSyncResults(targets);
     if (failures.length) show(failures.join(' '), true);
     else if (historyMessage) show(historyMessage);
   } finally {
@@ -1021,8 +1069,12 @@ const approvalErrors = new Map([
 ]);
 
 work('', async () => {
-  const approval = new URLSearchParams(location.search).get('approval');
-  const view = approval ? defaultView : restoreChartView(history.state?.spending);
+  const query = new URLSearchParams(location.search);
+  const approval = query.get('approval');
+  const paypalMonth = query.get('paypal') ?? '';
+  const view = approval ? defaultView : /^\d{4}-(0[1-9]|1[0-2])$/.test(paypalMonth)
+    ? {...defaultView, month: paypalMonth, group: 'Payment services', selectedCategory: 'PayPal'}
+    : restoreChartView(history.state?.spending);
   await load(view);
   saveChartView(true);
   if (approval === 'history') {

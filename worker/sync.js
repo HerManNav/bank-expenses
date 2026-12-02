@@ -42,7 +42,10 @@ export function collect(pages, start, end, collected = new Map(), repeated = new
     const record = [date, amount, party, description];
     const flags = transferEvidence(row);
     const references = paypalReferences(row, record, paypalWallet);
-    const evidence = references.length ? {...flags, paypalReferences: references} : flags;
+    const extraPaypalNote = paypalWallet && typeof row.note === 'string' && !description.includes(row.note) ?
+      row.note.slice(0, 512) : undefined;
+    const evidence = references.length || extraPaypalNote ?
+      {...flags, ...(references.length ? {paypalReferences: references} : {}), ...(extraPaypalNote ? {paypalNote: extraPaypalNote} : {})} : flags;
     let key;
     if (row.entry_reference) {
       key = `ref:${row.entry_reference}`;
@@ -126,6 +129,8 @@ async function mergeTransactions(store, token, collected, from, today, day, exte
         record[4] = {...record[4], internal: previousEvidence.internal, transfer: previousEvidence.transfer};
       if (!record[4]?.paypalReferences && previousEvidence.paypalReferences)
         record[4] = {...record[4], paypalReferences: previousEvidence.paypalReferences};
+      if (!record[4]?.paypalNote && previousEvidence.paypalNote)
+        record[4] = {...record[4], paypalNote: previousEvidence.paypalNote};
     }
     const category = previousEvidence?.category ?? movedCategories.get(id);
     if (category) record[4] = {...record[4], category};

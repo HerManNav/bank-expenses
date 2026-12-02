@@ -28,6 +28,9 @@ p,span{color:var(--soft)}
 .card{padding:clamp(1.15rem,2.2vw,1.65rem)}
 .section-title{display:flex;align-items:start;justify-content:space-between;gap:1rem;margin-bottom:1rem}.section-title select{margin-top:.7rem;max-width:100%}
 .controls{display:grid;gap:.65rem}.controls p{font-size:.92rem;margin-bottom:.3rem}
+.paypal-sync-results{display:grid;gap:.7rem;font-size:.88rem}
+.paypal-sync-results article{border-top:1px solid var(--line);padding-top:.6rem;overflow-wrap:anywhere}
+.paypal-sync-results a{color:var(--accent);font-weight:600}
 button,input,select{font:inherit;color:inherit}button,input,select{border:1px solid var(--line);border-radius:.5rem;background:var(--panel);min-height:2.55rem;padding:.45rem .8rem}
 button{font-weight:600;cursor:pointer}button:not(:disabled):hover{background:var(--wash);border-color:#86ad9c}button.primary{background:var(--accent);border-color:var(--accent);color:white}button.primary:not(:disabled):hover{background:#084e39}
 button:disabled,select:disabled{opacity:.55;cursor:default}input:focus-visible,select:focus-visible,button:focus-visible,a:focus-visible{outline:2px solid #27856b;outline-offset:3px}

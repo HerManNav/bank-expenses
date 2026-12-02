@@ -6,6 +6,7 @@ import { assignmentWorkspaces, workspace } from './workspace.js';
 
 const dayMs = 86_400_000;
 const allowedDays = 7;
+const automaticPostingDays = 3;
 const reviewKey = month => `paypal-review:${month}`;
 const paypalName = /\bpay ?pal\b/;
 const funding = /^(?:bank deposit|bank transfer|card funding|currency conversion|general currency conversion|paypal balance|saldo de paypal|recarga(?: de saldo)?|retirada|conversion de divisas|conversio de divises|transferencia bancaria|transferencia al banco|deposito bancario|add funds|withdrawal)(?:\b|$)/;
@@ -32,16 +33,18 @@ export function paypalReferences(row, record, wallet) {
 
 function merchantPayment(record) {
   const [date, cents, party, description, flags] = record;
+  const remittance = [...description.split(' | '), flags?.paypalNote].filter(Boolean);
   if (cents >= 0 || flags?.internal || transferLabel(party, description) ||
-      description.split(' | ').some(part => funding.test(normalized(part)))) return null;
-  const merchant = [party, ...description.split(' | ')].map(value =>
+      remittance.some(part => funding.test(normalized(part)))) return null;
+  const merchant = [party, ...remittance].map(value =>
     value.trim().replace(/^pay\s?pal\s*\*\s*/i, '')
-      .replace(/^(?:payment to|pago a|pagament a)\s+/i, '')).find(value => {
+      .replace(/^(?:payment to|paid to|pago a|pagament a)\s+|^(?:merchant|comercio|comerç|beneficiario|beneficiari)\s*:\s*/i, '')).find(value => {
     const text = normalized(value);
     return text && !isPaypalBank(text) && !funding.test(text) && !genericPurchase.test(text) &&
       !(referenceToken.test(value) && /\d/.test(value));
   });
-  return merchant ? {date, cents: -cents, merchant, description: description === merchant ? '' : description} : null;
+  const note = remittance.filter(part => part !== merchant).join(' | ').slice(0, 1024);
+  return merchant ? {date, cents: -cents, merchant, description: note} : null;
 }
 
 function monthWindow(month) {
@@ -78,12 +81,13 @@ async function matchingContext(env, primary, userId, store, month, revision) {
   if (revision !== undefined && current.last_sync !== revision)
     throw new AppError('The month changed. Reload it before reviewing PayPal payments.');
   const entries = current.payload ? await store.decode(month, current.payload) : [];
-  if (!entries.some(([, record]) => isPaypalDebit(record))) return {source: false, synced: false, rows: []};
+  const count = entries.filter(([, record]) => isPaypalDebit(record)).length;
+  if (!count) return {source: false, synced: false, count, rows: []};
   const slots = await assignmentWorkspaces(env, primary, userId);
   const walletSlots = slots.filter(slot => isPaypalBank(slot.connection?.bank));
   const bankSlots = slots.filter(slot => !isPaypalBank(slot.connection?.bank));
   if (!walletSlots.length || !bankSlots.some(slot => slot.id === store.accountId))
-    return {source: false, synced: false, rows: []};
+    return {source: false, synced: false, count, rows: []};
 
   const months = monthWindow(month);
   const [walletAccounts, bankAccounts, reviews] = await Promise.all([
@@ -114,6 +118,7 @@ async function matchingContext(env, primary, userId, store, month, revision) {
   }
   const charges = new Map();
   const exactOwners = new Map();
+  const candidateOwners = new Map();
   const claimed = new Set([...reviewed.values()].map(item => item.choice).filter(Boolean));
   const relevantMonths = bankAccounts.flatMap(({slot, source, months: archive}) => {
     if (slot.id === store.accountId) archive.set(month, new Map(entries));
@@ -130,16 +135,25 @@ async function matchingContext(env, primary, userId, store, month, revision) {
         .filter(payment => !claimed.has(payment.id));
       const exact = candidates.filter(payment => sharesReference(charge, payment));
       for (const payment of exact) exactOwners.set(payment.id, (exactOwners.get(payment.id) ?? 0) + 1);
-      charges.set(id, {candidates, exact, cents: charge.cents});
+      for (const payment of candidates) candidateOwners.set(payment.id, (candidateOwners.get(payment.id) ?? 0) + 1);
+      charges.set(id, {...charge, candidates, exact});
     }
   }
   const automatic = new Map();
   for (const [id, {exact, cents}] of charges) {
     const payment = exact[0];
     if (exact.length === 1 && payment.cents === cents && exactOwners.get(payment.id) === 1) {
-      automatic.set(id, payment);
+      automatic.set(id, {payment, method: 'reference'});
       claimed.add(payment.id);
     }
+  }
+  for (const [id, {candidates, exact, day: chargeDay}] of charges) {
+    if (exact.length || candidates.length !== 1) continue;
+    const [payment] = candidates;
+    if (claimed.has(payment.id) || candidateOwners.get(payment.id) !== 1 ||
+        payment.day > chargeDay || chargeDay - payment.day > automaticPostingDays) continue;
+    automatic.set(id, {payment, method: 'amount-date'});
+    claimed.add(payment.id);
   }
   const rows = [];
   for (const [index, [entryId]] of entries.entries()) {
@@ -148,21 +162,26 @@ async function matchingContext(env, primary, userId, store, month, revision) {
     if (!charge) continue;
     const decision = reviewed.get(id);
     const saved = decision?.choice ? paymentById.get(decision.choice) : undefined;
-    const match = decision ? saved : automatic.get(id);
+    const inferred = automatic.get(id);
+    const match = decision ? saved : inferred?.payment;
     const candidates = decision || match ? [] : charge.candidates.filter(payment => !claimed.has(payment.id)).slice(0, 8);
-    rows.push({index, id, decision, match, candidates});
+    rows.push({index, id, decision, match, method: decision ? 'confirmed' : inferred?.method, candidates});
   }
-  return {source: true, synced: walletSlots.some(slot => slot.history), rows, reviewsByMonth};
+  return {source: true, synced: walletSlots.some(slot => slot.history), count: rows.length, rows, reviewsByMonth};
 }
 
 const details = ({merchant, description, date, cents}) => ({merchant, description, date, cents});
 const candidateToken = payment => digest(JSON.stringify([payment.id, payment.date, payment.cents, payment.merchant, payment.description]));
 
-export async function paypalBreakdown(env, primary, userId, store, month, revision) {
-  const {source, synced, rows} = await matchingContext(env, primary, userId, store, month, revision);
-  return {source, synced, rows: await Promise.all(rows.filter(row => row.match || row.decision || row.candidates.length)
-    .map(async ({index, decision, match, candidates}) => ({
-      index, reviewed: Boolean(decision), unavailable: Boolean(decision?.choice && !match), match: match ? details(match) : null,
+export async function paypalBreakdown(env, primary, userId, store, month, revision, summaryOnly = false) {
+  const {source, synced, count, rows} = await matchingContext(env, primary, userId, store, month, revision);
+  const matched = rows.filter(row => row.match).length;
+  const pending = rows.filter(row => row.candidates.length).length;
+  const summary = {source, synced, count, matched, pending, unmatched: count - matched - pending};
+  if (summaryOnly) return summary;
+  return {...summary, rows: await Promise.all(rows.filter(row => row.match || row.decision || row.candidates.length)
+    .map(async ({index, decision, match, method, candidates}) => ({
+      index, method, reviewed: Boolean(decision), unavailable: Boolean(decision?.choice && !match), match: match ? details(match) : null,
       candidates: await Promise.all(candidates.map(async payment => ({...details(payment), token: await candidateToken(payment)}))),
     })))};
 }
@@ -177,7 +196,8 @@ export function reviewPaypal(env, primary, userId, store, {month, revision, inde
     if (choice === 'reset') {
       decisions.delete(row.id);
     } else {
-      if (!row.candidates.length || row.decision || row.match)
+      const dismissAutomatic = choice === null && row.match && !row.decision;
+      if (!dismissAutomatic && (!row.candidates.length || row.decision || row.match))
         throw new AppError('The PayPal choices changed. Reopen this charge to review it.');
       let payment = null;
       if (choice !== null) {

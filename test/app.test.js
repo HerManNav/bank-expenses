@@ -772,10 +772,13 @@ test('PayPal imports retain payment references and leave other account currency 
     reference_number: 'ppReference101', remittance_information: ['Pago por PayPal']});
   const [imported] = collect([bank], date, date).values();
   assert.deepEqual(imported[4].paypalReferences, ['PPREFERENCE101']);
-  const payment = row(date, {creditor: {name: 'Spotify'}, entry_reference: 'WALLET92111601'});
+  const payment = row(date, {creditor: {name: 'PAYPAL'}, entry_reference: 'WALLET92111601',
+    remittance_information: ['General Payment'], note: 'Merchant: Spotify'});
   const usd = row(date, {transaction_amount: {currency: 'USD', amount: '5.00'}});
   const [wallet] = collect([usd, payment], date, date, new Map(), new Map(), true).values();
   assert.deepEqual(wallet[4].paypalReferences, ['WALLET92111601']);
+  assert.equal(wallet[4].paypalNote, 'Merchant: Spotify');
+  assert.equal(wallet[3], 'General Payment');
   assert.throws(() => collect([usd], date, date), /outside this personal EUR/);
 });
 
@@ -825,6 +828,9 @@ test('PayPal reconciles shared references, reviews uncertain payments once, and 
     debit(5, '2026-11-25', 5000),
     debit(6, '2026-11-27', 6000),
     debit(7, '2026-11-09', 1900),
+    debit(8, '2026-11-24', 4100),
+    debit(9, '2026-11-27', 7300),
+    debit(10, '2026-11-24', 8900),
   ];
   await DB.prepare('INSERT INTO months (month, payload) VALUES (?, ?)')
     .bind(month, await seal(ownerKey, `month:${month}`, bank)).run();
@@ -836,7 +842,7 @@ test('PayPal reconciles shared references, reviews uncertain payments once, and 
     assert.equal(response.status, 200);
     return response.json();
   };
-  assert.deepEqual(await breakdown(), {source: false, synced: false, rows: []});
+  assert.deepEqual(await breakdown(), {source: false, synced: false, count: 11, matched: 0, pending: 0, unmatched: 11, rows: []});
   assert.equal((await request(`/api/paypal-breakdown${query}`, undefined, null)).status, 403);
   const firstWallet = await account('November PayPal', 'PayPal', month, [
     ['ref:wallet-1', ['2026-11-08', -1900, 'KFC', '']],
@@ -845,6 +851,9 @@ test('PayPal reconciles shared references, reviews uncertain payments once, and 
     [`ref:${amountConflict}`, ['2026-11-24', -4300, 'Wallapop', '']],
     ['ref:funding', ['2026-11-24', -5000, 'ING', 'Bank transfer']],
     ['ref:refund', ['2026-11-26', 5000, 'Mercadona', 'Refund']],
+    ['ref:amount-date', ['2026-11-21', -4100, 'PAYPAL', 'General Payment', {paypalNote: 'Merchant: KFC'}]],
+    ['ref:delayed', ['2026-11-23', -7300, 'Consum', '']],
+    ['ref:posts-first', ['2026-11-25', -8900, 'Glovo', '']],
   ]);
   const earlierWallet = await account('October PayPal', 'PayPal', '2026-10', [[`ref:${share}`, ['2026-10-30', -1299, 'Spotify', '']]]);
   const secondBank = await account('Another bank', 'BBVA', month, [debit(0, '2026-11-22', 2700, [collision])]);
@@ -856,13 +865,13 @@ test('PayPal reconciles shared references, reviews uncertain payments once, and 
   };
   assert.deepEqual(await syncTargets(), [['', 'ING'], [firstWallet, 'PayPal'], [earlierWallet, 'PayPal']]);
   assert.deepEqual(await syncTargets(secondBank), [[secondBank, 'BBVA'], [firstWallet, 'PayPal'], [earlierWallet, 'PayPal']]);
-  assert.deepEqual(await syncTargets(firstWallet), [[firstWallet, 'PayPal']]);
+  assert.deepEqual(await syncTargets(firstWallet), [[firstWallet, 'PayPal'], ['', 'ING'], [secondBank, 'BBVA']]);
   assert.deepEqual(await syncTargets('', guestSession), []);
   assert.deepEqual(await syncTargets(isolated, guestSession), [[isolated, 'PayPal']]);
   assert.equal((await request('/api/sync-targets', undefined, null)).status, 403);
   assert.equal((await request(`/api/workspace/${isolated}/paypal-breakdown${query}`)).status, 400);
   assert.equal((await request(`/api/workspace/${secondBank}/paypal-breakdown${query}`, undefined, guestSession)).status, 400);
-  assert.deepEqual(await breakdown('', guestSession), {source: false, synced: false, rows: []});
+  assert.deepEqual(await breakdown('', guestSession), {source: false, synced: false, count: 0, matched: 0, pending: 0, unmatched: 0, rows: []});
   const otherBankContext = await breakdown(secondBank);
   assert.equal(otherBankContext.rows[0].match, null);
   assert.equal(otherBankContext.rows[0].candidates[0].merchant, 'Decathlon');
@@ -872,6 +881,7 @@ test('PayPal reconciles shared references, reviews uncertain payments once, and 
   assert.equal(initial.synced, true);
   const selected = index => initial.rows.find(item => item.index === index);
   assert.equal(selected(0).match.merchant, 'Spotify');
+  assert.equal(selected(0).method, 'reference');
   assert.equal(selected(0).match.date, '2026-10-30');
   assert.deepEqual(selected(0).candidates, []);
   assert.deepEqual(selected(1).candidates.map(item => item.merchant), ['KFC', 'MERCADONA']);
@@ -882,6 +892,14 @@ test('PayPal reconciles shared references, reviews uncertain payments once, and 
   assert.equal(selected(4).candidates[0].cents, 4300);
   assert.equal(selected(5), undefined);
   assert.equal(selected(6), undefined);
+  assert.equal(selected(8).match.merchant, 'KFC');
+  assert.equal(selected(8).method, 'amount-date');
+  assert.equal(selected(9).match, null);
+  assert.equal(selected(9).candidates[0].merchant, 'Consum');
+  assert.equal(selected(10).match, null);
+  assert.equal(selected(10).candidates[0].merchant, 'Glovo');
+  const stats = await (await request(`/api/paypal-breakdown${query}&summary=1`)).json();
+  assert.deepEqual(stats, {source: true, synced: true, count: 11, matched: 2, pending: 7, unmatched: 2});
   assert.equal(JSON.stringify(initial).includes('wallet-1'), false);
 
   const candidate = selected(1).candidates[0].token;
@@ -889,6 +907,10 @@ test('PayPal reconciles shared references, reviews uncertain payments once, and 
   assert.equal((await review(1, '0'.repeat(64))).status, 400);
   assert.equal((await review(1, candidate, {}, guestSession)).status, 400);
   assert.equal((await review(1, candidate, {}, ownerSession, 'https://other.example')).status, 403);
+  assert.equal((await review(8, null)).status, 200);
+  assert.equal((await breakdown()).rows.find(item => item.index === 8).match, null);
+  assert.equal((await review(8, 'reset')).status, 200);
+  assert.equal((await breakdown()).rows.find(item => item.index === 8).method, 'amount-date');
   const before = await (await request(`/api/month${query}`)).json();
   const parallel = await Promise.all([review(1, candidate), review(2, candidate)]);
   assert.deepEqual(parallel.map(result => result.status).sort(), [200, 400]);

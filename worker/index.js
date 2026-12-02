@@ -145,7 +145,7 @@ async function api(request, env, url, userId) {
     const month = url.searchParams.get('month');
     const revision = url.searchParams.get('revision') ?? undefined;
     if (!validMonth(month)) throw new AppError('Choose a valid month.');
-    return json(await paypalBreakdown(env, primary, userId, store, month, revision));
+    return json(await paypalBreakdown(env, primary, userId, store, month, revision, url.searchParams.get('summary') === '1'));
   }
   if (path === '/api/paypal-review' && method === 'POST') {
     const input = await limitedJson(request, 512);
@@ -200,9 +200,9 @@ async function api(request, env, url, userId) {
     const accounts = await assignmentWorkspaces(env, primary, userId);
     const current = accounts.find(account => account.id === store.accountId);
     if (!current?.connection?.uid) return json({targets: []});
-    const wallets = isPaypalBank(current.connection.bank) ? [] : accounts.filter(account =>
-      account.connection?.uid && isPaypalBank(account.connection.bank));
-    return json({targets: [current, ...wallets].map(({id, name, history, connection}) => ({
+    const currentIsWallet = isPaypalBank(current.connection.bank);
+    const related = accounts.filter(account => account.connection?.uid && isPaypalBank(account.connection.bank) !== currentIsWallet);
+    return json({targets: [current, ...related].map(({id, name, history, connection}) => ({
       id, name, bank: connection.bank ?? 'ING', extendedHistory: !history && connection.extendedHistory === true,
     }))});
   }
