@@ -33,6 +33,8 @@ let chartHighlight;
 let chartRestore;
 let categoryLimit = pageSize;
 let categoryMotion;
+let summaryMotion;
+let chartPositionFrame;
 let reviewLimit = pageSize;
 let investmentLimit = pageSize;
 let trendVisible = false;
@@ -125,36 +127,36 @@ function monthRecords(month, revision = state.lastSync) {
 
 async function loadMonth(view = chartView, source) {
   const records = view.month ? await monthRecords(view.month) : [];
+  const monthChanged = Boolean(report) && chartView.month !== view.month;
   keepChartPosition(source, () => {
     chartView = view;
     byId('month').value = view.month;
     currentRecords = records;
-    render();
+    render(monthChanged);
   });
 }
 
 function keepChartPosition(source, render) {
+  cancelAnimationFrame(chartPositionFrame);
   const trend = byId('trend-panel');
   const {top, bottom} = trend.getBoundingClientRect();
   const anchorTrend = source === 'trend' || (!source && top < innerHeight / 2 && bottom > 0);
   const position = scrollY;
   render();
   window.scrollTo({top: position + (anchorTrend ? trend.getBoundingClientRect().top - top : 0), behavior: 'instant'});
-  if (anchorTrend && categoryMotion) {
-    const motion = categoryMotion;
+  if (anchorTrend && (summaryMotion || categoryMotion)) {
     let lastY = scrollY;
     let lastTop = trend.getBoundingClientRect().top + lastY;
     const move = () => {
-      if (motion !== categoryMotion) return;
       const max = Math.max(0, document.documentElement.scrollHeight - innerHeight);
       if (Math.abs(scrollY - Math.min(lastY, max)) > 2) return;
       const top = trend.getBoundingClientRect().top + scrollY;
       window.scrollTo({top: lastY + top - lastTop, behavior: 'instant'});
       lastTop = top;
       lastY = scrollY;
-      requestAnimationFrame(move);
+      if (summaryMotion || categoryMotion) chartPositionFrame = requestAnimationFrame(move);
     };
-    requestAnimationFrame(move);
+    chartPositionFrame = requestAnimationFrame(move);
   }
 }
 
@@ -197,17 +199,16 @@ function navigateCharts(view, {restore = false, source, focus} = {}) {
     reviewLimit = investmentLimit = pageSize;
     byId('review-filter').value = 'all';
     byId('month').value = chartView.month;
-    work('Loading spending…', async () => {
+    work('', async () => {
       await loadMonth(next, source);
       if (!restore && !chartRestore) saveChartView();
       focus?.()?.focus({preventScroll: true});
-      show('');
     });
   }
 }
 
-function renderCharts() {
-  renderChart();
+function renderCharts(monthChanged) {
+  renderChart(monthChanged);
   renderTrendView();
 }
 
@@ -301,7 +302,11 @@ function element(tag, value, className) {
   return node;
 }
 
-function renderChart() {
+function renderChart(monthChanged = false) {
+  const summary = byId('spending-summary');
+  const from = (monthChanged || summaryMotion) && !reduceMotion.matches ? summary.getBoundingClientRect().height : null;
+  summaryMotion?.cancel();
+  summaryMotion = undefined;
   const {tag, group, category: filter, excluded} = chartView;
   const category = selectedLeaf();
   const segments = spendingSegments(report, chartView);
@@ -349,6 +354,13 @@ function renderChart() {
     item.kind === 'spending' && item.group === group && item.category === category &&
     (!tag || item.tags.includes(tag))).sort(byDate) : [];
   renderCategoryRows(category, categoryRows);
+  if (from === null) return;
+  const to = summary.getBoundingClientRect().height;
+  if (Math.abs(from - to) < 1) return;
+  const motion = summary.animate({height: [`${from}px`, `${to}px`], overflow: ['clip', 'clip']},
+    {duration: 280, easing: 'ease-in-out', fill: 'backwards'});
+  summaryMotion = motion;
+  motion.onfinish = () => { if (summaryMotion === motion) summaryMotion = undefined; };
 }
 
 function renderCategoryRows(category, rows) {
@@ -550,10 +562,10 @@ function renderTagChoices() {
   select.disabled = busy || names.length === 0;
 }
 
-function render() {
+function render(monthChanged) {
   report = summarize(currentRecords);
   renderTagChoices();
-  renderCharts();
+  renderCharts(monthChanged);
   renderInvestments();
   const {needsReview, reviewTotal} = report;
   byId('review-count').textContent = needsReview.length;

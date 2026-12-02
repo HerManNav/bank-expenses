@@ -47,16 +47,18 @@
             </div>
           </div>
         </header>
-        <p id="empty" class="empty">Loading your spending summary…</p>
-        <div id="spending-chart" class="chart-layout" hidden>
-          <div class="chart-visual">
-            <button id="all-groups" type="button" class="subtle chart-back" aria-label="Back one category level" hidden><span class="chart-arrow" aria-hidden="true"></span></button>
-            <div class="chart-ring">
-              <canvas id="donut" width="600" height="600" aria-hidden="true"></canvas>
-              <div class="chart-center"><span id="chart-caption">Categorized spending</span><strong id="chart-amount"></strong></div>
+        <div id="spending-summary">
+          <p id="empty" class="empty">Loading your spending summary…</p>
+          <div id="spending-chart" class="chart-layout" hidden>
+            <div class="chart-visual">
+              <button id="all-groups" type="button" class="subtle chart-back" aria-label="Back one category level" hidden><span class="chart-arrow" aria-hidden="true"></span></button>
+              <div class="chart-ring">
+                <canvas id="donut" width="600" height="600" aria-hidden="true"></canvas>
+                <div class="chart-center"><span id="chart-caption">Categorized spending</span><strong id="chart-amount"></strong></div>
+              </div>
             </div>
+            <ul id="chart-legend" class="chart-legend" aria-label="Spending breakdown"></ul>
           </div>
-          <ul id="chart-legend" class="chart-legend" aria-label="Spending breakdown"></ul>
         </div>
         <section id="category-details" class="category-details" hidden aria-labelledby="category-title">
           <div id="category-content" class="category-content">
