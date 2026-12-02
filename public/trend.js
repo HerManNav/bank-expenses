@@ -22,7 +22,7 @@ export function summarizeTrend(months, reports) {
     if (!report) return {month, groups: null, cash: 0};
     const groups = report.groups;
     for (const {name, cents} of groups) groupTotals.set(name, (groupTotals.get(name) ?? 0) + cents);
-    return {month, groups, cash: report.total};
+    return {month, groups, cash: report.categorizedTotal, reviewTotal: report.reviewTotal};
   });
   const legend = [...groupTotals].sort(([nameA, centsA], [nameB, centsB]) => centsB - centsA || nameA.localeCompare(nameB))
     .map(([name]) => name);
@@ -59,17 +59,20 @@ export function renderTrend(view, {points, legend}, onMonth) {
     item.append(swatch, node('span', '', name));
     return item;
   }));
-  const describe = ({month, cash, groups}) => {
+  const describe = ({month, cash, groups, reviewTotal}) => {
     const label = fullMonth.format(monthDate(month));
-    details.textContent = groups ? `${label} · ${amount(cash)}` : `${label} · no imported data`;
+    const pending = reviewTotal ? ` · ${amount(reviewTotal)} needs review` : '';
+    details.textContent = groups ? `${label} · ${amount(cash)} categorized${pending}` : `${label} · no imported data`;
   };
   columns.replaceChildren(...points.map(point => {
-    const {month, cash, groups} = point;
+    const {month, cash, groups, reviewTotal} = point;
     const monthName = fullMonth.format(monthDate(month));
     const column = node('button', 'trend-column');
     column.type = 'button';
     const breakdown = groups?.map(({name, cents}) => `${name} ${amount(cents)}`).join(', ');
-    const label = groups ? [monthName, amount(cash), breakdown].filter(Boolean).join(' · ') : `${monthName} · no imported data`;
+    const pending = reviewTotal ? `${amount(reviewTotal)} needs review` : '';
+    const label = groups ? [monthName, `${amount(cash)} categorized`, breakdown, pending].filter(Boolean).join(' · ')
+      : `${monthName} · no imported data`;
     column.setAttribute('aria-label', label);
     column.title = label;
     column.disabled = !groups;

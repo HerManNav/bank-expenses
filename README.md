@@ -40,6 +40,12 @@ BankExpenses is a private web app for one personal EUR account at ING Spain. The
 
 Double-click `Open BankExpenses.cmd`. If prompted, paste the deployed Worker URL, starting with `https://`. The launcher opens your default browser and saves the URL in the Git-ignored `.bankexpenses-url` file. Sign in with your passkey.
 
+## Set up BankExpenses for someone else
+
+Share the source privately. Each person deploys a separate Worker and an empty D1 database on their own Cloudflare account. Before running any Wrangler command that targets production, check that `wrangler.jsonc` names their Worker and contains the ID of their new database. They set their own `APP_ORIGIN`, generate their own encryption and setup secrets, and register their own Enable Banking application with their own certificate and callback URL.
+
+On their Windows PC, they run the **Deploy on Cloudflare Free** steps through `python tools/setup_keys.py owner`. From the launcher they copy their one-time setup code, open their own URL, paste the code, and choose **Create my passkey**. They then follow **Connect ING** with their own account. The existing BankExpenses URL supports a single owner and has no guest registration.
+
 ## Connect ING
 
 1. Generate a dedicated signing key and certificate. If you have the Codex Python bundle on this Windows PC, it already includes `cryptography`.
@@ -57,12 +63,12 @@ Double-click `Open BankExpenses.cmd`. If prompted, paste the deployed Worker URL
 
 ## Daily use and safety
 
-- The job runs at **01:00 Madrid time** through both Spanish time changes. The first sync requests up to 90 days. Later syncs refresh recent activity and keep the imported history. Repeat **Connect ING** when approval expires. The nightly job preserves the last completed dataset if a bank download fails.
-- Choose a month or tag, then select a chart label to see its categories and transactions. The bundled merchant catalogue recognizes Catalan and Spanish descriptions and common shops and providers in Catalonia, including Petrolis and Petro7 for fuel. **Custom matches** stores personal exceptions and optional tags. Wetaca meal subscriptions, supermarkets such as Consum, T-mobilitat, fuel, home rent, bars, taxes, Amazon, PayPal and Bizum have distinct categories. The stacked 12-month chart uses the same category groups as the pie chart. Select a monthly bar to view that month in the pie chart.
-- The report excludes clear own-account transfers. Add other accounts you own under **My other accounts** to match any counterparty IBANs ING provides. The app encrypts saved account numbers and only shows masked versions in settings.
-- Use **Review transfers** for a month to confirm ambiguous debits or correct automatic exclusions. **Refresh recent history** asks ING for up to 90 days of recent transfer details. Select **All debits** to review entries whose bank text gives no transfer clue. Changes apply to the dashboard and the next Excel download.
+- The job runs at **01:00 Madrid time** through both Spanish time changes. The first standard sync requests up to 90 days. Later syncs refresh recent activity and keep the imported history. To ask for older data, go to **Connect ING**, check **Request up to 12 months of available history**, and approve in ING. BankExpenses tries the import immediately on return and shows the earliest transaction returned. ING controls which dates it makes available. Repeat **Connect ING** when approval expires. Failed syncs preserve the last completed dataset. [Enable Banking history FAQ](https://enablebanking.com/docs/faq/#why-is-only-90-days-of-transactions-history-available)
+- Choose a month or tag, then select a chart label to see its categories and transactions. Use the back arrow to return one level. The bundled merchant catalogue recognizes Catalan and Spanish descriptions and shops and providers in Catalonia. The stacked 12-month chart uses the same category groups as the pie chart. Select a monthly bar to view that month in the pie chart.
+- Open **Needs review** above the charts to set a category for a charge. Choose **All charges** to revisit a categorized debit or restore its automatic category. The charts show categorized spending. The workbook includes a separate row for amounts awaiting review.
+- The report excludes clear internal transfers. Use **Review transfers** to confirm ambiguous debits or correct automatic exclusions. **Refresh recent history** asks ING for up to 90 days of recent transfer details. Category and transfer decisions update the dashboard and the next Excel download.
 - Credits, refunds and excluded transfers remain visible in the Excel transaction detail. Download the workbook again for an updated snapshot. The Worker keeps the underlying data current while your PC is off.
-- The Worker rejects bank applications with payment permissions. It encrypts the connection, archived transactions and editable rules in D1. Cloudflare runs the Worker and holds its secrets. Enable Banking handles the read-only bank connection. The Excel download is an ordinary readable file. [Revoke consent through Enable Banking](https://enablebanking.com/data-sharing-consents/)
+- The Worker rejects bank applications with payment permissions. It encrypts the connection, archived transactions and review decisions in D1. Cloudflare runs the Worker and holds its secrets. Enable Banking handles the read-only bank connection. The Excel download is an ordinary readable file. [Revoke consent through Enable Banking](https://enablebanking.com/data-sharing-consents/)
 - The app is designed for one personal account on Workers Free. The nightly Worker fetches and commits the data. The browser does the category calculation and Excel export to keep those tasks outside the Worker’s 10 ms CPU budget. Cloudflare limits and bank availability still apply. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) · [D1 Free plan](https://developers.cloudflare.com/d1/reference/faq/)
 - If you previously enabled a Windows Task Scheduler job for this project, disable it there. The new deployment needs a new consent and starts its own archive in D1.
 

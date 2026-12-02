@@ -1,5 +1,5 @@
 import { sheets } from './excel-template.js';
-import { summarize } from './spending.js';
+import { reviewCategory, summarize } from './spending.js';
 
 const utf8 = new TextEncoder();
 const dateBase = Date.parse('1899-12-30T00:00:00Z');
@@ -89,13 +89,15 @@ function zip(parts) {
   return [...local, ...central, end.buffer];
 }
 
-export function workbook(months, rules, synced) {
+export function workbook(months, synced) {
   const summary = [];
   const detail = [];
   for (const [month, records] of months) {
-    const {groups, transactions} = summarize(records, rules);
+    const {groups, transactions, reviewTotal} = summarize(records);
+    const monthDate = serialDate(`${month}-01`);
+    if (reviewTotal) summary.push([monthDate, reviewCategory, reviewTotal / 100, reviewCategory]);
     for (const group of groups)
-      for (const category of group.categories) summary.push([serialDate(`${month}-01`), category.name, category.cents / 100, group.name]);
+      for (const category of group.categories) summary.push([monthDate, category.name, category.cents / 100, group.name]);
     transactions.sort((a, b) => b.date.localeCompare(a.date));
     for (const {date, party, description, category, cents, group, tags} of transactions)
       detail.push([serialDate(date), party, description, category, cents / 100, group, tags.join(', ')]);

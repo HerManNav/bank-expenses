@@ -42,7 +42,7 @@ const regionalTerms = {
   Pharmacy: ['farmàcies', 'parafarmàcia', 'oficina de farmàcia'],
 };
 
-const addedInV2 = [
+const additionalCategories = [
   {group: 'Housing & bills', category: 'Rent', tags: ['Recurring bill'],
     contains: ['lloguer', 'alquiler', 'arrendament d’habitatge', 'arrendament de l’habitatge', 'arrendament del pis',
       'renda del pis', 'arrendamiento de vivienda']},
@@ -76,7 +76,7 @@ const addedInV2 = [
   {group: 'Travel', category: 'Stays & accommodation',
     contains: ['allotjament turístic', 'reserva d’hotel']},
 ];
-const addedInV3 = [
+const priorityCategories = [
   {group: 'Payment services', category: 'PayPal', contains: ['paypal', 'pay pal']},
   {group: 'Payment services', category: 'Bizum', contains: ['bizum', 'bizums']},
   {group: 'Taxes', category: 'Taxes',
@@ -87,8 +87,6 @@ const addedInV3 = [
   {group: 'Food & drink', category: 'Bars',
     contains: ['bar', 'bars', 'taverna', 'taberna', 'cerveseria', 'cervecería', 'cocteleria', 'cocktail bar']},
 ];
-export const RULES_VERSION = 3;
-export const CUSTOM_RULES_VERSION = 4;
 const withCatalogue = rule => ({
   ...rule,
   contains: [...new Set([...rule.contains, ...(regionalTerms[rule.category] ?? []), ...merchantAliases(rule.category)])],
@@ -99,69 +97,11 @@ const subscriptionDefaults = [
   {group: 'Health', category: 'Gym memberships', tags: ['Subscription'],
     contains: ['quota gimnàs', 'quota de gimnàs', 'quota del gimnàs', 'cuota gimnasio', 'cuota de gimnasio', 'cuota del gimnasio']},
 ].map(withCatalogue);
-const legacyRule = rule => rule.contains.length > 30 ? {...rule, contains: rule.contains.slice(0, 30)} : rule;
-const withRegionalTerms = rule => legacyRule(withCatalogue(rule));
-const regionalDefaults = addedInV2.map(withRegionalTerms);
-export const DEFAULT_RULES = [...addedInV3, ...baseRules.map(withCatalogue), ...addedInV2.map(withCatalogue),
-  ...subscriptionDefaults];
-const legacyDefaults = DEFAULT_RULES.map(legacyRule);
-
-const originalDefaults = [
-  ['Groceries', 'mercadona|lidl|aldi|carrefour|eroski|bonpreu|consum s.coop'],
-  ['Transport', 'renfe|metro de madrid|tmb barcelona|cabify'],
-  ['Subscriptions', 'spotify|netflix|disney plus'],
-];
-
-const legacyGroups = {Groceries: 'Food & drink', Transport: 'Transport', Subscriptions: 'Entertainment'};
-export const ruleGroup = rule => rule.group || (Object.hasOwn(legacyGroups, rule.category) ? legacyGroups[rule.category] : rule.category);
-
-export function reportRules(stored) {
-  if (!stored) return legacyDefaults;
-  if (!Array.isArray(stored)) {
-    if (!Array.isArray(stored.rules)) return legacyDefaults;
-    if (stored.version === CUSTOM_RULES_VERSION) return [...stored.rules, ...legacyDefaults].slice(0, 200);
-    if (stored.version === RULES_VERSION) return stored.rules;
-    const updated = stored.rules.map(rule => baseRules.some(base =>
-      base.category === rule.category && base.group === ruleGroup(rule) && base.contains.every(term => rule.contains.includes(term)))
-      ? withRegionalTerms(rule) : rule);
-    for (const rule of stored.version === 2 ? addedInV3 : [...regionalDefaults, ...addedInV3]) {
-      if (updated.length < 200 && !updated.some(item => item.category === rule.category)) updated.push(rule);
-    }
-    return updated;
-  }
-  const customized = stored.filter(rule =>
-    !originalDefaults.some(([name, terms]) => name === rule.category && terms === rule.contains.join('|')));
-  return [...customized, ...legacyDefaults].slice(0, 200);
-}
-
-// Earlier editors saved the displayed presets alongside any personal rules.
-const versionThreeAliases = {
-  Groceries: ['valvi', 'jespac'], Fuel: ['petrolis', 'petro7', 'petro 7'], 'Public transport': ['fgc'],
-  'Phone & internet': ['orange espagne', 'yoigo'], Opticians: ['alain afflelou'], 'Home & DIY': ['textura interiors'],
-  'Beauty & personal care': ['rituals', 'perfumerias primor'],
-};
-const versionTwoPresets = [...legacyDefaults].map(rule => {
-  const newerAliases = versionThreeAliases[rule.category] ?? [];
-  const contains = rule.contains.filter(term => !newerAliases.includes(term));
-  if (rule.category === 'Groceries') contains.push('supermercats charter', 'charter supermercat');
-  return {...rule, contains};
-});
-const sameTerms = (a, b) => a.length === b.length && b.every(term => a.includes(term));
-const baseStreaming = baseRules.find(rule => rule.category === 'Streaming & music');
-const previousStreamingPreset = {
-  ...baseStreaming, contains: [...baseStreaming.contains, ...regionalTerms[baseStreaming.category]],
-};
-
-export function customRules(stored) {
-  if (!stored) return [];
-  if (stored.version === CUSTOM_RULES_VERSION) return stored.rules;
-  const rules = Array.isArray(stored) ? stored : stored.rules ?? [];
-  const presets = [...baseRules, ...legacyDefaults, ...versionTwoPresets, previousStreamingPreset];
-  return rules.filter(rule => !originalDefaults.some(([name, terms]) =>
-    rule.category === name && !rule.group && !rule.tags?.length && rule.contains.join('|') === terms) &&
-    !presets.some(preset => rule.category === preset.category && ruleGroup(rule) === preset.group &&
-      sameTerms(rule.tags ?? [], preset.tags ?? []) && sameTerms(rule.contains, preset.contains)));
-}
+export const DEFAULT_RULES = [...priorityCategories.map(withCatalogue), ...baseRules.map(withCatalogue),
+  ...additionalCategories.map(withCatalogue), ...subscriptionDefaults];
+const categories = new Map(DEFAULT_RULES.map(rule => [rule.category, rule]));
+export const categoryRule = name => categories.get(name);
+export const reviewCategory = 'Needs review';
 
 function normalized(value) {
   return value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -190,18 +130,19 @@ const wholeWordTerms = new Set([
   'ibi', 'i b i', 'irpf', 'ivtm',
   ...subscriptionDefaults.flatMap(rule => rule.contains.map(normalized)),
   ...merchantAliases('Streaming & music').map(normalized),
+  ...merchantAliases('Bars').map(normalized),
 ]);
 const paymentCategories = new Set(['PayPal', 'Bizum']);
 const sorted = (a, b) => b.cents - a.cents || a.name.localeCompare(b.name);
 const compileRules = rules => rules.map(rule => ({rule, terms: rule.contains.map(normalized).filter(Boolean)}));
 const compiledDefaults = compileRules(DEFAULT_RULES);
-const defaultFuel = DEFAULT_RULES.find(rule => rule.category === 'Fuel');
-const defaultGroceries = DEFAULT_RULES.find(rule => rule.category === 'Groceries');
+const defaultFuel = categoryRule('Fuel');
+const defaultGroceries = categoryRule('Groceries');
 
 export function spendingGroups(transactions, tag = '') {
   const grouped = new Map();
   for (const {kind, tags, group, category, cents} of transactions) {
-    if (kind !== 'spending' || (tag && !tags.includes(tag))) continue;
+    if (kind !== 'spending' || category === reviewCategory || (tag && !tags.includes(tag))) continue;
     if (!grouped.has(group)) grouped.set(group, {name: group, cents: 0, categories: new Map()});
     const bucket = grouped.get(group);
     bucket.cents -= cents;
@@ -211,8 +152,7 @@ export function spendingGroups(transactions, tag = '') {
   return [...grouped.values()].map(group => ({...group, categories: [...group.categories.values()].sort(sorted)})).sort(sorted);
 }
 
-export function summarize(records, rules = []) {
-  const overrides = rules === DEFAULT_RULES ? [] : compileRules(rules);
+export function summarize(records) {
   let internalTotal = 0;
   let possibleTotal = 0;
   const transactions = records.map(([date, cents, party, description, evidence], index) => {
@@ -235,29 +175,29 @@ export function summarize(records, rules = []) {
         return hasTerm(term);
       });
     };
-    let rule = overrides.find(matches)?.rule ?? compiledDefaults.find(matches)?.rule;
-    if (rule?.category === 'Groceries')
-      rule = compiledDefaults.find(item => item.rule.category === 'Meal subscriptions' && matches(item))?.rule ?? rule;
-    if (rule?.category === 'Dining & cafés')
-      rule = compiledDefaults.find(item => item.rule.category === 'Bars' && matches(item))?.rule ?? rule;
-    const automatic = Boolean(evidence?.ownAccount || evidence?.internal || transferLabel(party, description));
+    const manual = cents < 0 ? categoryRule(evidence?.category) : undefined;
+    const rule = manual ?? compiledDefaults.find(matches)?.rule;
+    const automatic = Boolean(evidence?.internal || transferLabel(party, description));
     const internal = evidence?.decision ?? automatic;
     const candidate = Boolean(evidence?.transfer || transferWords.test(text));
-    if (evidence?.decision === false && rule?.category === 'Excluded') rule = undefined;
-    const possible = cents < 0 && candidate && !internal && evidence?.decision === undefined && rule?.category !== 'Excluded';
-    const kind = internal ? 'internal' : cents >= 0 ? 'credit' : rule?.category === 'Excluded' ? 'excluded' : 'spending';
+    const possible = cents < 0 && candidate && !internal && evidence?.decision === undefined;
+    const kind = internal ? 'internal' : cents >= 0 ? 'credit' : 'spending';
     const creditCategory = paymentCategories.has(rule?.category) || rule?.category === 'Taxes' ? rule.category : 'Credit or zero';
-    const category = {internal: 'Internal transfer', credit: creditCategory, excluded: 'Excluded'}[kind] ??
-      (rule?.category ?? 'Needs review');
+    const category = {internal: 'Internal transfer', credit: creditCategory}[kind] ??
+      (rule?.category ?? reviewCategory);
     const group = kind === 'spending' || (kind === 'credit' && category !== 'Credit or zero')
-      ? (rule ? ruleGroup(rule) : 'Needs review') : '';
+      ? (rule?.group ?? reviewCategory) : '';
     let tags = kind === 'spending' ? rule?.tags ?? [] : [];
     if (category === 'Amazon' && amazonPrime.test(text) && !tags.includes('Subscription')) tags = [...tags, 'Subscription'];
     if (cents < 0 && internal) internalTotal -= cents;
     if (possible) possibleTotal -= cents;
-    return {date, cents, party, description, index, group, category, tags, kind, possible, decision: evidence?.decision};
+    return {date, cents, party, description, index, group, category, tags, kind, possible,
+      manualCategory: manual?.category, decision: evidence?.decision};
   });
   const groups = spendingGroups(transactions);
-  const total = groups.reduce((sum, group) => sum + group.cents, 0);
-  return {transactions, groups, total, internalTotal, possibleTotal};
+  const needsReview = transactions.filter(row => row.kind === 'spending' && row.category === reviewCategory);
+  const reviewTotal = needsReview.reduce((sum, row) => sum - row.cents, 0);
+  const categorizedTotal = groups.reduce((sum, group) => sum + group.cents, 0);
+  return {transactions, groups, categorizedTotal, needsReview, reviewTotal, total: categorizedTotal + reviewTotal,
+    internalTotal, possibleTotal};
 }

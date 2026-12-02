@@ -27,6 +27,14 @@
     </section>
     <p id="status" class="status" aria-live="polite" role="status"></p>
 
+    <section class="card review-summary" aria-labelledby="review-summary-title">
+      <div>
+        <h2 id="review-summary-title">Needs review</h2>
+        <p id="review-summary-status" aria-live="polite">Loading charges…</p>
+      </div>
+      <button id="open-categories" type="button" class="primary" disabled>Review charges</button>
+    </section>
+
     <div class="workspace">
       <section class="card spending" aria-labelledby="spending-title">
         <header class="section-title">
@@ -39,13 +47,13 @@
               <select id="tag-filter" disabled><option value="">All tags</option></select>
             </div>
           </div>
-          <button id="all-groups" type="button" class="subtle" hidden>All categories</button>
+          <button id="all-groups" type="button" class="subtle" hidden>← All categories</button>
         </header>
         <p id="empty" class="empty">Loading your spending summary…</p>
         <div id="spending-chart" class="chart-layout" hidden>
           <div class="chart-ring">
             <canvas id="donut" width="600" height="600" aria-hidden="true"></canvas>
-            <div class="chart-center"><span id="chart-caption">Monthly spending</span><strong id="chart-amount"></strong></div>
+            <div class="chart-center"><span id="chart-caption">Categorized spending</span><strong id="chart-amount"></strong></div>
           </div>
           <ul id="chart-legend" class="chart-legend" aria-label="Spending breakdown"></ul>
         </div>
@@ -68,8 +76,6 @@
         <p>Monthly Summary and Transactions</p>
         <button id="download" class="primary" disabled>Download Excel</button>
         <button id="sync" disabled>Sync now</button>
-        <button id="edit-rules" disabled>Custom matches</button>
-        <button id="edit-accounts" disabled>My other accounts</button>
         <div class="automation">
           <h3>Automation</h3>
           <p>Runs nightly at 01:00 Madrid time.</p>
@@ -94,7 +100,7 @@
           </div>
         </div>
         <ul class="trend-legend" id="trend-legend" aria-label="Category groups"></ul>
-        <p class="trend-note">Dashed bars indicate months without imported data.</p>
+        <p class="trend-note">Uncategorized charges are listed in Needs review. Dashed bars indicate months without imported data.</p>
       </div>
     </section>
   </main>
@@ -106,6 +112,7 @@
     <label for="callback" class="field-label">Allowed redirect URL</label>
     <div class="field-row"><input id="callback" readonly><button id="copy-callback" type="button">Copy</button></div>
     <p>Review and approve read-only account information access in ING. You’ll return here after approval.</p>
+    <label class="history-option"><input id="extended-history" type="checkbox"> Request up to 12 months of available history</label>
     <p id="connect-status" role="status" aria-live="polite"></p>
     <div class="dialog-actions">
       <button data-close="connect-dialog">Close</button>
@@ -113,26 +120,15 @@
     </div>
   </dialog>
 
-  <dialog id="rules-dialog" aria-labelledby="rules-title">
-    <h2 id="rules-title">Custom matches</h2>
-    <p>BankExpenses uses its merchant catalogue automatically. Add a custom match for a merchant or description you want to categorize yourself.</p>
-    <div id="rules" class="rules"></div>
-    <button id="add-rule">Add match</button>
-    <p id="rules-status" role="status" aria-live="polite"></p>
-    <div class="dialog-actions">
-      <button data-close="rules-dialog">Cancel</button>
-      <button id="save-rules" class="primary">Save matches</button>
-    </div>
-  </dialog>
-
   <dialog id="review-dialog" class="review-dialog" aria-labelledby="review-title">
-    <h2 id="review-title">Review transfers</h2>
-    <p>Check possible transfers and correct individual debits in this month. Changes apply to the chart and Excel report.</p>
+    <h2 id="review-title">Review charges</h2>
+    <p id="review-month"></p>
     <div class="review-controls">
       <label for="review-filter" class="visually-hidden">Show transactions</label>
       <select id="review-filter">
+        <option value="uncategorized">Needs review</option>
+        <option value="all">All charges</option>
         <option value="possible">Possible transfers</option>
-        <option value="all">All debits</option>
         <option value="internal">Internal transfers</option>
       </select>
       <button id="refresh-history" type="button">Refresh recent history</button>
@@ -141,22 +137,7 @@
     <p id="review-empty" hidden></p>
     <ul id="review-rows" class="transaction-list"></ul>
     <button id="show-review-rows" class="subtle" type="button" hidden>Show more transactions</button>
-    <div class="dialog-actions"><button data-close="review-dialog">Done</button></div>
-  </dialog>
-
-  <dialog id="accounts-dialog" aria-labelledby="accounts-title">
-    <h2 id="accounts-title">My other accounts</h2>
-    <p>Add the IBAN of each account you own to spot transfers whenever ING provides the destination account.</p>
-    <ul id="account-list" class="account-list"></ul>
-    <form id="account-form">
-      <label for="own-iban" class="field-label">Your other account’s IBAN</label>
-      <div class="field-row">
-        <input id="own-iban" autocomplete="off" spellcheck="false" maxlength="64" required>
-        <button id="save-account" class="primary" type="submit">Add account</button>
-      </div>
-    </form>
-    <p id="account-status" role="status" aria-live="polite"></p>
-    <div class="dialog-actions"><button data-close="accounts-dialog">Done</button></div>
+    <div class="dialog-actions"><button id="close-review" data-close="review-dialog">Done</button></div>
   </dialog>
 </body>
 </html>

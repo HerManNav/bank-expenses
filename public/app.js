@@ -1,4 +1,4 @@
-import { ruleGroup, spendingGroups, summarize } from './spending.js';
+import { DEFAULT_RULES, reviewCategory, spendingGroups, summarize } from './spending.js';
 import { chartColor, drawDonut, groupColor } from './chart.js';
 import { lastTwelveMonths, renderTrend, summarizeTrend } from './trend.js';
 
@@ -10,6 +10,8 @@ const localTime = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeS
 const percent = new Intl.NumberFormat(undefined, {style: 'percent', maximumFractionDigits: 1});
 const amount = cents => euros.format(cents / 100);
 const pageSize = 25;
+const categoryOptions = Map.groupBy([...DEFAULT_RULES].sort((a, b) =>
+  a.group.localeCompare(b.group) || a.category.localeCompare(b.category)), rule => rule.group);
 const monthRequests = new Map();
 let state;
 let currentRecords = [];
@@ -41,24 +43,22 @@ function updateButtons() {
   const approved = state?.expires && Date.parse(state.expires) > Date.now();
   byId('sync').disabled = busy || !approved;
   byId('download').disabled = busy || !state?.lastSync;
-  byId('edit-rules').disabled = busy || !state;
-  byId('edit-accounts').disabled = busy || !state;
+  byId('open-categories').disabled = busy || !currentRecords.some(row => row[1] < 0);
   byId('open-review').disabled = busy || !currentRecords.length;
   byId('refresh-history').disabled = busy || !approved;
-  byId('save-account').disabled = busy;
   byId('schedule').disabled = busy || !(state?.nightly || approved && state?.lastSync);
   byId('schedule').textContent = state?.nightly ? 'Pause nightly updates' : 'Enable nightly updates';
   byId('authorize').disabled = busy || !state;
   byId('copy-callback').disabled = !state;
   byId('month').disabled = busy || !state?.months.length;
-  byId('save-rules').disabled = busy;
+  for (const control of byId('review-rows').querySelectorAll('button, select')) control.disabled = busy;
 }
 
 async function load() {
   invalidateReports();
   const selector = byId('month');
   const savedMonth = selector.value;
-  state = await request('/api/status?rules=custom');
+  state = await request('/api/status');
   byId('connection').textContent = state.expires ? Date.parse(state.expires) > Date.now()
     ? `Approved until ${localDate.format(new Date(state.expires))}` : 'Renew approval' : 'Ready to connect';
   byId('last-sync').textContent = state.lastSync ? localTime.format(new Date(state.lastSync)) : 'No sync yet';
@@ -108,7 +108,7 @@ async function chooseMonth(month, focus = false) {
 async function updateTrend() {
   if (!trendVisible || !state) return;
   const generation = ++trendGeneration;
-  const {months: saved, lastSync, rules} = state;
+  const {months: saved, lastSync} = state;
   const months = lastTwelveMonths();
   const available = months.filter(month => saved.includes(month));
   const reports = new Map();
@@ -117,7 +117,7 @@ async function updateTrend() {
     for (let index = 0; index < available.length; index += 4) {
       if (generation !== trendGeneration) return;
       const batch = await Promise.all(available.slice(index, index + 4).map(async month =>
-        [month, summarize(await monthRecords(month, lastSync), rules)]));
+        [month, summarize(await monthRecords(month, lastSync))]));
       for (const [month, monthly] of batch) reports.set(month, monthly);
     }
     if (generation !== trendGeneration) return;
@@ -146,9 +146,10 @@ function renderChart() {
   const segments = group?.categories ?? groups.map(item => ({...item, color: groupColor(item.name)}));
   const chartTotal = group?.cents ?? segments.reduce((sum, item) => sum + item.cents, 0);
   byId('all-groups').hidden = !group;
+  byId('all-groups').textContent = category ? `← ${group.name}` : '← All categories';
   byId('spending-title').textContent = group?.name ?? 'Spending by category';
   byId('spending-chart').hidden = segments.length === 0;
-  byId('chart-caption').textContent = category?.name ?? (group ? group.name : tag || 'Monthly spending');
+  byId('chart-caption').textContent = category?.name ?? (group ? group.name : tag || 'Categorized spending');
   byId('chart-amount').textContent = amount(category?.cents ?? chartTotal);
   drawDonut(byId('donut'), segments, category?.name);
   const legend = byId('chart-legend');
@@ -156,6 +157,7 @@ function renderChart() {
   for (const [index, segment] of segments.entries()) {
     const item = element('li');
     const button = element('button', undefined, 'chart-key');
+    button.dataset.name = segment.name;
     const swatch = element('span', undefined, 'chart-swatch');
     swatch.style.backgroundColor = segment.color ?? chartColor(index);
     const name = element('span', segment.name, 'chart-name');
@@ -205,36 +207,54 @@ function monthDay(date) {
 function renderReview() {
   const selected = byId('review-filter').value;
   const rows = report.transactions.filter(item => item.cents < 0 && (
-    selected === 'all' || (selected === 'internal' ? item.kind === 'internal' : item.possible)
+    selected === 'all' || (selected === 'internal' && item.kind === 'internal') ||
+    (selected === 'possible' && item.possible) || (selected === 'uncategorized' && item.category === reviewCategory)
   )).sort((a, b) => a.cents - b.cents || byDate(a, b));
+  byId('review-month').textContent = byId('month').selectedOptions[0]?.textContent ?? '';
   const list = byId('review-rows');
   list.replaceChildren();
   for (const item of rows.slice(0, reviewLimit)) {
     const row = transactionRow(item);
     const controls = element('div', undefined, 'transaction-actions');
     const internal = item.kind === 'internal';
-    const status = internal ? (item.decision === true ? 'Marked internal' : 'Detected internal')
-      : item.decision === false ? 'Confirmed as spending' : item.possible ? 'Possible transfer' : item.category;
-    controls.append(element('span', status, 'review-badge'));
+    if (internal || item.possible) controls.append(element('span', internal ? 'Internal transfer' : 'Possible transfer', 'review-badge'));
+    if (!internal) {
+      const select = element('select', undefined, 'charge-category');
+      select.setAttribute('aria-label', `Category for ${item.party || item.description || 'bank transaction'}`);
+      select.add(new Option(item.manualCategory ? 'Use automatic category' : `Automatic · ${item.category}`, ''));
+      for (const [group, rules] of categoryOptions) {
+        const options = element('optgroup');
+        options.label = group;
+        for (const {category} of rules) options.append(new Option(category, category));
+        select.append(options);
+      }
+      select.value = item.manualCategory ?? '';
+      select.addEventListener('change', () => {
+        const category = select.value || null;
+        select.value = item.manualCategory ?? '';
+        saveReview('/api/category-review', item.index, {category});
+      });
+      controls.append(select);
+    }
     const toggle = element('button', internal ? 'Count as spending' : 'Mark as internal');
-    toggle.addEventListener('click', () => saveReview(item.index, !internal));
+    toggle.addEventListener('click', () => saveReview('/api/transfer-review', item.index, {decision: !internal}));
     controls.append(toggle);
     if (item.decision !== undefined) {
-      const reset = element('button', 'Use automatic', 'subtle');
-      reset.addEventListener('click', () => saveReview(item.index, null));
+      const reset = element('button', 'Reset transfer decision', 'subtle');
+      reset.addEventListener('click', () => saveReview('/api/transfer-review', item.index, {decision: null}));
       controls.append(reset);
     }
     row.append(controls);
     list.append(row);
   }
   byId('review-empty').hidden = rows.length > 0;
-  byId('review-empty').textContent = selected === 'possible' ? 'No possible transfers in this month. Switch to All debits to review another entry.'
-    : 'No transactions match this view.';
+  byId('review-empty').textContent = selected === 'possible' ? 'No possible transfers this month.'
+    : selected === 'uncategorized' ? 'No charges need categorizing this month.' : 'No charges match this view.';
   byId('show-review-rows').hidden = rows.length <= reviewLimit;
 }
 
 function render() {
-  report = summarize(currentRecords, state.rules);
+  report = summarize(currentRecords);
   const select = byId('tag-filter');
   const previous = select.value;
   const tags = [...new Set(report.transactions.flatMap(item => item.tags))].sort((a, b) => a.localeCompare(b));
@@ -242,8 +262,12 @@ function render() {
   if (tags.includes(previous)) select.value = previous;
   select.disabled = tags.length === 0;
   renderChart();
-  byId('empty').hidden = report.total > 0;
-  byId('empty').textContent = state.lastSync ? 'No spending to show for this month.' : 'Connect ING and run your first sync to see your spending.';
+  const {needsReview, reviewTotal, categorizedTotal} = report;
+  byId('review-summary-status').textContent = needsReview.length
+    ? `${needsReview.length} ${needsReview.length === 1 ? 'charge' : 'charges'} · ${amount(reviewTotal)}`
+    : 'No charges need categorizing this month.';
+  byId('empty').hidden = categorizedTotal > 0;
+  byId('empty').textContent = state.lastSync ? 'No categorized spending to show for this month.' : 'Connect ING and run your first sync to see your spending.';
   byId('transfer-summary').hidden = !currentRecords.length;
   byId('transferred').textContent = `${amount(report.internalTotal)} in internal transfers excluded`;
   byId('pending-transfers').textContent = report.possibleTotal
@@ -251,41 +275,18 @@ function render() {
   if (byId('review-dialog').open) renderReview();
 }
 
-function saveReview(index, decision) {
+function saveReview(path, index, change) {
   const month = byId('month').value;
-  return work('Saving transfer review…', async () => {
-    const result = await request('/api/transfer-review', {month, revision: state.lastSync, index, decision});
+  return work('Saving charge review…', async () => {
+    const result = await request(path, {month, revision: state.lastSync, index, ...change});
     invalidateReports(month);
     await loadMonth();
-    updateTrend();
     show(result.message, false, 'review-status');
-  }, 'review-status');
-}
-
-function renderAccounts() {
-  const list = byId('account-list');
-  list.replaceChildren();
-  state.accounts.forEach((label, index) => {
-    const remove = element('button', 'Remove', 'subtle');
-    remove.setAttribute('aria-label', `Remove account ${label}`);
-    remove.addEventListener('click', () => changeAccount({index, label}, 'Account removed.'));
-    const row = element('li');
-    row.append(element('span', label), remove);
-    list.append(row);
-  });
-}
-
-function changeAccount(data, message) {
-  return work('Saving account list…', async () => {
-    const {accounts} = await request('/api/own-accounts', data);
-    state.accounts = accounts;
-    byId('own-iban').value = '';
-    renderAccounts();
-    invalidateReports();
-    await loadMonth();
     updateTrend();
-    show(message, false, 'account-status');
-  }, 'account-status');
+  }, 'review-status').then(() => {
+    if (byId('review-dialog').open && document.activeElement === document.body)
+      (byId('review-rows').querySelector('select, button') ?? byId('close-review')).focus();
+  });
 }
 
 async function work(loading, operation, target = 'status') {
@@ -298,35 +299,6 @@ async function work(loading, operation, target = 'status') {
   finally { busy = false; updateButtons(); }
 }
 
-function addRule(rule = {category: '', contains: []}) {
-  const container = byId('rules');
-  const row = document.createElement('div');
-  row.className = 'rule';
-  for (const [name, value, limit] of [
-    ['Group', ruleGroup(rule), 100], ['Category', rule.category, 100],
-    ['Tags (comma-separated)', (rule.tags ?? []).join(', '), 336],
-    ['Match terms (comma-separated)', rule.contains.join(', '), 5400],
-  ]) {
-    const label = document.createElement('label');
-    label.textContent = name;
-    const input = document.createElement('input');
-    input.value = value;
-    input.maxLength = limit;
-    label.append(input);
-    row.append(label);
-  }
-  const actions = document.createElement('div');
-  actions.className = 'rule-actions';
-  for (const [name, click] of [['Move up', () => row.previousElementSibling?.before(row)], ['Remove', () => row.remove()]]) {
-    const button = document.createElement('button');
-    button.textContent = name;
-    button.addEventListener('click', click);
-    actions.append(button);
-  }
-  row.append(actions);
-  container.append(row);
-}
-
 for (const button of document.querySelectorAll('[data-close]')) button.addEventListener('click', () => byId(button.dataset.close).close());
 byId('open-connect').addEventListener('click', () => { show('', false, 'connect-status'); byId('connect-dialog').showModal(); });
 byId('sign-out').addEventListener('click', () => work('Signing out…', async () => {
@@ -335,7 +307,7 @@ byId('sign-out').addEventListener('click', () => work('Signing out…', async ()
   location.replace('/');
 }));
 byId('authorize').addEventListener('click', () => work('Opening ING approval…', async () => {
-  const {url} = await request('/api/connect', {});
+  const {url} = await request('/api/connect', {extendedHistory: byId('extended-history').checked});
   window.location.assign(url);
 }, 'connect-status'));
 byId('copy-callback').addEventListener('click', async () => {
@@ -348,18 +320,22 @@ byId('tag-filter').addEventListener('change', () => {
   renderChart();
 });
 byId('all-groups').addEventListener('click', () => {
-  chartGroup = chartCategory = undefined;
+  const previous = chartCategory ?? chartGroup;
+  if (!chartCategory) chartGroup = undefined;
+  chartCategory = undefined;
   renderChart();
-  byId('chart-legend').querySelector('button')?.focus();
+  [...byId('chart-legend').querySelectorAll('button')].find(button => button.dataset.name === previous)?.focus();
 });
 byId('show-category-rows').addEventListener('click', () => { categoryLimit += pageSize; renderChart(); });
-byId('open-review').addEventListener('click', () => {
+function openReview(filter) {
   reviewLimit = pageSize;
-  byId('review-filter').value = 'possible';
+  byId('review-filter').value = filter;
   show('', false, 'review-status');
   renderReview();
   byId('review-dialog').showModal();
-});
+}
+byId('open-categories').addEventListener('click', () => openReview('uncategorized'));
+byId('open-review').addEventListener('click', () => openReview('possible'));
 byId('review-filter').addEventListener('change', () => { reviewLimit = pageSize; renderReview(); });
 byId('show-review-rows').addEventListener('click', () => { reviewLimit += pageSize; renderReview(); });
 byId('refresh-history').addEventListener('click', () => work('Refreshing recent history from ING…', async () => {
@@ -367,15 +343,6 @@ byId('refresh-history').addEventListener('click', () => work('Refreshing recent 
   await load();
   show(result.message, false, 'review-status');
 }, 'review-status'));
-byId('edit-accounts').addEventListener('click', () => {
-  renderAccounts();
-  show('', false, 'account-status');
-  byId('accounts-dialog').showModal();
-});
-byId('account-form').addEventListener('submit', event => {
-  event.preventDefault();
-  changeAccount({iban: byId('own-iban').value}, 'Account added.');
-});
 byId('sync').addEventListener('click', () => work('Syncing booked transactions…', async () => {
   const result = await request('/api/sync', {});
   await load();
@@ -386,26 +353,6 @@ byId('schedule').addEventListener('click', () => work('Updating the schedule…'
   await load();
   show(result.message);
 }));
-byId('edit-rules').addEventListener('click', () => {
-  byId('rules').replaceChildren();
-  for (const rule of state.rules) addRule(rule);
-  show('', false, 'rules-status');
-  byId('rules-dialog').showModal();
-});
-byId('add-rule').addEventListener('click', () => addRule());
-byId('save-rules').addEventListener('click', () => work('Saving rules…', async () => {
-  const rules = [...byId('rules').children].map(row => {
-    const [group, category, tags, terms] = row.querySelectorAll('input');
-    const split = input => input.value.split(',').map(term => term.trim()).filter(Boolean);
-    return {group: group.value.trim(), category: category.value.trim(), tags: split(tags), contains: split(terms)};
-  });
-  const {message} = await request('/api/rules?rules=custom', rules);
-  byId('rules-dialog').close();
-  state.rules = rules;
-  render();
-  updateTrend();
-  show(message);
-}, 'rules-status'));
 byId('download').addEventListener('click', () => work('Preparing your Excel workbook…', async () => {
   const {workbook} = await import('./excel.js');
   const months = [];
@@ -413,7 +360,7 @@ byId('download').addEventListener('click', () => work('Preparing your Excel work
     months.push(...await Promise.all(state.months.slice(index, index + 4).map(async month =>
       [month, await request(`/api/month?${new URLSearchParams({month, revision: state.lastSync})}`)])));
   }
-  const blob = new Blob(workbook(months, state.rules, state.lastSync), {type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+  const blob = new Blob(workbook(months, state.lastSync), {type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -435,7 +382,12 @@ work('Loading your spending summary…', async () => {
   await load();
   const approval = new URLSearchParams(location.search).get('approval');
   if (approval) history.replaceState(null, '', '/');
-  if (approval === 'connected') show('ING approved. Select Sync now to fetch transactions.');
+  if (approval === 'history') {
+    show('Requesting available older history from ING…');
+    const result = await request('/api/sync', {extendedHistory: true});
+    await load();
+    show(result.message);
+  } else if (approval === 'connected') show('ING approved. Select Sync now to fetch transactions.');
   else if (approval === 'retry') show('Approval could not be completed. Open Connect ING to try again.', true);
   else show(state.status ?? '');
 });

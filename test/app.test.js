@@ -7,7 +7,7 @@ import Worker from '../worker/index.js';
 import { lease, readVault, seal, unseal, vaultKey, writeVault } from '../worker/vault.js';
 import { collect, madrid, sync } from '../worker/sync.js';
 import { workbook } from '../public/excel.js';
-import { CUSTOM_RULES_VERSION, customRules, DEFAULT_RULES, reportRules, RULES_VERSION, spendingGroups, summarize } from '../public/spending.js';
+import { DEFAULT_RULES, spendingGroups, summarize } from '../public/spending.js';
 import { lastTwelveMonths, summarizeTrend } from '../public/trend.js';
 import { transferEvidence } from '../worker/transfers.js';
 import { banking } from '../worker/banking.js';
@@ -169,6 +169,7 @@ test('banking approval accepts the documented Enable Banking AIS hosts', async t
     APP_ORIGIN: origin, ENABLE_BANKING_APP_ID: crypto.randomUUID(), ENABLE_BANKING_PRIVATE_KEY: privateKey,
   });
   let approvalUrl;
+  let requestedAccess;
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     assert.equal(url.origin, 'https://api.enablebanking.com');
     if (url.pathname === '/aspsps') return Response.json({aspsps: [
@@ -176,11 +177,16 @@ test('banking approval accepts the documented Enable Banking AIS hosts', async t
     ]});
     assert.equal(url.pathname, '/auth');
     assert.equal(init.method, 'POST');
+    requestedAccess = JSON.parse(init.body).access;
     return Response.json({url: approvalUrl});
   });
   for (const host of ['auth.enablebanking.com', 'tilisy.enablebanking.com']) {
     approvalUrl = `https://${host}/ais/start?sessionid=synthetic`;
-    assert.deepEqual(await client.start('state'), {url: approvalUrl, bank: 'ING'});
+    const extendedHistory = host === 'auth.enablebanking.com';
+    assert.deepEqual(await client.start('state', extendedHistory), {url: approvalUrl, bank: 'ING'});
+    assert.equal(requestedAccess.transactions_extended_history, extendedHistory);
+    assert.equal(requestedAccess.transactions, true);
+    assert.equal(requestedAccess.balances, false);
   }
   for (approvalUrl of [
     'https://tilisy.enablebanking.com.example.test/ais/start',
@@ -194,25 +200,24 @@ test('retries deduplicate references while preserving identical unreferenced pur
   const date = '2026-12-01';
   const ref = row(date, {entry_reference: 'stable'});
   const records = collect([row(date), row(date), ref, ref, row(date, {status: 'PDNG'})], date, date);
-  assert.deepEqual(summarize([...records.values()], DEFAULT_RULES).groups,
+  assert.deepEqual(summarize([...records.values()]).groups,
     [{name: 'Food & drink', cents: 7947, categories: [{name: 'Groceries', cents: 7947}]}]);
   assert.throws(() => collect([ref, {...ref, remittance_information: ['Cafe']}], date, date));
 });
 
 test('spending groups keep meal subscriptions and fuel distinct and flag uncertain debits for review', () => {
   const date = '2026-11-18';
-  const rules = reportRules([{category: 'Groceries', contains: ['wetaca', 'mercadona']}]);
   const report = summarize([
     [date, -5500, 'WETACA', 'Monthly meals'],
     [date, -2300, 'Mercadona', ''],
     [date, -6000, 'Estación de servicio Repsol', ''],
     [date, -90000, '', 'Traspaso entre cuentas propias'],
     [date, -70000, '', 'TRASPASO A CUENTA NÓMINA'],
-    [date, -7000, '', 'Transferencia emitida', {ownAccount: true}],
+    [date, -7000, '', 'Transferencia emitida', {internal: true}],
     [date, -3600, 'School', 'Transferencia emitida'],
     [date, -1200, 'Consultant', 'Traspaso interno', {decision: false}],
     [date, -2900, 'Private recipient', 'Payment', {decision: true}],
-  ], rules);
+  ]);
   assert.equal(report.total, 18_600);
   assert.equal(report.internalTotal, 169_900);
   assert.equal(report.possibleTotal, 3600);
@@ -223,7 +228,9 @@ test('spending groups keep meal subscriptions and fuel distinct and flag uncerta
   assert.equal(report.transactions[6].kind, 'spending');
   assert.equal(report.transactions[7].kind, 'spending');
   assert.equal(report.transactions[8].kind, 'internal');
-  assert.ok(reportRules({version: RULES_VERSION, rules: []}).length === 0);
+  assert.equal(report.reviewTotal, 4800);
+  assert.equal(report.categorizedTotal, 13_800);
+  assert.ok(report.groups.every(group => group.name !== 'Needs review'));
 });
 
 test('spending catalog recognizes Catalan descriptions across all default categories', () => {
@@ -266,7 +273,7 @@ test('spending catalog recognizes Catalan descriptions across all default catego
     ['Reserva d’hotel', 'Stays & accommodation'],
   ];
   assert.deepEqual(new Set(examples.map(([, category]) => category)), new Set(DEFAULT_RULES.map(rule => rule.category)));
-  const result = summarize(examples.map(([label]) => ['2026-11-18', -100, '', label]), DEFAULT_RULES);
+  const result = summarize(examples.map(([label]) => ['2026-11-18', -100, '', label]));
   for (const [index, [label, expected]] of examples.entries()) assert.equal(result.transactions[index].category, expected, label);
 });
 
@@ -287,11 +294,14 @@ test('merchant aliases distinguish overlapping Catalan labels, rentals and Amazo
     ['Amazon Pay', '', 'Needs review'], ['Amazonia', '', 'Needs review'],
     ['', 'Alquiler noviembre', 'Rent'], ['', 'Arrendament de l’habitatge', 'Rent'],
     ['', 'Lloguer d’una furgoneta', 'Needs review'], ['', 'Alquiler de coche', 'Needs review'],
+    ['EL REY DEL BOCATA BCN', 'Compra en restaurante', 'Bars'], ['Quimet & Quimet', '', 'Bars'],
+    ['', 'TPV Frankfurt Hessen Sant Cugat', 'Bars'], ['La Flama Bellvitge', '', 'Bars'],
+    ['Botanics Badalona', '', 'Bars'], ['Donzella de la Costa', '', 'Dining & cafés'],
     ['Turris', '', 'Bakeries'], ['Desigual', '', 'Clothing & footwear'], ['Cottet', '', 'Opticians'],
     ['FesMés', '', 'Home & DIY'], ['Abacus', '', 'Books & stationery'], ['Wala', '', 'Sports & outdoors'],
     ['Druni', '', 'Beauty & personal care'], ['Kiwoko', '', 'Pet supplies'], ['Media Markt', '', 'Electronics & appliances'],
   ];
-  const result = summarize(examples.map(([party, note]) => ['2026-11-18', -100, party, note]), DEFAULT_RULES);
+  const result = summarize(examples.map(([party, note]) => ['2026-11-18', -100, party, note]));
   for (const [index, [party, note, expected]] of examples.entries())
     assert.equal(result.transactions[index].category, expected, [party, note].filter(Boolean).join(' — '));
   assert.deepEqual(result.transactions.find(row => row.party === 'AMZ*PRIME').tags, ['Online shopping', 'Subscription']);
@@ -299,7 +309,7 @@ test('merchant aliases distinguish overlapping Catalan labels, rentals and Amazo
     ['2026-11-18', -100, '', 'Traspàs entre comptes propis'],
     ['2026-11-18', -200, '', 'Traspàs al compte d’estalvi'],
     ['2026-11-18', -300, '', 'Transferència emesa a un proveïdor'],
-  ], DEFAULT_RULES);
+  ]);
   assert.equal(moved.internalTotal, 300);
   assert.equal(moved.possibleTotal, 300);
   assert.equal(transferEvidence({bank_transaction_code: {description: 'Transferència emesa'}}, true)?.transfer, true);
@@ -330,8 +340,6 @@ test('known subscription products share a tag while keeping their spending categ
   }
   assert.equal(spendingGroups(report.transactions, 'Subscription').reduce((total, group) => total + group.cents, 0),
     examples.length * 100);
-  const override = {group: 'Personal', category: 'Work expenses', contains: ['chatgpt subscr']};
-  assert.equal(summarize([[date, -100, 'OPENAI *CHATGPT SUBSCR', '']], [override]).transactions[0].category, 'Work expenses');
 });
 
 test('taxes, bars, PayPal and Bizum stay distinct without inflating spending with incoming or internal transfers', () => {
@@ -347,7 +355,7 @@ test('taxes, bars, PayPal and Bizum stay distinct without inflating spending wit
     [date, -3000, '', 'Bizum enviat'],
     [date, 500, '', 'Bizum rebut'],
     [date, -1000, '', 'Bizum', {decision: true}],
-  ], DEFAULT_RULES);
+  ]);
   assert.deepEqual(report.transactions.map(row => [row.category, row.kind]), [
     ['Bars', 'spending'], ['Needs review', 'spending'], ['Dining & cafés', 'spending'],
     ['Taxes', 'spending'], ['Taxes', 'credit'], ['PayPal', 'spending'], ['PayPal', 'credit'],
@@ -368,8 +376,8 @@ test('monthly trend follows Madrid months and separates missing history from zer
       ['2026-11-18', -5000, '', 'Traspàs entre comptes propis'],
       ['2026-11-18', -2000, 'Wetaca', ''],
       ['2026-11-18', -3000, '', 'Benzina'],
-    ], DEFAULT_RULES)],
-    ['2026-12', summarize([['2026-12-01', 900, '', 'Bizum rebut']], DEFAULT_RULES)],
+    ])],
+    ['2026-12', summarize([['2026-12-01', 900, '', 'Bizum rebut']])],
   ]);
   const trend = summarizeTrend(months, reports);
   assert.equal(trend.points[0].groups, null);
@@ -379,104 +387,94 @@ test('monthly trend follows Madrid months and separates missing history from zer
   assert.deepEqual(trend.legend, ['Transport', 'Food & drink']);
 });
 
-test('saved category rules gain new defaults while keeping merchant and tag customizations', () => {
-  const oldFuel = {group: 'Transport', category: 'Fuel', tags: ['Car'], contains: [
-    'gasolinera', 'gasolina', 'gasóleo', 'estación de servicio', 'repsol', 'petronor', 'cepsa', 'moeve', 'plenoil',
-    'ballenoil', 'galp', 'my station',
-  ]};
-  const custom = {group: 'Personal', category: 'Local café', contains: ['Bar personal']};
-  const upgraded = reportRules({rules: [custom, oldFuel]});
-  assert.deepEqual(upgraded[0], custom);
-  assert.deepEqual(upgraded[1].tags, ['Car']);
-  assert.ok(upgraded[1].contains.includes('my station'));
-  assert.ok(upgraded[1].contains.includes('benzina'));
-  assert.ok(upgraded.some(rule => rule.category === 'Rent'));
-  assert.ok(upgraded.some(rule => rule.category === 'Amazon'));
-  const secondVersion = reportRules({version: 2, rules: [custom]});
-  assert.deepEqual(secondVersion.map(rule => rule.category), ['Local café', 'PayPal', 'Bizum', 'Taxes', 'Bars']);
-  const secondVersionFuel = reportRules({version: 2, rules: [oldFuel]})[0];
-  assert.ok(secondVersionFuel.contains.includes('petrolis'));
-  assert.ok(secondVersionFuel.contains.includes('my station'));
-  assert.deepEqual(reportRules({version: RULES_VERSION, rules: [custom]}), [custom]);
-  assert.ok(reportRules(null).every(rule => rule.contains.length <= 30));
-});
-
-test('the catalogue covers additional merchant terms and the editor keeps only personal matches', () => {
-  const knownGroceries = DEFAULT_RULES.find(rule => rule.category === 'Groceries');
-  assert.ok(knownGroceries.contains.length > 30);
-  const custom = {group: 'Personal', category: 'My shopping', contains: ['amazon']};
-  const saved = {version: RULES_VERSION, rules: [custom, ...reportRules(null)]};
-  assert.deepEqual(customRules(saved), [custom]);
-  assert.deepEqual(customRules(null), []);
-  const labels = ['Keisy', 'SPAR', 'Amazon', 'PETROLIS'];
-  const result = summarize(labels.map(label => ['2026-11-18', -100, label, '']), customRules(saved));
-  assert.deepEqual(result.transactions.map(item => item.category), ['Groceries', 'Groceries', 'My shopping', 'Fuel']);
-  const deliberatePreset = {...knownGroceries, contains: ['mercadona']};
-  assert.deepEqual(customRules({version: CUSTOM_RULES_VERSION, rules: [deliberatePreset]}), [deliberatePreset]);
-  const previousStreaming = {group: 'Entertainment', category: 'Streaming & music', tags: ['Subscription'], contains: [
-    'spotify', 'netflix', 'disney plus', 'filmin', 'hbo max', 'reproducció en continu', 'música en línia',
-    'subscripció de música', 'videoclub en línia',
-  ]};
-  assert.deepEqual(customRules({version: RULES_VERSION, rules: [custom, previousStreaming]}), [custom]);
-});
-
-test('transfer review saves masked owned accounts and preserves a legacy decision after history refresh', async () => {
+test('charge review validates input and preserves manual categories across a bank refresh', async () => {
   const {env, DB} = fixture();
   const key = await vaultKey(env);
   const today = new Date();
   const date = new Date(today.getTime() - 40 * 86_400_000).toISOString().slice(0, 10);
   const month = date.slice(0, 7);
   const revision = new Date(today.getTime() - 86_400_000).toISOString();
-  const history = ['ref:legacy', [date, -2649, '', 'Transferencia emitida']];
+  const archived = [['ref:legacy', [date, -2649, '', 'Transferencia emitida', {iban: 'LEGACY_COUNTERPARTY'}]],
+    ['ref:credit', [date, 50, '', 'Refund']]];
   await DB.prepare('INSERT INTO months (month, payload) VALUES (?, ?)')
-    .bind(month, await seal(key, `month:${month}`, [history])).run();
+    .bind(month, await seal(key, `month:${month}`, archived)).run();
   await DB.prepare('UPDATE sync_state SET last_sync = ? WHERE id = 1').bind(revision).run();
   await writeVault(DB, key, 'connection', {account: 'test', uid: 'uid', expires: '9998-12-31T23:59:59Z'});
-  const ownIban = 'DE89370400440532013000';
   const session = token();
   await DB.prepare('INSERT INTO auth_sessions (token_hash, challenge, expires) VALUES (?, ?, ?)')
     .bind(hash(session).toString('hex'), token(), Date.now() + 60_000).run();
   const cookie = `${sessionName}=${session}`;
-  const post = (path, body) => Worker.fetch(new Request(origin + path, {method: 'POST', headers: {cookie, origin},
-    body: JSON.stringify(body)}), env);
+  const post = (path, body, requestOrigin = origin) => Worker.fetch(new Request(origin + path, {method: 'POST',
+    headers: {cookie, origin: requestOrigin}, body: JSON.stringify(body)}), env);
   const getMonth = async () => (await Worker.fetch(new Request(`${origin}/api/month?month=${month}`, {headers: {cookie}}), env)).json();
-  const customRule = {group: 'Food & drink', category: 'Groceries', tags: [], contains: ['botiga local']};
-  assert.equal((await post('/api/rules', [customRule])).status, 200);
-  const status = await Worker.fetch(new Request(`${origin}/api/status`, {headers: {cookie}}), env);
-  assert.deepEqual((await status.json()).rules, [customRule]);
-  const getCustomRules = async () => (await (await Worker.fetch(
-    new Request(`${origin}/api/status?rules=custom`, {headers: {cookie}}), env,
-  )).json()).rules;
-  await writeVault(DB, key, 'rules', {version: RULES_VERSION, rules: [customRule, ...reportRules(null)]});
-  assert.deepEqual(await getCustomRules(), [customRule]);
-  assert.equal((await post('/api/rules?rules=custom', [])).status, 200);
-  assert.deepEqual(await getCustomRules(), []);
-  assert.equal(summarize([[date, -100, 'PETROLIS', '']], await getCustomRules()).transactions[0].category, 'Fuel');
-  const registered = await post('/api/own-accounts', {iban: 'DE89 3704 0044 0532 0130 00'});
-  assert.deepEqual(await registered.json(), {accounts: ['DE •••• 3000']});
-  assert.equal((await post('/api/own-accounts', {iban: ownIban + '1'})).status, 400);
-  assert.equal((await post('/api/transfer-review', {month, revision: 'stale', index: 0, decision: true})).status, 400);
-  assert.equal((await post('/api/transfer-review', {month, revision, index: 0, decision: true})).status, 200);
-  assert.equal((await getMonth())[0][4].decision, true);
+  const target = {month, revision, index: 0};
+  const change = {...target, category: 'Groceries'};
+  assert.equal((await post('/api/own-accounts', {})).status, 404);
+  assert.equal((await post('/api/rules', [])).status, 404);
+  assert.equal((await post('/api/category-review', change, 'https://other.invalid')).status, 403);
+  assert.equal((await Worker.fetch(new Request(`${origin}/api/category-review`, {method: 'POST',
+    headers: {origin}, body: JSON.stringify(change)}), env)).status, 403);
+  for (const invalid of [{revision: 'stale'}, {category: 'Other'}, {index: 1}, {index: 2}])
+    assert.equal((await post('/api/category-review', {...change, ...invalid})).status, 400);
+  assert.ok(!JSON.stringify(await getMonth()).includes('LEGACY_COUNTERPARTY'));
+  assert.equal((await post('/api/category-review', change)).status, 200);
+  assert.equal(summarize(await getMonth()).transactions[0].category, 'Groceries');
+  assert.equal((await post('/api/transfer-review', {...target, decision: true})).status, 200);
+  assert.equal(summarize(await getMonth()).total, 0);
 
   const providerRow = row(date, {remittance_information: ['Transferencia emitida'], entry_reference: 'legacy',
-    creditor_account: {iban: ownIban}, bank_transaction_code: {description: 'Transferencia emitida'}});
+    bank_transaction_code: {description: 'Transferència emesa'}});
   const factory = async () => ({check: async () => {}, pages: async function* (_uid, from) {
     assert.ok(from <= date);
     yield [providerRow];
   }});
-  await sync(env, key, null, factory, true);
+  await sync(env, key, null, factory, {refreshHistory: true});
   const refreshed = await getMonth();
-  assert.equal(refreshed.length, 1);
-  assert.equal(refreshed[0][4].ownAccount, true);
   assert.equal(refreshed[0][4].decision, true);
-  assert.ok(!JSON.stringify(refreshed).includes(ownIban));
-  assert.equal(summarize(refreshed, DEFAULT_RULES).total, 0);
+  assert.equal(refreshed[0][4].category, 'Groceries');
+  assert.equal(summarize(refreshed).total, 0);
   const latest = (await DB.prepare('SELECT last_sync FROM sync_state WHERE id = 1').first()).last_sync;
-  assert.equal((await post('/api/transfer-review', {month, revision: latest, index: 0, decision: false})).status, 200);
-  assert.equal(summarize(await getMonth(), DEFAULT_RULES).total, 2649);
-  assert.equal((await post('/api/transfer-review', {month, revision: latest, index: 0, decision: null})).status, 200);
-  assert.equal(summarize(await getMonth(), DEFAULT_RULES).total, 0);
+  assert.equal((await post('/api/transfer-review', {...target, revision: latest, decision: false})).status, 200);
+  assert.equal(summarize(await getMonth()).categorizedTotal, 2649);
+  assert.equal((await post('/api/category-review', {...target, revision: latest, category: null})).status, 200);
+  const report = summarize(await getMonth());
+  assert.equal(report.reviewTotal, 2649);
+  assert.equal(report.transactions[0].decision, false);
+
+  assert.equal((await post('/api/category-review', {...change, revision: latest})).status, 200);
+  const correctedDate = new Date(Date.parse(`${month}-01`) - 86_400_000).toISOString().slice(0, 10);
+  const correctedMonth = correctedDate.slice(0, 7);
+  await sync(env, key, null, async () => ({check: async () => {}, pages: async function* () {
+    yield [{...providerRow, booking_date: correctedDate}];
+  }}), {refreshHistory: true});
+  const moved = await Worker.fetch(new Request(`${origin}/api/month?month=${correctedMonth}`, {headers: {cookie}}), env);
+  assert.equal(summarize(await moved.json()).transactions[0].category, 'Groceries');
+});
+
+test('older history is opt-in and requests a bounded window without dropping previously imported rows', async () => {
+  const {env, DB} = fixture();
+  const key = await vaultKey(env);
+  const earlier = days => new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+  const old = earlier(180);
+  const date = earlier(1);
+  const connection = {account: 'test', uid: 'uid', expires: '9998-12-31T23:59:59Z'};
+  await writeVault(DB, key, 'connection', connection);
+  const calls = [];
+  const factory = async () => ({check: async () => {}, pages: async function* (_uid, from, until) {
+    calls.push({from, until});
+    yield [row(old, {entry_reference: 'older'})];
+    if (calls.length === 1) yield [row(date, {entry_reference: 'current'})];
+  }});
+  await assert.rejects(sync(env, key, null, factory, {extendedHistory: true}), /Approve older history/);
+  assert.equal(calls.length, 0);
+  await sync(env, key, null, factory);
+  assert.deepEqual(calls[0], {from: earlier(90), until: null});
+  await writeVault(DB, key, 'connection', {...connection, extendedHistory: true});
+  const result = await sync(env, key, null, factory, {extendedHistory: true});
+  assert.deepEqual(calls[1], {from: earlier(365), until: null});
+  assert.ok(result.message.includes(old));
+  const months = await DB.prepare('SELECT month FROM months ORDER BY month').all();
+  assert.deepEqual(months.results.map(item => item.month), [old.slice(0, 7), date.slice(0, 7)]);
 });
 
 test('sync writes an encrypted snapshot and preserves it when a later page fails', async () => {
@@ -511,11 +509,12 @@ test('sync writes an encrypted snapshot and preserves it when a later page fails
 
 test('Excel stores formula-like descriptions as literal text', async () => {
   const description = '=HYPERLINK("https://example.test") & <bank>';
-  const parts = workbook([['2026-12', [['2026-12-01', -100, 'Merchant', description]]]], DEFAULT_RULES, '2026-12-01T00:00:00Z');
+  const parts = workbook([['2026-12', [['2026-12-01', -100, 'Merchant', description]]]], '2026-12-01T00:00:00Z');
   const raw = Buffer.from(await new Blob(parts).arrayBuffer());
   assert.equal(raw.readUInt32LE(0), 0x04034b50);
   const text = raw.toString('utf8');
   assert.match(text, /t="inlineStr"><x:is><x:t xml:space="preserve">=HYPERLINK/);
   assert.match(text, /&amp; &lt;bank&gt;/);
+  assert.match(text, /Needs review/);
   assert.doesNotMatch(text, /<x:f[ >]/);
 });

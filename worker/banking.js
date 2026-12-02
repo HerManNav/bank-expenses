@@ -50,7 +50,7 @@ export async function banking(env) {
 
   return {
     check,
-    async start(state) {
+    async start(state, extendedHistory = false) {
       const {aspsps} = await request('GET', '/aspsps', {country: 'ES', psu_type: 'personal', service: 'AIS'});
       const options = aspsps.filter(bank => bank.country === 'ES' && bank.psu_types.includes('personal') && bankName.test(bank.name));
       if (options.length !== 1) throw new AppError('The provider did not return a unique personal ING Spain connection.');
@@ -61,7 +61,7 @@ export async function banking(env) {
         aspsp: {name: bank.name, country: 'ES'}, psu_type: 'personal', state,
         redirect_url: `${env.APP_ORIGIN}/auth/callback`, access: {
           valid_until: new Date(Date.now() + duration * 1000).toISOString(),
-          transactions: true, balances: false, transactions_extended_history: false,
+          transactions: true, balances: false, transactions_extended_history: extendedHistory,
         },
       });
       const approval = new URL(url);

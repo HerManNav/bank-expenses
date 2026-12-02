@@ -1,85 +1,66 @@
-import { AppError, lease, readVault, unseal, writeVault } from './vault.js';
+import { AppError, lease, readVault, seal, unseal, writeVault } from './vault.js';
 import { transferCandidate, transferLabel } from '../public/spending.js';
 
-export function normalizeIban(value) {
-  if (typeof value !== 'string' || value.length > 64) return null;
-  const iban = value.replace(/\s/g, '').toUpperCase();
-  if (!/^[A-Z]{2}\d{2}[A-Z\d]{11,30}$/.test(iban) || (iban.startsWith('ES') && !/^ES\d{22}$/.test(iban))) return null;
-  let remainder = 0;
-  for (const char of iban.slice(4) + iban.slice(0, 4)) {
-    const digit = char.charCodeAt(0) - 48;
-    remainder = digit < 10 ? (remainder * 10 + digit) % 97 : (remainder * 100 + digit - 7) % 97;
-  }
-  return remainder === 1 ? iban : null;
-}
-
-export function transferEvidence(row, debit) {
-  const iban = normalizeIban((debit ? row.creditor_account : row.debtor_account)?.iban);
+export function transferEvidence(row) {
   const {code, sub_code: subCode, description} = row.bank_transaction_code ?? {};
   const internal = typeof description === 'string' && transferLabel('', description);
   const transfer = [code, subCode, description].some(value =>
     typeof value === 'string' && (/\b(?:ICDT|RCDT)\b/i.test(value) || transferCandidate(value)));
-  return iban || internal || transfer ? {iban, internal, transfer} : undefined;
+  return internal || transfer ? {internal, transfer} : undefined;
 }
 
-const accountsKey = 'own-accounts';
 const reviewKey = month => `transfer-review:${month}`;
-const mask = iban => `${iban.slice(0, 2)} •••• ${iban.slice(-4)}`;
-
-export async function ownedAccounts(db, key) {
-  return (await readVault(db, key, accountsKey, [])).map(mask);
-}
-
-export async function saveAccount(db, key, input) {
-  return lease(db, async () => {
-    const current = await readVault(db, key, accountsKey, []);
-    if (input?.iban !== undefined) {
-      const iban = normalizeIban(input.iban);
-      if (!iban) throw new AppError('Enter a valid IBAN for an account you own.');
-      if (!current.includes(iban)) {
-        if (current.length === 30) throw new AppError('You can save up to 30 accounts.');
-        current.push(iban);
-      }
-    } else {
-      const {index, label} = input ?? {};
-      if (!Number.isSafeInteger(index) || !current[index] || mask(current[index]) !== label)
-        throw new AppError('Your accounts changed. Reload the dashboard and try again.');
-      current.splice(index, 1);
-    }
-    await writeVault(db, key, accountsKey, current);
-    return current.map(mask);
-  });
-}
 
 export async function reportRows(db, key, month, payload) {
-  const [entries, savedAccounts, decisions] = await Promise.all([
+  const [entries, decisions] = await Promise.all([
     unseal(key, `month:${month}`, payload),
-    readVault(db, key, accountsKey, []),
     readVault(db, key, reviewKey(month), {}),
   ]);
-  const accounts = new Set(savedAccounts);
   return entries.map(([id, record]) => {
     const origin = record[4];
-    const ownAccount = accounts.has(origin?.iban);
-    const decision = decisions[id];
-    const flags = {ownAccount, internal: Boolean(origin?.internal), transfer: Boolean(origin?.transfer), decision};
+    const flags = {internal: Boolean(origin?.internal), transfer: Boolean(origin?.transfer),
+      category: origin?.category, decision: decisions[id]};
     const row = record.slice(0, 4);
-    return ownAccount || flags.internal || flags.transfer || decision !== undefined ? [...row, flags] : row;
+    return flags.internal || flags.transfer || flags.category || flags.decision !== undefined ? [...row, flags] : row;
   });
 }
 
-export async function reviewTransfer(db, key, {month, revision, index, decision}) {
+async function reviewedDebit(db, key, {month, revision, index}) {
+  const current = await db.prepare('SELECT s.last_sync, m.payload FROM sync_state s LEFT JOIN months m ON m.month = ? WHERE s.id = 1')
+    .bind(month).first();
+  if (current.last_sync !== revision || !current.payload) throw new AppError('The month changed. Reload it before reviewing charges.');
+  const entries = await unseal(key, `month:${month}`, current.payload);
+  if (!entries[index] || entries[index][1][1] >= 0) throw new AppError('Choose a debit in this month.');
+  return entries;
+}
+
+export async function reviewTransfer(db, key, input) {
   return lease(db, async () => {
-    const current = await db.prepare('SELECT s.last_sync, m.payload FROM sync_state s LEFT JOIN months m ON m.month = ? WHERE s.id = 1')
-      .bind(month).first();
-    if (current.last_sync !== revision || !current.payload) throw new AppError('The month changed. Reload it before reviewing transfers.');
-    const entries = await unseal(key, `month:${month}`, current.payload);
-    const entry = entries[index];
-    if (!entry || entry[1][1] >= 0) throw new AppError('Choose a debit in this month.');
+    const {month, index, decision} = input;
+    const entries = await reviewedDebit(db, key, input);
+    const id = entries[index][0];
     const decisions = await readVault(db, key, reviewKey(month), {});
-    if (decision === null) delete decisions[entry[0]];
-    else decisions[entry[0]] = decision;
+    if (decision === null) delete decisions[id];
+    else decisions[id] = decision;
     await writeVault(db, key, reviewKey(month), decisions);
     return {message: 'Transfer review saved.'};
+  });
+}
+
+export async function reviewCategory(db, key, input) {
+  return lease(db, async token => {
+    const {month, index, category} = input;
+    const entries = await reviewedDebit(db, key, input);
+    const [, record] = entries[index];
+    const evidence = {...record[4]};
+    if (category === null) delete evidence.category;
+    else evidence.category = category;
+    if (Object.keys(evidence).length) record[4] = evidence;
+    else record.length = 4;
+    const payload = await seal(key, `month:${month}`, entries);
+    const result = await db.prepare('UPDATE months SET payload = ? WHERE month = ? AND EXISTS (SELECT 1 FROM sync_state WHERE id = 1 AND lease = ?)')
+      .bind(payload, month, token).run();
+    if (!result.meta.changes) throw new AppError('The review window ended. Reload the page and try again.');
+    return {message: category ? `Saved as ${category}.` : 'Automatic category restored.'};
   });
 }
