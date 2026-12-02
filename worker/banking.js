@@ -30,8 +30,9 @@ export async function banking(env) {
     const headers = {authorization, accept: 'application/json'};
     if (body) headers['content-type'] = 'application/json';
     let response;
-    try { response = await fetch(url, {method, headers, body: body && JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(20_000)}); }
+    try { response = await fetch(url, {method, headers, body: body && JSON.stringify(body), redirect: 'manual', signal: AbortSignal.timeout(20_000)}); }
     catch { throw new AppError('Could not reach Enable Banking securely. Try again later.'); }
+    if (response.status >= 300 && response.status < 400) throw new AppError('Enable Banking returned an unexpected redirect. Try again later.');
     const data = await limitedJson(response, 512_000);
     if (response.ok && data && typeof data === 'object' && !Array.isArray(data)) return data;
     if (['EXPIRED_SESSION', 'REVOKED_SESSION', 'CLOSED_SESSION'].includes(data?.error)) throw new AppError('Renew your ING read-only approval.');

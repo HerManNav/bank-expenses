@@ -144,16 +144,19 @@ test('banking setup rejects payment scope and never follows provider redirects',
   const {env} = fixture();
   env.ENABLE_BANKING_APP_ID = crypto.randomUUID();
   env.ENABLE_BANKING_PRIVATE_KEY = `-----BEGIN PRIVATE KEY-----\n${new Uint8Array(await crypto.subtle.exportKey('pkcs8', keys.privateKey)).toBase64()}\n-----END PRIVATE KEY-----`;
+  let upstream = Response.json({environment: 'PRODUCTION', active: true, services: ['AIS', 'PIS'],
+    redirect_urls: [`${origin}/auth/callback`]});
   const stub = t.mock.method(globalThis, 'fetch', async (url, init) => {
     assert.equal(url.origin, 'https://api.enablebanking.com');
     assert.equal(url.pathname, '/application');
-    assert.equal(init.redirect, 'error');
-    return Response.json({environment: 'PRODUCTION', active: true, services: ['AIS', 'PIS'],
-      redirect_urls: [`${origin}/auth/callback`]});
+    assert.equal(init.redirect, 'manual');
+    return upstream;
   });
   const client = await banking(env);
   await assert.rejects(client.check(), /AIS/);
-  assert.equal(stub.mock.callCount(), 1);
+  upstream = Response.redirect('https://untrusted.example.test/receive', 302);
+  await assert.rejects(client.check(), /unexpected redirect/);
+  assert.equal(stub.mock.callCount(), 2);
 });
 
 test('retries deduplicate references while preserving identical unreferenced purchases', () => {
