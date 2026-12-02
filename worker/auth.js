@@ -3,6 +3,7 @@ import {
   verifyAuthenticationResponse, verifyRegistrationResponse,
 } from '@simplewebauthn/server';
 import { limitedJson } from './banking.js';
+import { guestId } from './workspace.js';
 
 const SESSION = '__Host-bankexpenses-session';
 const CHALLENGE = '__Host-bankexpenses-challenge';
@@ -84,54 +85,75 @@ export async function signInMode(env) {
   return activeSetup(env) ? 'setup' : 'locked';
 }
 
+async function passkeyMode(env, {code, invite, signup}) {
+  const existingOwner = await owner(env.DB);
+  if (signup !== undefined) {
+    if (signup === true && existingOwner && invite === undefined && code === undefined)
+      return {mode: 's', existingOwner};
+    return;
+  }
+  if (invite !== undefined) {
+    const guest = existingOwner && await guestInvitation(env.DB, invite);
+    if (guest) return {mode: 'g', existingOwner, guest};
+    return;
+  }
+  if (existingOwner) return {mode: 'a', existingOwner};
+  if (await setupAllowed(env, code)) return {mode: 'r'};
+}
+
 async function options(request, env) {
-  const {code, invite} = await limitedJson(request, 512);
-  const existing = await owner(env.DB);
-  const guest = invite === undefined ? undefined : await guestInvitation(env.DB, invite);
-  if (invite !== undefined && (!existing || !guest)) return {status: 403};
-  if (!existing && !await setupAllowed(env, code)) return {status: 403};
-  const mode = guest ? 'g' : existing ? 'a' : 'r';
+  const access = await passkeyMode(env, await limitedJson(request, 512));
+  if (!access) return {status: 403};
+  const {mode, guest} = access;
+  const userId = mode === 's' ? crypto.randomUUID() : guest?.user_id;
   const register = mode !== 'a';
   const rpID = new URL(env.APP_ORIGIN).hostname;
   const publicKey = register ? await generateRegistrationOptions({
-    rpID, rpName: 'BankExpenses', userName: guest ? `guest-${guest.user_id}` : 'owner',
-    userDisplayName: guest ? 'BankExpenses personal account' : 'BankExpenses owner',
-    ...(guest ? {userID: encoder.encode(guest.user_id)} : {}),
+    rpID, rpName: 'BankExpenses', userName: userId ? `guest-${userId}` : 'owner',
+    userDisplayName: userId ? 'BankExpenses personal account' : 'BankExpenses owner',
+    ...(userId ? {userID: encoder.encode(userId)} : {}),
     attestationType: 'none', supportedAlgorithmIDs: [-7], timeout: CHALLENGE_SECONDS * 1000,
     authenticatorSelection: {residentKey: 'required', userVerification: 'required'},
   }) : await generateAuthenticationOptions({
     rpID, userVerification: 'required', timeout: CHALLENGE_SECONDS * 1000,
   });
   const value = `${mode}.${publicKey.challenge}.${Date.now() + CHALLENGE_SECONDS * 1000}`;
-  const signature = new Uint8Array(await crypto.subtle.sign('HMAC', await signingKey(env.AUTH_KEY), encoder.encode(`${value}.${guest?.user_id ?? ''}`)));
+  const signature = new Uint8Array(await crypto.subtle.sign('HMAC', await signingKey(env.AUTH_KEY), encoder.encode(`${value}.${userId ?? ''}`)));
+  const suffix = mode === 's' ? `.${userId}` : '';
   return {body: {publicKey, register}, cookies: [
-    cookie(CHALLENGE, `${value}.${signature.toBase64(base64)}`, CHALLENGE_SECONDS, 'Strict'),
+    cookie(CHALLENGE, `${value}.${signature.toBase64(base64)}${suffix}`, CHALLENGE_SECONDS, 'Strict'),
   ]};
 }
 
-async function confirmedChallenge(request, env, modeExpected, userId = '') {
-  const [mode, challenge, expires, signature, extra] = (cookieValue(request, CHALLENGE) ?? '').split('.');
+async function confirmedChallenge(request, env, modeExpected, invitedUserId) {
+  const [mode, challenge, expires, signature, signupUserId, extra] = (cookieValue(request, CHALLENGE) ?? '').split('.');
   if (mode !== modeExpected || !encoded.test(challenge ?? '') || !encoded.test(signature ?? '') ||
       !/^\d{13}$/.test(expires ?? '') || Number(expires) <= Date.now() || extra !== undefined) return null;
+  if (mode === 's' ? !guestId.test(signupUserId ?? '') : signupUserId !== undefined) return null;
+  const userId = mode === 's' ? signupUserId : invitedUserId;
   const valid = await crypto.subtle.verify('HMAC', await signingKey(env.AUTH_KEY),
-    Uint8Array.fromBase64(signature, base64), encoder.encode(`${mode}.${challenge}.${expires}.${userId}`));
-  return valid ? challenge : null;
+    Uint8Array.fromBase64(signature, base64), encoder.encode(`${mode}.${challenge}.${expires}.${userId ?? ''}`));
+  return valid ? {challenge, userId} : null;
 }
 
 async function verify(request, env) {
-  const {response, code, invite} = await limitedJson(request, 24_000);
+  const {response, ...intent} = await limitedJson(request, 24_000);
   if (typeof response?.id !== 'string' || response.id.length > 1024) return {status: 403};
-  const existingOwner = await owner(env.DB);
-  const guest = invite === undefined ? undefined : await guestInvitation(env.DB, invite);
-  if (invite !== undefined && (!existingOwner || !guest)) return {status: 403};
-  if (!existingOwner && !await setupAllowed(env, code)) return {status: 403};
-  const mode = guest ? 'g' : existingOwner ? 'a' : 'r';
-  const expectedChallenge = await confirmedChallenge(request, env, mode, guest?.user_id);
-  if (!expectedChallenge) return {status: 403};
+  const access = await passkeyMode(env, intent);
+  if (!access) return {status: 403};
+  const {mode, existingOwner, guest} = access;
+  const confirmed = await confirmedChallenge(request, env, mode, guest?.user_id);
+  if (!confirmed) return {status: 403};
+  if (mode === 's') {
+    const address = request.headers.get('cf-connecting-ip') ?? 'unknown';
+    const {success} = await env.SIGNUP_LIMITER.limit({key: await digest(address)});
+    if (!success) return {status: 429};
+  }
 
+  const {challenge: expectedChallenge, userId: guestUserId} = confirmed;
   const expected = {response, expectedChallenge, expectedOrigin: env.APP_ORIGIN,
     expectedRPID: new URL(env.APP_ORIGIN).hostname, requireUserVerification: true};
-  let userId = guest?.user_id ?? 'owner';
+  let userId = guestUserId ?? 'owner';
   const enrollment = [];
   if (mode === 'a') {
     const existing = response.id === existingOwner.credential_id ? existingOwner : await env.DB.prepare(
@@ -151,14 +173,14 @@ async function verify(request, env) {
     const result = await verifyRegistrationResponse({...expected, supportedAlgorithmIDs: [-7]});
     if (!result.verified) return {status: 403};
     const {id, publicKey, counter} = result.registrationInfo.credential;
-    if (guest) {
+    if (guestUserId) {
       if (id === existingOwner.credential_id) return {status: 403};
       enrollment.push(
         env.DB.prepare('INSERT INTO guest_auth (id, credential_id, public_key, counter) VALUES (?, ?, ?, ?)')
           .bind(userId, id, publicKey.toBase64(), counter),
         env.DB.prepare('INSERT INTO guest_sync_state (id) VALUES (?)').bind(userId),
-        env.DB.prepare('DELETE FROM guest_invites WHERE token_hash = ?').bind(guest.token_hash),
       );
+      if (guest) enrollment.push(env.DB.prepare('DELETE FROM guest_invites WHERE token_hash = ?').bind(guest.token_hash));
     } else {
       enrollment.push(env.DB.prepare('INSERT INTO owner_auth (id, credential_id, public_key, counter) VALUES (1, ?, ?, ?)')
         .bind(id, publicKey.toBase64(), counter));

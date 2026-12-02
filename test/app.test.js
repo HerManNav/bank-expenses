@@ -66,6 +66,8 @@ test('requires a fresh owner passkey, expected origin and a live session', async
   assert.equal((await Worker.fetch(new Request('https://other.example.test/'), env)).status, 403);
   assert.equal((await auth('options', {code: token()})).status, 403);
   assert.equal((await auth('options', {code}, '', 'https://other.test')).status, 403);
+  assert.equal((await auth('options', {signup: true})).status, 403);
+  assert.equal((await auth('options', {signup: true, code})).status, 403);
 
   const registration = await auth('options', {code});
   const creation = (await registration.json()).publicKey;
@@ -520,8 +522,14 @@ test('one bank approval renews an existing ING account and assigns a second with
   assert.deepEqual((await DB.prepare('SELECT payload FROM months WHERE month=?').bind(month).first()).payload, payload);
 });
 
-test('invited browser-only banking keeps certificates, approved accounts, and imports in their own workspaces', async t => {
+test('public passkey signup and existing invitations keep bank credentials and data isolated', async t => {
   const {env, DB} = fixture();
+  const address = '192.0.2.1';
+  let throttled = false;
+  env.SIGNUP_LIMITER = {async limit({key}) {
+    assert.equal(key, hash(address).toString('hex'));
+    return {success: !throttled};
+  }};
   const key = await vaultKey(env);
   const date = new Date().toISOString().slice(0, 10);
   const month = date.slice(0, 7);
@@ -540,7 +548,8 @@ test('invited browser-only banking keeps certificates, approved accounts, and im
   const post = (path, body, cookie = '', headers = {}) => Worker.fetch(new Request(`${origin}${path}`, {
     method: 'POST', headers: {origin, cookie, ...headers}, body: JSON.stringify(body),
   }), env);
-  const passkey = (path, body, cookie) => post(`/auth/passkey/${path}`, body, cookie);
+  const passkey = (path, body, cookie, headers = {}) =>
+    post(`/auth/passkey/${path}`, body, cookie, {'cf-connecting-ip': address, ...headers});
   const cookie = response => response.headers.getSetCookie()[0].split(';', 1)[0];
   const clientData = (type, challenge) => Buffer.from(JSON.stringify({type, challenge, origin}));
   const authenticator = () => {
@@ -576,27 +585,48 @@ test('invited browser-only banking keeps certificates, approved accounts, and im
   };
   const firstInvite = await takeInvite();
   const secondInvite = await takeInvite();
-  const enroll = async (invite, wrongInvite) => {
+  const enroll = async (intent, wrongInvite) => {
     const device = authenticator();
-    const options = await passkey('options', {invite});
-    const {publicKey: {challenge}, register} = await options.json();
+    const options = await passkey('options', intent);
+    const {publicKey: {challenge, user, authenticatorSelection}, register} = await options.json();
     assert.equal(register, true);
+    assert.equal(user.displayName, 'BankExpenses personal account');
+    assert.equal(authenticatorSelection.userVerification, 'required');
     const response = device.registration(challenge);
-    if (wrongInvite) assert.equal((await passkey('verify', {response, invite: wrongInvite}, cookie(options))).status, 403);
-    const accepted = await passkey('verify', {response, invite}, cookie(options));
+    const proof = {...intent, response};
+    const challengeCookie = cookie(options);
+    if (wrongInvite) assert.equal((await passkey('verify', {response, invite: wrongInvite}, challengeCookie)).status, 403);
+    if (intent.signup) {
+      assert.equal((await passkey('verify', {response}, challengeCookie)).status, 403);
+      assert.equal((await passkey('verify', proof, challengeCookie, {origin: 'https://other.test'})).status, 403);
+      const altered = challengeCookie.replace(/\.[0-9a-f-]{36}$/, `.${crypto.randomUUID()}`);
+      assert.notEqual(altered, challengeCookie);
+      assert.equal((await passkey('verify', proof, altered)).status, 403);
+      throttled = true;
+      assert.equal((await passkey('verify', proof, challengeCookie)).status, 429);
+      throttled = false;
+    }
+    const accepted = await passkey('verify', proof, challengeCookie);
     assert.equal(accepted.status, 204);
-    assert.equal((await passkey('options', {invite})).status, 403);
-    return {cookie: cookie(accepted), device};
+    assert.equal((await passkey('verify', proof, challengeCookie)).status, 403);
+    if (intent.invite) assert.equal((await passkey('options', intent)).status, 403);
+    return {cookie: cookie(accepted), device, userId: user.id};
   };
-  const alice = await enroll(firstInvite, secondInvite);
-  const bob = await enroll(secondInvite);
+  await enroll({invite: firstInvite}, secondInvite);
+  assert.equal((await passkey('options', {signup: true, invite: secondInvite})).status, 403);
+  const alice = await enroll({signup: true});
+  const bob = await enroll({signup: true});
+  assert.notEqual(alice.userId, bob.userId);
   assert.equal((await post('/api/invite', {}, alice.cookie)).status, 404);
   assert.equal((await post('/api/bank-certificate', {}, ownerCookie)).status, 404);
   assert.equal((await post('/api/connect', {bank: 'BBVA'}, bob.cookie)).status, 400);
   assert.equal((await post('/api/sync', {}, alice.cookie)).status, 400);
   assert.equal((await post('/api/nightly', {enabled: true}, ownerCookie)).status, 404);
   const status = async session => (await (await get('/api/status?user=owner', session)).json());
-  assert.deepEqual((await status(alice.cookie)).months, []);
+  const aliceState = await status(alice.cookie);
+  assert.deepEqual(aliceState.months, []);
+  assert.equal(aliceState.owner, false);
+  assert.equal(aliceState.bankReady, false);
   assert.equal((await status(ownerCookie)).owner, true);
   assert.equal((await status(bob.cookie)).bankReady, false);
   const aliceCallback = new URL((await status(alice.cookie)).callback).pathname;
@@ -612,8 +642,8 @@ test('invited browser-only banking keeps certificates, approved accounts, and im
     const [header, claims, signature] = init.headers.authorization.slice(7).split('.');
     const id = JSON.parse(Buffer.from(header, 'base64url')).kid;
     const app = applications.get(id);
-    assert.ok(app);
-    assert.ok(verify('RSA-SHA256', Buffer.from(`${header}.${claims}`), app.certificate.publicKey, Buffer.from(signature, 'base64url')));
+    if (!app || !verify('RSA-SHA256', Buffer.from(`${header}.${claims}`), app.certificate.publicKey, Buffer.from(signature, 'base64url')))
+      return new Response(null, {status: 401});
     if (url.pathname === '/application') return Response.json({environment: 'PRODUCTION', active: true,
       services: app.services, redirect_urls: [app.callback]});
     if (url.pathname === '/aspsps') {
@@ -655,7 +685,7 @@ test('invited browser-only banking keeps certificates, approved accounts, and im
     assert.equal((await repeated.json()).certificate, certificate);
     const id = crypto.randomUUID();
     const account = {uid: crypto.randomUUID(), identification_hash: `${bank}-account`, currency: 'EUR', account_id: {iban: 'ES00001111'}};
-    const app = {certificate: parsed, bank, merchant, callback: (await status(session)).callback, approval: token(),
+    const app = {id, certificate: parsed, bank, merchant, callback: (await status(session)).callback, approval: token(),
       services: ['AIS', 'PIS'], accounts: multiple ? [account, {...account, uid: crypto.randomUUID(), identification_hash: 'another-account',
         account_id: {iban: 'ES00002222'}}, {...account, uid: crypto.randomUUID(), identification_hash: 'business', usage: 'ORGA'}] : [account]};
     applications.set(id, app);
@@ -669,6 +699,9 @@ test('invited browser-only banking keeps certificates, approved accounts, and im
     return app;
   };
   const aliceApp = await setup(alice.cookie, 'CaixaBank', 'Alice merchant', true);
+  assert.equal((await post('/api/bank-certificate', {}, bob.cookie)).status, 200);
+  assert.equal((await post('/api/bank-application', {applicationId: aliceApp.id}, bob.cookie)).status, 400);
+  assert.equal((await status(bob.cookie)).bankReady, false);
   const bobApp = await setup(bob.cookie, 'BBVA', 'Bob merchant');
   assert.notEqual(aliceApp.certificate.fingerprint256, bobApp.certificate.fingerprint256);
   const approvalPath = app => `${new URL(app.callback).pathname}?code=${app.approval}&state=${app.state}`;

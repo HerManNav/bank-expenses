@@ -40,14 +40,13 @@ BankExpenses is a private web app for personal EUR accounts at Spanish banks sup
 
 Double-click `Open BankExpenses.cmd`. If prompted, paste the deployed Worker URL, starting with `https://`. The launcher opens your default browser and saves the URL in the Git-ignored `.bankexpenses-url` file. Sign in with your passkey.
 
-## Invite a friend
+## Share BankExpenses
 
-1. The owner’s **Invite someone** button is temporarily disabled. Existing invite links expire after 48 hours and work once.
-2. The invited person opens the link, chooses **Create my passkey**, and signs in to BankExpenses.
-3. Open **Connect your bank** and follow the setup guide. Create a public certificate, register an **Account Information (AIS)** production application in your own Enable Banking account, and activate it by linking your own accounts. Save the application ID in BankExpenses. [Enable Banking registration](https://enablebanking.com/docs/api/control-panel/) · [Restricted activation](https://enablebanking.com/docs/api/linked-accounts/)
-4. Choose a Spanish bank and approve read-only access. Choose where to import each bank account. For later imports, select the account and use **Sync now**.
+1. Open the BankExpenses URL and choose **Create my passkey**. Return to the same URL and choose **Sign in with a passkey** on later visits.
+2. Open **Connect your bank** and follow the setup guide. Create a public certificate, register an **Account Information (AIS)** production application in your own Enable Banking account, and activate it by linking your own accounts. Save the application ID in BankExpenses. [Enable Banking registration](https://enablebanking.com/docs/api/control-panel/) · [Restricted activation](https://enablebanking.com/docs/api/linked-accounts/)
+3. Choose a Spanish bank and approve read-only access. Choose where to import each bank account. For later imports, select the account and use **Sync now**.
 
-BankExpenses stores the generated private signing key encrypted for the invited person’s sign-in. Each account stores its own encrypted bank session. The Cloudflare operator controls the server and its encryption keys. Each invitee registers and activates their own Enable Banking application. Someone moving from the old local setup registers a fresh application with the generated certificate and reapproves the same bank account. The existing transaction archive stays with that account. [Enable Banking terms](https://enablebanking.com/terms/)
+Each sign-in has its own transactions and Enable Banking application. BankExpenses encrypts the generated private signing key for that sign-in and stores each bank session separately. The Cloudflare operator controls the server and its encryption keys. Someone moving from the old local setup registers a fresh application with the generated certificate and reapproves the same bank account. The existing transaction archive stays with that account. [Enable Banking terms](https://enablebanking.com/terms/)
 
 ## Connect the owner’s bank account
 
