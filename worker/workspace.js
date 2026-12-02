@@ -1,4 +1,4 @@
-import { AppError, lease, readVault, seal, unseal, writeVault } from './vault.js';
+import { AppError, lease, readVault, seal, unseal, vaultKey, writeVault } from './vault.js';
 
 export const guestId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const accountPrefix = 'workspace:';
@@ -76,6 +76,20 @@ export async function listWorkspaces(db, userId) {
   const primaryId = mainWorkspaceId(userId);
   const primary = results.find(item => item.id === primaryId);
   return [{id: '', name: primary?.name ?? mainWorkspaceName}, ...results.filter(item => item.id !== primaryId)];
+}
+
+export async function otherWorkspaceAccounts(env, userId, accountId) {
+  const primaryName = userId === 'owner' ? 'connection' : `guest:${userId}:connection`;
+  const {results} = await env.DB.prepare(`
+    SELECT name, payload FROM vault WHERE name = ?
+      OR name IN (SELECT 'workspace:' || id || ':connection' FROM account_workspaces
+        WHERE user_id = ? AND length(id) = 36 AND id <> ?)
+  `).bind(accountId ? primaryName : '', userId, accountId).all();
+  const connections = await Promise.all(results.map(async ({name, payload}) => {
+    const scope = name === primaryName ? userId : name.slice(0, -':connection'.length);
+    return unseal(await vaultKey(env, scope), `vault:${name}`, payload);
+  }));
+  return new Set(connections.flatMap(connection => [connection.account, ...(connection.hashes ?? [])]));
 }
 
 function workspaceName(value, primary = false) {

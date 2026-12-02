@@ -23,9 +23,12 @@
 
     <div class="workspace-picker">
       <label for="active-workspace">Workspace</label>
-      <select id="active-workspace" disabled><option value="">Main workspace</option></select>
-      <button id="new-workspace" type="button" disabled>New workspace</button>
-      <button id="rename-workspace" type="button" disabled>Rename workspace</button>
+      <div class="workspace-controls">
+        <select id="active-workspace" disabled><option value="">Main workspace</option></select>
+        <button id="rename-workspace" class="workspace-icon" type="button" aria-label="Rename workspace" title="Rename workspace" disabled><span aria-hidden="true">✎</span></button>
+        <button id="new-workspace" class="workspace-icon" type="button" aria-label="New workspace" title="New workspace" disabled><span aria-hidden="true">+</span></button>
+        <span id="workspace-bank"></span>
+      </div>
     </div>
 
     <section class="metrics" aria-label="Bank sync status">
@@ -64,7 +67,10 @@
             <button id="show-category-rows" class="subtle" type="button" hidden>Show more transactions</button>
           </div>
         </section>
-        <button id="open-review" type="button" class="subtle" aria-haspopup="dialog" disabled>Charges pending review <span id="review-count">0</span> · <strong id="review-amount">€0.00</strong></button>
+        <div class="review-actions">
+          <button id="open-review" type="button" class="subtle" aria-haspopup="dialog" disabled>Charges pending review <span id="review-count">0</span> · <strong id="review-amount">€0.00</strong></button>
+          <p id="internal-transfer-total"></p>
+        </div>
       </section>
 
       <div class="workspace-side">
@@ -158,6 +164,7 @@
       <label class="field-label" for="bank-name">Bank</label>
       <select id="bank-name"><option value="">Choose a Spanish bank</option></select>
       <p id="bank-availability" hidden></p>
+      <p id="link-bank-account" hidden>In your <a href="https://enablebanking.com/cp/applications" target="_blank" rel="noopener noreferrer">Enable Banking Control Panel</a>, open your application and select <strong>Link accounts</strong> to add this account before approving it here.</p>
     </section>
     <details id="connection-details" class="connection-setup">
       <summary>Enable Banking registration details</summary>

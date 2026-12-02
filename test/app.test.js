@@ -365,6 +365,67 @@ test('one passkey can import and review distinct accounts without moving the ori
     [...new Uint8Array(archived)]);
 });
 
+test('a second ING workspace requires a linked account that is unused in that sign-in', async t => {
+  const {env, DB} = fixture();
+  const {privateKey} = generateKeyPairSync('rsa', {
+    modulusLength: 2048, privateKeyEncoding: {type: 'pkcs8', format: 'pem'},
+  });
+  env.ENABLE_BANKING_APP_ID = crypto.randomUUID();
+  env.ENABLE_BANKING_PRIVATE_KEY = privateKey;
+  const owner = token();
+  await DB.prepare('INSERT INTO auth_sessions (token_hash, challenge, expires, user_id) VALUES (?, ?, ?, ?)')
+    .bind(hash(owner).toString('hex'), token(), Date.now() + 60_000, 'owner').run();
+  const send = (path, body) => Worker.fetch(new Request(origin + path, {method: body ? 'POST' : 'GET',
+    headers: {cookie: `${sessionName}=${owner}`, origin}, body: body && JSON.stringify(body)}), env);
+  const {id} = await (await send('/api/workspaces', {name: 'Second ING account'})).json();
+  const {id: otherId} = await (await send('/api/workspaces', {name: 'Other ING account'})).json();
+  const ends = '9998-12-31T23:59:59Z';
+  const key = await vaultKey(env);
+  const original = {account: 'old-ing', uid: crypto.randomUUID(), expires: ends};
+  await writeVault(DB, key, 'connection', original);
+  const oldAccount = {identification_hash: 'existing', identification_hashes: ['old-ing'], uid: crypto.randomUUID(), currency: 'EUR'};
+  const newAccount = {identification_hash: 'new-ing', uid: crypto.randomUUID(), currency: 'EUR'};
+  const thirdAccount = {identification_hash: 'third-ing', uid: crypto.randomUUID(), currency: 'EUR'};
+  let state;
+  let accounts;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (url.pathname === '/application') return Response.json({environment: 'PRODUCTION', active: true,
+      services: ['AIS'], redirect_urls: [`${origin}/auth/callback`]});
+    if (url.pathname === '/aspsps') return Response.json({aspsps: [
+      {name: 'ING', country: 'ES', psu_types: ['personal'], maximum_consent_validity: 86400},
+    ]});
+    if (url.pathname === '/auth') {
+      state = JSON.parse(init.body).state;
+      return Response.json({url: 'https://auth.enablebanking.com/ais/start?sessionid=synthetic'});
+    }
+    assert.equal(url.pathname, '/sessions');
+    return Response.json({aspsp: {name: 'ING Direct', country: 'ES'}, psu_type: 'personal',
+      access: {transactions: true, valid_until: ends}, accounts});
+  });
+  const approve = async (slot, results, outcome) => {
+    accounts = results;
+    assert.equal((await send(`/api/workspace/${slot}/connect`, {bank: 'ING'})).status, 200);
+    const callback = await send(`/auth/callback?${new URLSearchParams({code: 'approval', state})}`);
+    assert.equal(callback.headers.get('location'), `/?approval=${outcome}&workspace=${slot}`);
+  };
+  await approve(id, [], 'link-account');
+  await approve(id, [oldAccount], 'used-account');
+  assert.equal((await (await send(`/api/workspace/${id}/status`)).json()).bank, null);
+  await approve(otherId, [oldAccount, newAccount, thirdAccount], 'choose');
+  const {selection} = await (await send(`/api/workspace/${otherId}/status`)).json();
+  assert.equal(selection.labels.length, 2);
+  await approve(id, [oldAccount, newAccount], 'history');
+  const scope = `workspace:${id}`;
+  const added = await readVault(DB, await vaultKey(env, scope), `${scope}:connection`);
+  assert.equal(added.account, 'new-ing');
+  assert.equal(added.uid, newAccount.uid);
+  assert.deepEqual(await readVault(DB, key, 'connection'), original);
+  const duplicate = await send(`/api/workspace/${otherId}/bank-account`, {index: 0, nonce: selection.nonce});
+  assert.equal(duplicate.status, 400);
+  assert.match((await duplicate.json()).error, /already used/);
+  assert.equal((await send(`/api/workspace/${otherId}/bank-account`, {index: 1, nonce: selection.nonce})).status, 200);
+});
+
 test('invited browser-only banking keeps certificates, approved accounts, and imports in their own workspaces', async t => {
   const {env, DB} = fixture();
   const key = await vaultKey(env);

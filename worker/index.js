@@ -1,9 +1,9 @@
-import { limitedJson, sameBank } from './banking.js';
+import { BankApprovalError, limitedJson, sameBank } from './banking.js';
 import { bankClient, guestProfile, prepareCertificate, saveApplication } from './bank-profile.js';
 import { AppError, vaultKey } from './vault.js';
 import { madrid, sync, validMonth } from './sync.js';
 import { inviteGuest, passkey, signedIn, signInMode } from './auth.js';
-import { createWorkspace, guestId, listWorkspaces, ownedWorkspace, renameWorkspace, workspace } from './workspace.js';
+import { createWorkspace, guestId, listWorkspaces, otherWorkspaceAccounts, ownedWorkspace, renameWorkspace, workspace } from './workspace.js';
 import { categoryRule } from '../public/categories.js';
 import { reportRows, reviewCategory, reviewTransfer } from './transfers.js';
 import { assets } from './assets.generated.js';
@@ -28,8 +28,12 @@ function approval(store, outcome) {
   return jump(`/?${params}`);
 }
 
-async function callback(env, primary, store, url) {
-  return store.lease(async () => {
+// Serialize new account assignments across the workspaces of one sign-in.
+const withAccountLease = (primary, store, action) =>
+  primary === store ? store.lease(action) : primary.lease(() => store.lease(action));
+
+async function callback(env, primary, store, url, userId) {
+  return withAccountLease(primary, store, async () => {
     const pending = await store.read('pending');
     const codes = url.searchParams.getAll('code');
     const states = url.searchParams.getAll('state');
@@ -40,7 +44,8 @@ async function callback(env, primary, store, url) {
     const client = await bankClient(env, primary);
     await client.check();
     const previous = await store.read('connection');
-    const accounts = await client.finish(codes[0], pending.bank, previous);
+    const occupied = previous ? undefined : await otherWorkspaceAccounts(env, userId, store.accountId);
+    const accounts = await client.finish(codes[0], pending.bank, previous, occupied);
     const extendedHistory = pending.extendedHistory === true;
     if (accounts.length > 1) {
       await store.write('account-selection', {accounts, nonce: crypto.randomUUID(), extendedHistory, created: Date.now()});
@@ -56,8 +61,8 @@ const pendingSelection = async store => {
   return selection && Date.now() - selection.created <= 900_000 ? selection : null;
 };
 
-function selectAccount(store, input) {
-  return store.lease(async () => {
+function selectAccount(env, primary, store, userId, input) {
+  return withAccountLease(primary, store, async () => {
     const selection = await pendingSelection(store);
     const account = Number.isSafeInteger(input?.index) && input.index >= 0 ? selection?.accounts[input.index] : null;
     if (!account || input.nonce !== selection.nonce || Date.parse(account.connection.expires) <= Date.now())
@@ -65,6 +70,11 @@ function selectAccount(store, input) {
     const previous = await store.read('connection');
     if (previous && previous.account !== account.connection.account)
       throw new AppError('Use the bank account already linked to this workspace.');
+    if (!previous) {
+      const occupied = await otherWorkspaceAccounts(env, userId, store.accountId);
+      if ([account.connection.account, ...(account.connection.hashes ?? [])].some(hash => occupied.has(hash)))
+        throw new AppError('This account is already used in another workspace. Select a different account.');
+    }
     await store.write('connection', {...account.connection, extendedHistory: selection.extendedHistory});
     await store.clear('account-selection');
     return {extendedHistory: selection.extendedHistory};
@@ -92,8 +102,8 @@ async function api(request, env, url, userId) {
       const scope = await ownedWorkspace(env.DB, userId, parts[0]);
       target = workspace(env.DB, await vaultKey(env, scope), scope);
     }
-    try { return await callback(env, primary, target, url); }
-    catch { return approval(target, 'retry'); }
+    try { return await callback(env, primary, target, url, userId); }
+    catch (error) { return approval(target, error instanceof BankApprovalError ? error.outcome : 'retry'); }
   }
   const scope = scopedRoute ? await ownedWorkspace(env.DB, userId, scopedRoute[1]) : userId;
   const key = scope === userId ? primaryKey : await vaultKey(env, scope);
@@ -153,7 +163,7 @@ async function api(request, env, url, userId) {
     });
   }
   if (path === '/api/bank-account' && method === 'POST')
-    return json(await selectAccount(store, await limitedJson(request, 512)));
+    return json(await selectAccount(env, primary, store, userId, await limitedJson(request, 512)));
   if (path === '/api/sync' && method === 'POST') {
     const input = request.body ? await limitedJson(request, 512) : {};
     return json(await sync(env, key, null, () => bankClient(env, primary), {

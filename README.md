@@ -66,9 +66,9 @@ BankExpenses stores the generated private signing key encrypted for the invited 
 
 ## Add another account
 
-1. Link the additional personal account to your existing application in the [Enable Banking Control Panel](https://enablebanking.com/cp/applications). Its restricted mode allows imports from the accounts you have linked. Your application ID, signing certificate, and redirect URL carry over to the new workspace. [Enable Banking account linking](https://enablebanking.com/docs/api/linked-accounts)
-2. In BankExpenses, choose **New workspace**, give it a name, and choose **Create workspace**. Open **Connect bank**, select the bank, and approve read-only access. If the bank returns multiple personal EUR accounts, choose the one to import here.
-3. Use the **Workspace** menu to switch between accounts and **Rename workspace** to change the selected workspace’s label. Each workspace syncs, reviews charges, and exports its workbook separately. Your existing account starts in **Main workspace**.
+1. In the [Enable Banking Control Panel](https://enablebanking.com/cp/applications), open your existing application and choose **Link accounts**. Add the additional personal account, even if it is at the same bank. Keep the existing account linked. Your application ID, signing certificate, and redirect URL carry over to the new workspace. [Enable Banking account linking](https://enablebanking.com/docs/api/linked-accounts)
+2. In BankExpenses, select **+** beside the **Workspace** menu and enter a name. Open **Connect bank**, select the bank, and approve read-only access. If the bank returns multiple personal EUR accounts that are available for this workspace, choose the one to import here.
+3. Use the **Workspace** menu to switch between accounts and the pencil icon to rename the selected workspace. The bank name appears beside those controls. Each workspace syncs, reviews charges, and exports its workbook separately. Your existing account starts in **Main workspace**.
 
 ## Daily use and safety
 

@@ -85,6 +85,7 @@ async function load(view = chartView) {
   workspaces.replaceChildren(...(state.workspaces ?? [{id: '', name: 'Main workspace'}])
     .map(({id, name}) => new Option(name, id)));
   workspaces.value = workspaceId;
+  byId('workspace-bank').textContent = state.bank ?? 'No bank linked';
   byId('connection').textContent = state.expires ? Date.parse(state.expires) > Date.now()
     ? `${state.bank} approved until ${localDate.format(new Date(state.expires))}` : 'Renew approval' : 'Ready to connect';
   byId('last-sync').textContent = state.lastSync ? localTime.format(new Date(state.lastSync)) : 'No sync yet';
@@ -319,7 +320,9 @@ function renderCategoryRows(category, rows) {
   const from = panel.getBoundingClientRect().height;
   categoryMotion?.cancel();
   categoryMotion = undefined;
-  panel.inert = !opening;
+  panel.classList.add('resizing');
+  panel.style.height = `${from}px`;
+  panel.inert = true;
   if (opening) {
     panel.hidden = false;
     byId('category-title').textContent = category;
@@ -328,17 +331,18 @@ function renderCategoryRows(category, rows) {
   }
   const to = opening ? byId('category-content').getBoundingClientRect().height : 0;
   const finish = () => {
-    panel.classList.remove('resizing');
     panel.hidden = !opening;
+    panel.style.removeProperty('height');
+    panel.classList.remove('resizing');
+    panel.inert = !opening;
     if (!opening) {
       byId('category-title').textContent = '';
       byId('category-transactions').replaceChildren();
     }
   };
   if (reduceMotion.matches || Math.abs(from - to) < 1) { finish(); return; }
-  panel.classList.add('resizing');
   const motion = panel.animate([{height: `${from}px`}, {height: `${to}px`}],
-    {duration: 240, easing: 'cubic-bezier(.22,.7,.26,1)', fill: 'both'});
+    {duration: opening ? 300 : 240, easing: opening ? 'ease-in-out' : 'cubic-bezier(.22,.7,.26,1)', fill: 'both'});
   categoryMotion = motion;
   motion.onfinish = () => {
     if (categoryMotion !== motion) return;
@@ -505,7 +509,9 @@ function render() {
   byId('review-summary-status').textContent = needsReview.length
     ? `${needsReview.length} uncategorized ${needsReview.length === 1 ? 'charge' : 'charges'} · ${amount(reviewTotal)}`
     : 'No charges need categorizing this month.';
-  byId('transferred').textContent = report.internalTotal ? `${amount(report.internalTotal)} in internal transfers excluded.` : '';
+  const excludedTransfers = `${amount(report.internalTotal)} in internal transfers excluded.`;
+  byId('internal-transfer-total').textContent = excludedTransfers;
+  byId('transferred').textContent = report.internalTotal ? excludedTransfers : '';
   const pendingTransfers = needsReview.reduce((total, item) => item.possible ? total - item.cents : total, 0);
   byId('pending-transfers').textContent = pendingTransfers
     ? `${amount(pendingTransfers)} in possible transfers awaiting review.` : '';
@@ -579,6 +585,7 @@ async function loadBankOptions() {
   select.replaceChildren(new Option(state.bank ? 'Select your linked bank' : 'Choose a Spanish bank', ''));
   const availability = byId('bank-availability');
   availability.hidden = false;
+  byId('link-bank-account').hidden = !workspaceId || Boolean(state.bank);
   availability.textContent = state.bank
     ? `This workspace is linked to ${state.bank}. Choose another workspace to connect or view another account.`
     : 'This list includes Spanish personal banks offering read-only access through Enable Banking.';
@@ -780,6 +787,15 @@ const trendObserver = new IntersectionObserver(entries => {
 }, {rootMargin: '160px'});
 trendObserver.observe(byId('trend-panel'));
 
+const approvalErrors = new Map([
+  ['retry', 'Approval could not be completed. Open Connect bank to try again.'],
+  ['choose', 'Approval could not be completed. Open Connect bank to try again.'],
+  ['link-account', 'Enable Banking returned no accounts. Use Link accounts in its Control Panel to add this account, then open Connect bank again.'],
+  ['used-account', 'The accounts returned are already in your other workspaces. In Enable Banking, use Link accounts to add the new account, then open Connect bank and approve it here.'],
+  ['wrong-account', 'Approve the account already linked to this workspace. Open Connect bank to try again.'],
+  ['no-eligible-account', 'The bank returned no eligible personal euro accounts. Open Connect bank to approve a different account.'],
+]);
+
 work('', async () => {
   const approval = new URLSearchParams(location.search).get('approval');
   const view = approval ? defaultView : {...defaultView, ...history.state?.spending};
@@ -789,6 +805,6 @@ work('', async () => {
     await syncFromBank({extendedHistory: true});
   } else if (approval === 'choose' && state.selection) showAccountSelection();
   else if (approval === 'connected') show('Bank approved. Select Sync now to fetch transactions.');
-  else if (approval === 'retry' || approval === 'choose') show('Approval could not be completed. Open Connect bank to try again.', true);
+  else if (approvalErrors.has(approval)) show(approvalErrors.get(approval), true);
   else show('');
 });

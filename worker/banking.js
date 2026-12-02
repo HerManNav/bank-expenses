@@ -9,7 +9,14 @@ const bankName = /^ING(?: (?:Bank|Direct))?$/i;
 export const applicationIdPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const encode = data => data.toBase64({alphabet: 'base64url', omitPadding: true});
 
-export const sameBank = (name, selected) => name === selected || selected === 'ING' && bankName.test(name);
+export const sameBank = (name, selected) => name === selected || bankName.test(name) && bankName.test(selected);
+
+export class BankApprovalError extends AppError {
+  constructor(outcome, message) {
+    super(message);
+    this.outcome = outcome;
+  }
+}
 
 export async function banking(env, redirectUrl = `${env.APP_ORIGIN}/auth/callback`) {
   if (!applicationIdPattern.test(env.ENABLE_BANKING_APP_ID ?? '')) throw new AppError('Set the Enable Banking application ID first.');
@@ -87,26 +94,35 @@ export async function banking(env, redirectUrl = `${env.APP_ORIGIN}/auth/callbac
         throw new AppError('Enable Banking returned an unexpected approval link.');
       return {url: approval.href, bank: bank.name};
     },
-    async finish(code, bank, previous) {
+    async finish(code, bank, previous, occupied = new Set()) {
       const session = await request('POST', '/sessions', null, {code});
-      if (session.aspsp?.name !== bank || session.aspsp?.country !== 'ES' || session.psu_type !== 'personal' || session.access?.transactions === false)
+      if (!sameBank(session.aspsp?.name, bank) || session.aspsp?.country !== 'ES' ||
+          session.psu_type !== 'personal' || session.access?.transactions === false)
         throw new AppError('The approved session does not match the selected Spanish bank.');
       const expiry = Date.parse(session.access?.valid_until);
       if (!Number.isFinite(expiry) || expiry <= Date.now()) throw new AppError('The approved session is expired. Connect your bank again.');
       if (!Array.isArray(session.accounts)) throw new AppError('Enable Banking returned an invalid account list.');
+      if (!session.accounts.length)
+        throw new BankApprovalError('link-account', 'Link this account to the application in Enable Banking before approving it.');
       const accounts = session.accounts.filter(account => typeof account?.identification_hash === 'string' &&
         account.identification_hash && applicationIdPattern.test(account.uid ?? '') &&
         account.usage !== 'ORGA' && [null, undefined, 'EUR', 'XXX'].includes(account.currency) &&
         (!previous || account.identification_hash === previous.account ||
           Array.isArray(account.identification_hashes) && account.identification_hashes.includes(previous.account)));
       const unique = [...new Map(accounts.map(account => [account.identification_hash, account])).values()];
-      if (!unique.length) throw new AppError(previous ? 'Select the bank account already linked to this workspace.' :
-        'The bank returned no eligible personal EUR accounts.');
-      if (unique.length > 20 || (previous && unique.length !== 1)) throw new AppError('Approve only the spending account you want to use.');
-      return unique.map((account, index) => {
+      if (!unique.length) throw new BankApprovalError(previous ? 'wrong-account' : 'no-eligible-account',
+        previous ? 'Select the bank account already linked to this workspace.' : 'The bank returned no eligible personal EUR accounts.');
+      const available = previous ? unique : unique.filter(account => !occupied.has(account.identification_hash) &&
+        !(Array.isArray(account.identification_hashes) && account.identification_hashes.some(hash => occupied.has(hash))));
+      if (!available.length) throw new BankApprovalError('used-account', 'The approved accounts are already used in other workspaces.');
+      if (available.length > 20 || (previous && available.length !== 1)) throw new AppError('Approve only the spending account you want to use.');
+      return available.map((account, index) => {
         const iban = account.account_id?.iban;
         const lastFour = typeof iban === 'string' ? /\d{4}$/.exec(iban)?.[0] : null;
+        const hashes = Array.isArray(account.identification_hashes)
+          ? account.identification_hashes.filter(value => typeof value === 'string' && value.length <= 256).slice(0, 20) : [];
         return {connection: {account: previous?.account ?? account.identification_hash, uid: account.uid, bank,
+          hashes: [account.identification_hash, ...hashes],
           expires: new Date(expiry).toISOString()}, label: lastFour ? `Account ending in ${lastFour}` : `Account ${index + 1}`};
       });
     },
