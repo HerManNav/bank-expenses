@@ -4,7 +4,7 @@ const API = 'https://api.enablebanking.com';
 const approvalOrigins = new Set(['https://auth.enablebanking.com', 'https://tilisy.enablebanking.com']);
 const encoder = new TextEncoder();
 const scopeError = 'Use a Production Enable Banking app with Account Information (AIS) only.';
-const endpoint = /^\/accounts\/[0-9a-f-]{36}\/transactions$/;
+const endpoint = /^\/accounts\/[0-9a-f-]{36}\/transactions(?:\/(?:[A-Za-z0-9_.!~*'()-]|%[0-9A-F]{2}){1,1536})?$/;
 const bankName = /^ING(?: (?:Bank|Direct))?$/i;
 export const applicationIdPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const encode = data => data.toBase64({alphabet: 'base64url', omitPadding: true});
@@ -125,6 +125,11 @@ export async function banking(env, redirectUrl = `${env.APP_ORIGIN}/auth/callbac
           hashes: [account.identification_hash, ...hashes],
           expires: new Date(expiry).toISOString()}, label: lastFour ? `Account ending in ${lastFour}` : `Account ${index + 1}`};
       });
+    },
+    async transactionDetails(uid, id) {
+      if (!applicationIdPattern.test(uid ?? '') || typeof id !== 'string' || !id.trim() ||
+          id.length > 512 || /^\.{1,2}$/.test(id)) throw new AppError('The bank returned an invalid transaction detail reference.');
+      return request('GET', `/accounts/${uid.toLowerCase()}/transactions/${encodeURIComponent(id)}`);
     },
     async *pages(uid, from, until) {
       if (!applicationIdPattern.test(uid ?? '')) throw new AppError('Connect your bank again to restore access.');

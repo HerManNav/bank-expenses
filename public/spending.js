@@ -1,6 +1,6 @@
 import { DEFAULT_RULES, categoryRule, gymMembershipTerms } from './categories.js';
 import { findMerchantCategory } from './merchant-directory.js';
-import { normalized, transferLabel, transferWords, unconfirmedTraspaso } from './transaction-text.js';
+import { isPaypalCharge, normalized, transferLabel, transferWords, unconfirmedTraspaso } from './transaction-text.js';
 
 export { DEFAULT_RULES } from './categories.js';
 
@@ -133,84 +133,110 @@ export function spendingSegments({groups}, {group, category, excluded = []} = {}
   });
 }
 
+function classifyTransaction([date, cents, party, description, evidence], index) {
+  const label = `${party} ${description}`;
+  const fields = [party, ...description.split(' | ')].map(normalized);
+  const text = fields.filter(Boolean).join(' ');
+  const bordered = ` ${fields.join(' | ')} `;
+  const fuelStation = stationAbbreviation.test(label) || stationWords.test(text);
+  const standaloneInsurer = fields.some(part => insurerNameOnly.test(part));
+  const hasTerm = term => bordered.includes(` ${term} `);
+  const eligible = (rule, term) => {
+    if (rule.category === 'Groceries') {
+      if (bonpreuServices.test(text) || (term === 'charter' && charterTravel.test(text))) return false;
+      if (term === 'consum' && utilityConsumption.test(text)) return false;
+    }
+    if (rule.category === 'Amazon' && amazonGateway.test(text)) return false;
+    if (rule.category === 'Gas' && heatingFuel.test(text)) return false;
+    if (rule.category === 'Public transport' && term === 'mobilitat' && /\b(?:taxi|vtc)\b/.test(text)) return false;
+    return true;
+  };
+  const matches = ({rule, terms}) => {
+    if (rule.category === 'Insurance' && standaloneInsurer) return true;
+    if (rule.category === 'Electricity & gas' && heatingFuel.test(text)) return true;
+    if (eligible(rule) && merchantPatterns.get(rule.category)?.test(text)) return true;
+    return terms.some(term => {
+      if (!eligible(rule, term)) return false;
+      if (rule.category === 'Rent' && rentTerms.has(term) && otherRental.test(text)) return false;
+      if (rule.category === 'Taxes' && ['hacienda', 'hisenda'].includes(term) && hospitalityContext.test(text))
+        return false;
+      return hasTerm(term);
+    });
+  };
+  const explicitInternal = transferLabel(party, description);
+  const ambiguousTraspaso = !explicitInternal && unconfirmedTraspaso(party, description);
+  const automatic = explicitInternal || Boolean(evidence?.internal && !ambiguousTraspaso);
+  const internal = evidence?.decision ?? automatic;
+  const manual = cents < 0 ? categoryRule(evidence?.category) : undefined;
+  const candidate = Boolean(evidence?.transfer || transferWords.test(text));
+  const unresolved = cents < 0 && !internal && !manual && evidence?.decision === undefined && candidate;
+  let inferred = manual;
+  let merchant;
+  if (!inferred && !internal) {
+    inferred = authorities.find(matches)?.rule ?? (fuelStation ? categoryRule('Gas') : undefined) ??
+      (pensionMovement.test(text) ? categoryRule('Pensions') : undefined) ?? (matches(charging) ? charging.rule : undefined);
+    if (inferred === undefined) {
+      merchant = findAlias(fields, eligible);
+      if (merchant === undefined && hasTerm('repsol') && (lightBill.test(text) || gasBill.test(text)))
+        merchant = categoryRule('Electricity & gas');
+      inferred = merchant === undefined ? descriptions.find(matches)?.rule : merchant;
+    }
+  }
+  const knownTransfer = !ambiguousTraspaso && (paymentCategories.has(inferred?.category) || inferred?.group === 'Investments');
+  const possible = unresolved && !knownTransfer;
+  if (!possible && inferred === undefined && cents < 0 && !internal) {
+    merchant = categoryRule(findMerchantCategory(party, description));
+    inferred = merchant ?? (genericFood.test(text) ? otherFoodRule : undefined);
+  }
+  if (!possible && cents < 0 && !manual && !merchant && inferred?.category === 'Rent' && propertyListing.test(text)) {
+    const property = categoryRule(findMerchantCategory(party, description));
+    if (propertyCategories.has(property?.category)) inferred = property;
+  }
+  const rule = possible || !inferred ? undefined : manual ?? refineService(inferred, text, Boolean(merchant));
+  const kind = internal ? 'internal' : cents !== 0 && rule?.group === 'Investments' ? 'investment' : cents >= 0 ? 'credit' : 'spending';
+  const creditCategory = paymentCategories.has(rule?.category) || rule?.category === 'Taxes' ? rule.category : 'Credit or zero';
+  const category = {internal: 'Internal transfer', credit: creditCategory}[kind] ??
+    (rule?.category ?? reviewCategory);
+  const group = kind === 'spending' || kind === 'investment' || (kind === 'credit' && category !== 'Credit or zero')
+    ? (rule?.group ?? reviewCategory) : '';
+  let tags = kind === 'spending' ? rule?.tags ?? [] : [];
+  if (category === 'Gyms & fitness' && gymMembershipTerms.some(hasTerm)) tags = [...tags, 'Subscription'];
+  if (category === 'Amazon' && amazonPrime.test(text) && !tags.includes('Subscription')) tags = [...tags, 'Subscription'];
+  if (kind === 'spending' && paidServicePlans.get(category)?.test(text)) tags = [...tags, 'Subscription'];
+  return {date, cents, party, description, index, group, category, tags, kind, possible,
+    manualCategory: manual?.category, decision: evidence?.decision};
+}
+
+function classifyBankTransaction(record, index) {
+  const original = classifyTransaction(record, index);
+  const {date, cents, party, description, manualCategory} = original;
+  const receipt = record[4]?.paypal;
+  if (cents >= 0 || original.kind === 'internal' || !(receipt || isPaypalCharge(party, description))) return original;
+  // The bank debit remains the accounting row. PayPal only supplies the purchase labels.
+  if (manualCategory && manualCategory !== 'PayPal')
+    return {...original, tags: [...new Set([...original.tags, 'PayPal'])], paypal: true};
+
+  const withoutPaypal = value => value.replace(/\bpay\s?pal\b\s*[*:\-]?\s*/gi, '').trim();
+  const merchant = withoutPaypal(receipt?.merchant ?? party);
+  const note = withoutPaypal(receipt?.description ?? description);
+  const youtube = /\byou ?tube ?(music ?)?premium\b/.exec(normalized(`${merchant} ${note}`));
+  const product = youtube ? youtube[1] ? 'YouTube Music Premium' : 'YouTube Premium' : undefined;
+  const purchase = classifyTransaction([date, cents, product ?? merchant, note], index);
+  const known = purchase.kind === 'spending' && purchase.category !== reviewCategory && !paymentCategories.has(purchase.category);
+  return {...original, party: product ?? receipt?.merchant ?? party, description: receipt?.description ?? description,
+    category: known ? purchase.category : reviewCategory, group: known ? purchase.group : reviewCategory,
+    tags: [...new Set([...(known ? purchase.tags : []), 'PayPal'])], paypal: true, manualCategory: undefined,
+    possible: !known && original.possible};
+}
+
 export function summarize(records) {
+  const transactions = records.map(classifyBankTransaction);
   let internalTotal = 0;
   let possibleTotal = 0;
-  const transactions = records.map(([date, cents, party, description, evidence], index) => {
-    const label = `${party} ${description}`;
-    const fields = [party, ...description.split(' | ')].map(normalized);
-    const text = fields.filter(Boolean).join(' ');
-    const bordered = ` ${fields.join(' | ')} `;
-    const fuelStation = stationAbbreviation.test(label) || stationWords.test(text);
-    const standaloneInsurer = fields.some(part => insurerNameOnly.test(part));
-    const hasTerm = term => bordered.includes(` ${term} `);
-    const eligible = (rule, term) => {
-      if (rule.category === 'Groceries') {
-        if (bonpreuServices.test(text) || (term === 'charter' && charterTravel.test(text))) return false;
-        if (term === 'consum' && utilityConsumption.test(text)) return false;
-      }
-      if (rule.category === 'Amazon' && amazonGateway.test(text)) return false;
-      if (rule.category === 'Gas' && heatingFuel.test(text)) return false;
-      if (rule.category === 'Public transport' && term === 'mobilitat' && /\b(?:taxi|vtc)\b/.test(text)) return false;
-      return true;
-    };
-    const matches = ({rule, terms}) => {
-      if (rule.category === 'Insurance' && standaloneInsurer) return true;
-      if (rule.category === 'Electricity & gas' && heatingFuel.test(text)) return true;
-      if (eligible(rule) && merchantPatterns.get(rule.category)?.test(text)) return true;
-      return terms.some(term => {
-        if (!eligible(rule, term)) return false;
-        if (rule.category === 'Rent' && rentTerms.has(term) && otherRental.test(text)) return false;
-        if (rule.category === 'Taxes' && ['hacienda', 'hisenda'].includes(term) && hospitalityContext.test(text))
-          return false;
-        return hasTerm(term);
-      });
-    };
-    const explicitInternal = transferLabel(party, description);
-    const ambiguousTraspaso = !explicitInternal && unconfirmedTraspaso(party, description);
-    const automatic = explicitInternal || Boolean(evidence?.internal && !ambiguousTraspaso);
-    const internal = evidence?.decision ?? automatic;
-    const manual = cents < 0 ? categoryRule(evidence?.category) : undefined;
-    const candidate = Boolean(evidence?.transfer || transferWords.test(text));
-    const unresolved = cents < 0 && !internal && !manual && evidence?.decision === undefined && candidate;
-    let inferred = manual;
-    let merchant;
-    if (!inferred && !internal) {
-      inferred = authorities.find(matches)?.rule ?? (fuelStation ? categoryRule('Gas') : undefined) ??
-        (pensionMovement.test(text) ? categoryRule('Pensions') : undefined) ?? (matches(charging) ? charging.rule : undefined);
-      if (inferred === undefined) {
-        merchant = findAlias(fields, eligible);
-        if (merchant === undefined && hasTerm('repsol') && (lightBill.test(text) || gasBill.test(text)))
-          merchant = categoryRule('Electricity & gas');
-        inferred = merchant === undefined ? descriptions.find(matches)?.rule : merchant;
-      }
-    }
-    const knownTransfer = !ambiguousTraspaso && (paymentCategories.has(inferred?.category) || inferred?.group === 'Investments');
-    const possible = unresolved && !knownTransfer;
-    if (!possible && inferred === undefined && cents < 0 && !internal) {
-      merchant = categoryRule(findMerchantCategory(party, description));
-      inferred = merchant ?? (genericFood.test(text) ? otherFoodRule : undefined);
-    }
-    if (!possible && cents < 0 && !manual && !merchant && inferred?.category === 'Rent' && propertyListing.test(text)) {
-      const property = categoryRule(findMerchantCategory(party, description));
-      if (propertyCategories.has(property?.category)) inferred = property;
-    }
-    const rule = possible || !inferred ? undefined : manual ?? refineService(inferred, text, Boolean(merchant));
-    const kind = internal ? 'internal' : cents !== 0 && rule?.group === 'Investments' ? 'investment' : cents >= 0 ? 'credit' : 'spending';
-    const creditCategory = paymentCategories.has(rule?.category) || rule?.category === 'Taxes' ? rule.category : 'Credit or zero';
-    const category = {internal: 'Internal transfer', credit: creditCategory}[kind] ??
-      (rule?.category ?? reviewCategory);
-    const group = kind === 'spending' || kind === 'investment' || (kind === 'credit' && category !== 'Credit or zero')
-      ? (rule?.group ?? reviewCategory) : '';
-    let tags = kind === 'spending' ? rule?.tags ?? [] : [];
-    if (category === 'Gyms & fitness' && gymMembershipTerms.some(hasTerm)) tags = [...tags, 'Subscription'];
-    if (category === 'Amazon' && amazonPrime.test(text) && !tags.includes('Subscription')) tags = [...tags, 'Subscription'];
-    if (kind === 'spending' && paidServicePlans.get(category)?.test(text)) tags = [...tags, 'Subscription'];
-    if (cents < 0 && internal) internalTotal -= cents;
-    if (possible) possibleTotal -= cents;
-    return {date, cents, party, description, index, group, category, tags, kind, possible,
-      manualCategory: manual?.category, decision: evidence?.decision};
-  });
+  for (const transaction of transactions) {
+    if (transaction.cents < 0 && transaction.kind === 'internal') internalTotal -= transaction.cents;
+    if (transaction.possible) possibleTotal -= transaction.cents;
+  }
   const groups = spendingGroups(transactions);
   const needsReview = transactions.filter(row => row.kind === 'spending' && row.category === reviewCategory);
   const reviewTotal = needsReview.reduce((sum, row) => sum - row.cents, 0);

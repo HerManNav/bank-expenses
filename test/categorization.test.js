@@ -20,7 +20,8 @@ test('every curated alias and category term is recognized in four statement form
     const {transactions} = summarize(rows);
     for (const row of transactions) {
       const description = `${row.party} / ${row.description}`;
-      assert.equal(row.category, category, description);
+      assert.equal(row.category, category === 'PayPal' ? 'Needs review' : category, description);
+      if (category === 'PayPal') assert.ok(row.tags.includes('PayPal'), description);
       if (row.kind === 'spending') {
         assert.ok((tags ?? []).every(tag => row.tags.includes(tag)), description);
         assert.equal(row.possible, false, description);
@@ -34,6 +35,7 @@ test('every curated alias and category term is recognized in four statement form
 test('every spending category has equivalent Spanish and Catalan statement fixtures', () => {
   const equivalents = [
     ['PayPal', 'Pago por PayPal', 'Pagament amb PayPal'],
+    ['Medical & dental', 'Consulta médica', 'Consulta mèdica'],
     ['Bizum', 'Bizum enviado', 'Bizum enviat'],
     ['Taxes', 'Tasa municipal', 'Taxa municipal'],
     ['Insurance', 'Recibo del seguro de hogar', 'Rebut de l’assegurança de la llar'],
@@ -106,7 +108,8 @@ test('every spending category has equivalent Spanish and Catalan statement fixtu
       purchase('', `COMPRA CON TARJETA | ${spanish.toUpperCase()}`),
       purchase('', `PAGAMENT AMB TARGETA | ${catalan.toUpperCase()}`),
     ]);
-    assert.deepEqual(transactions.map(row => row.category), [category, category], `${spanish} / ${catalan}`);
+    const expected = category === 'PayPal' ? 'Needs review' : category;
+    assert.deepEqual(transactions.map(row => row.category), [expected, expected], `${spanish} / ${catalan}`);
     assert.deepEqual(transactions[0].tags, transactions[1].tags, `${spanish} / ${catalan}`);
   }
 });
@@ -175,8 +178,8 @@ test('recognized merchants beat generic wording while payment channels and stron
     ['APARTHOTEL RODELLAR', 'Cafeteria', 'Stays & accommodation'],
     ['AMAZON PAY* BARRABES', '', 'Sports & outdoors'],
     ['AMZNMKTPLACE PMTS', '', 'Amazon'],
-    ['PAYPAL * KFC', '', 'PayPal'],
-    ['Pay Pal', 'BARRABES', 'PayPal'],
+    ['PAYPAL * KFC', '', 'Bars & cafés'],
+    ['Pay Pal', 'BARRABES', 'Sports & outdoors'],
     ['BIZUM', 'Bar Elha', 'Bizum'],
     ['AEAT', 'IRPF lloguer', 'Taxes'],
     ['RECIBO LINEADIRECTA', 'Seguro viaje', 'Insurance'],

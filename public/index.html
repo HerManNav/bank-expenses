@@ -59,16 +59,13 @@
         <section id="category-details" class="category-details" hidden aria-labelledby="category-title">
           <div id="category-content" class="category-content">
             <h3 id="category-title"></h3>
-            <div id="paypal-breakdown" hidden>
-              <p id="paypal-status" role="status" aria-live="polite"></p>
-              <button id="connect-paypal" class="subtle" type="button" hidden>Connect PayPal</button>
-            </div>
             <ul id="category-transactions" class="transaction-list"></ul>
             <button id="show-category-rows" class="subtle" type="button" hidden>Show more transactions</button>
           </div>
         </section>
         <div class="review-actions">
           <button id="open-review" type="button" class="subtle" aria-haspopup="dialog" disabled>Charges pending review <span id="review-count">0</span> · <strong id="review-amount">€0.00</strong></button>
+          <button id="open-paypal-review" type="button" class="subtle" aria-haspopup="dialog" hidden>Review PayPal matches</button>
           <p id="internal-transfer-total"></p>
         </div>
       </section>
@@ -227,8 +224,13 @@
         <option value="all">Needs review and internal transfers</option>
         <option value="uncategorized">Needs review</option>
         <option value="internal">Internal transfers</option>
+        <option value="paypal" id="paypal-review-option" hidden>PayPal payments</option>
       </select>
       <button id="refresh-history" type="button">Refresh recent history</button>
+    </div>
+    <div id="paypal-breakdown" hidden>
+      <p id="paypal-status" role="status" aria-live="polite"></p>
+      <button id="connect-paypal" class="subtle" type="button" hidden>Connect PayPal</button>
     </div>
     <p id="transferred" class="review-note"></p>
     <p id="pending-transfers" class="review-note"></p>

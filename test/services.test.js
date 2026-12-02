@@ -94,7 +94,7 @@ test('online bills distinguish services from platforms, purchases and subscripti
     ['STORYTEL', 'Digital news & books', false],
     ['PATREON', 'Online memberships', false],
     ['MIRAVIA', 'Online marketplaces', false],
-    ['PAYPAL *PEPE ENERGY', 'PayPal', false],
+    ['PAYPAL *PEPE ENERGY', 'Electricity & gas', false],
     ['BIZUM ATIPIKA', 'Bizum', false],
     ['APPLE.COM/BILL', 'Needs review', false],
     ['GOOGLE PLAY', 'Needs review', false],

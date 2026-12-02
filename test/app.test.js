@@ -851,11 +851,13 @@ test('PayPal reconciles shared references, reviews uncertain payments once, and 
     [`ref:${amountConflict}`, ['2026-11-24', -4300, 'Wallapop', '']],
     ['ref:funding', ['2026-11-24', -5000, 'ING', 'Bank transfer']],
     ['ref:refund', ['2026-11-26', 5000, 'Mercadona', 'Refund']],
-    ['ref:amount-date', ['2026-11-21', -4100, 'PAYPAL', 'General Payment', {paypalNote: 'Merchant: KFC'}]],
+    ['ref:amount-date', ['2026-11-21', -4100, 'PAYPAL', 'General Payment', {paypalNote: 'Merchant: Farmacia Central'}]],
     ['ref:delayed', ['2026-11-23', -7300, 'Consum', '']],
     ['ref:posts-first', ['2026-11-25', -8900, 'Glovo', '']],
   ]);
-  const earlierWallet = await account('October PayPal', 'PayPal', '2026-10', [[`ref:${share}`, ['2026-10-30', -1299, 'Spotify', '']]]);
+  const earlierWallet = await account('October PayPal', 'PayPal', '2026-10', [[`ref:${share}`, [
+    '2026-10-30', -1299, 'Google', 'General Payment', {paypalOverview: {merchant: 'Google Commerce', text: ['YouTube Premium monthly membership']}},
+  ]]]);
   const secondBank = await account('Another bank', 'BBVA', month, [debit(0, '2026-11-22', 2700, [collision])]);
   const isolated = await account('Guest PayPal', 'PayPal', month, [['ref:guest-only', ['2026-11-27', -6000, 'Guest merchant', '']]], guest);
   const syncTargets = async (id = '', session = ownerSession) => {
@@ -880,7 +882,7 @@ test('PayPal reconciles shared references, reviews uncertain payments once, and 
   assert.equal(initial.source, true);
   assert.equal(initial.synced, true);
   const selected = index => initial.rows.find(item => item.index === index);
-  assert.equal(selected(0).match.merchant, 'Spotify');
+  assert.equal(selected(0).match.merchant, 'Google Commerce');
   assert.equal(selected(0).method, 'reference');
   assert.equal(selected(0).match.date, '2026-10-30');
   assert.deepEqual(selected(0).candidates, []);
@@ -892,7 +894,7 @@ test('PayPal reconciles shared references, reviews uncertain payments once, and 
   assert.equal(selected(4).candidates[0].cents, 4300);
   assert.equal(selected(5), undefined);
   assert.equal(selected(6), undefined);
-  assert.equal(selected(8).match.merchant, 'KFC');
+  assert.equal(selected(8).match.merchant, 'Farmacia Central');
   assert.equal(selected(8).method, 'amount-date');
   assert.equal(selected(9).match, null);
   assert.equal(selected(9).candidates[0].merchant, 'Consum');
@@ -912,6 +914,20 @@ test('PayPal reconciles shared references, reviews uncertain payments once, and 
   assert.equal((await review(8, 'reset')).status, 200);
   assert.equal((await breakdown()).rows.find(item => item.index === 8).method, 'amount-date');
   const before = await (await request(`/api/month${query}`)).json();
+  const categorized = summarize(before);
+  assert.equal(categorized.transactions[0].party, 'YouTube Premium');
+  assert.equal(categorized.transactions[0].category, 'Streaming & music');
+  assert.deepEqual(categorized.transactions[0].tags, ['Subscription', 'PayPal']);
+  assert.equal(categorized.transactions[8].category, 'Pharmacy');
+  assert.equal(categorized.transactions[8].group, 'Health');
+  assert.equal(categorized.transactions[1].category, 'Needs review');
+  assert.equal(categorized.transactions.length, bank.length);
+  const trend = summarizeTrend([month], new Map([[month, categorized]]));
+  assert.deepEqual(trend.legend, ['Health', 'Entertainment']);
+  const sheet = Buffer.from(await new Blob(workbook([[month, before]])).arrayBuffer()).toString('utf8');
+  assert.match(sheet, /YouTube Premium/);
+  assert.match(sheet, /Streaming &amp; music/);
+  assert.match(sheet, /Pharmacy/);
   const parallel = await Promise.all([review(1, candidate), review(2, candidate)]);
   assert.deepEqual(parallel.map(result => result.status).sort(), [200, 400]);
   const confirmedIndex = parallel[0].ok ? 1 : 2;
@@ -920,6 +936,8 @@ test('PayPal reconciles shared references, reviews uncertain payments once, and 
   const confirmed = after.rows.find(item => item.index === confirmedIndex);
   assert.equal(confirmed.match.merchant, 'KFC');
   assert.equal(confirmed.reviewed, true);
+  const updatedRows = await (await request(`/api/month${query}`)).json();
+  assert.equal(summarize(updatedRows).transactions[confirmedIndex].category, 'Bars & cafés');
   assert.deepEqual(after.rows.find(item => item.index === remainingIndex).candidates.map(item => item.merchant), ['MERCADONA']);
   assert.equal((await review(remainingIndex, null)).status, 200);
   assert.equal((await breakdown()).rows.find(item => item.index === remainingIndex).reviewed, true);
@@ -933,7 +951,7 @@ test('PayPal reconciles shared references, reviews uncertain payments once, and 
   assert.equal((await request('/api/transfer-review', {month, revision, index: 7, decision: null})).status, 200);
   const bankRows = await (await request(`/api/month${query}`)).json();
   assert.deepEqual(bankRows, before);
-  assert.equal(summarize(bankRows).categorizedTotal, bank.reduce((total, [, entry]) => total - entry[1], 0));
+  assert.equal(summarize(bankRows).total, bank.reduce((total, [, entry]) => total - entry[1], 0));
 });
 
 test('spending groups keep meal subscriptions and fuel distinct and flag uncertain debits for review', () => {
@@ -966,7 +984,7 @@ test('spending groups keep meal subscriptions and fuel distinct and flag uncerta
 
 test('spending catalog recognizes Catalan descriptions across the original spending groups', () => {
   const examples = [
-    ['Pagament via PayPal', 'PayPal'],
+    ['Pagament via PayPal', 'Needs review'],
     ['Bizum enviat', 'Bizum'],
     ['Impost sobre vehicles', 'Taxes'],
     ['Taverna del barri', 'Bars & cafés'],
@@ -1079,10 +1097,10 @@ test('dotted E.S. identifies gas stations anywhere on a charge while preserving 
     [date, -1000, 'E.S. La Ronda', '', {category: 'Bars'}],
   ]);
   assert.deepEqual(report.transactions.map(row => row.category), [
-    'Gas', 'Gas', 'Gas', 'Gas', 'Gas', 'Needs review', 'Needs review', 'Electricity & gas', 'PayPal', 'Gas', 'Bars & cafés',
+    'Gas', 'Gas', 'Gas', 'Gas', 'Gas', 'Needs review', 'Needs review', 'Electricity & gas', 'Gas', 'Gas', 'Bars & cafés',
   ]);
   assert.equal(report.transactions.at(-2).manualCategory, 'Gas');
-  assert.deepEqual(report.groups.find(group => group.name === 'Transport').categories, [{name: 'Gas', cents: 21_500}]);
+  assert.deepEqual(report.groups.find(group => group.name === 'Transport').categories, [{name: 'Gas', cents: 22_500}]);
 });
 
 test('the bundled directory classifies local merchant names and the new shopping, sports and event labels', () => {
@@ -1108,7 +1126,7 @@ test('the bundled directory classifies local merchant names and the new shopping
     ['Primavera Sound', 'Events, fairs & festivals'], ['Ticketmaster', 'Events, fairs & festivals'],
     ['Feria', 'Events, fairs & festivals'], ['Hotel Fira', 'Stays & accommodation'],
     ['Hotel Mirador', 'Stays & accommodation'], ['Aparthotel Esplugues', 'Stays & accommodation'],
-    ['Camping Gavà', 'Stays & accommodation'], ['PAYPAL * SHARMA CLIMBING', 'PayPal'],
+    ['Camping Gavà', 'Stays & accommodation'], ['PAYPAL * SHARMA CLIMBING', 'Gyms & fitness'],
   ];
   const report = summarize(examples.map(([label]) => ['2026-12-01', -100, '', label]));
   for (const [index, [label, expected]] of examples.entries()) assert.equal(report.transactions[index].category, expected, label);
@@ -1125,12 +1143,12 @@ test('known subscription products share a tag in transactions and Excel while ke
     ['Apple iCloud+', 'Cloud storage'], ['ADOBE CREATIVE CLOUD', 'Software & cloud'],
     ['GitHub Copilot Pro+', 'AI services'], ['YouTube Premium', 'Streaming & music'],
     ['NINTENDO SWITCH ONLINE', 'Gaming subscriptions'], ['Cuota de gimnasio', 'Gyms & fitness'],
-    ['Wetaca', 'Meal subscriptions'], ['AMZ*PRIME', 'Amazon'], ['Spotify', 'Streaming & music'],
+    ['Wetaca', 'Meal subscriptions'], ['AMZ*PRIME', 'Amazon'], ['Spotify', 'Streaming & music'], ['PAYPAL *CHATGPT SUBSCR', 'AI services'],
   ];
   const others = [
     ['OPENAI *API', 'AI services'], ['OPENAI', 'AI services'], ['APPLE.COM/BILL', 'Needs review'],
     ['MICROSOFT STORE', 'Needs review'], ['Google Play', 'Needs review'], ['AMZN Mktp ES', 'Amazon'],
-    ['PAYPAL *CHATGPT SUBSCR', 'PayPal'], ['Hotel con gimnasio', 'Stays & accommodation'],
+    ['Hotel con gimnasio', 'Stays & accommodation'],
     ['Consulta ChatGPT Plusvalía', 'Needs review'],
   ];
   const date = '2026-11-18';
@@ -1214,7 +1232,7 @@ test('investments show bank cash flows separately from spending, review and inte
   assert.deepEqual(report.needsReview, []);
 });
 
-test('taxes, bars, PayPal and Bizum stay distinct without inflating spending with incoming or internal transfers', () => {
+test('PayPal purchases use their spending category and incoming or internal transfers do not inflate totals', () => {
   const date = '2026-11-18';
   const report = summarize([
     [date, -500, 'Bar Restaurant La Plaça', ''],
@@ -1230,12 +1248,12 @@ test('taxes, bars, PayPal and Bizum stay distinct without inflating spending wit
   ]);
   assert.deepEqual(report.transactions.map(row => [row.category, row.kind]), [
     ['Bars & cafés', 'spending'], ['Needs review', 'spending'], ['Bars & cafés', 'spending'],
-    ['Taxes', 'spending'], ['Taxes', 'credit'], ['PayPal', 'spending'], ['PayPal', 'credit'],
+    ['Taxes', 'spending'], ['Taxes', 'credit'], ['Clothing & footwear', 'spending'], ['PayPal', 'credit'],
     ['Bizum', 'spending'], ['Bizum', 'credit'], ['Internal transfer', 'internal'],
   ]);
   assert.equal(report.total, 16300);
   assert.deepEqual(report.groups.find(group => group.name === 'Payment services')?.categories,
-    [{name: 'Bizum', cents: 3000}, {name: 'PayPal', cents: 2000}]);
+    [{name: 'Bizum', cents: 3000}]);
 });
 
 test('monthly trend follows Madrid months and separates missing history from zero spending', () => {

@@ -1,4 +1,4 @@
-import { isPaypalBank, normalized, transferLabel } from '../public/transaction-text.js';
+import { isPaypalBank, isPaypalCharge, normalized, transferLabel } from '../public/transaction-text.js';
 import { digest } from './auth.js';
 import { transferDecisions } from './transfers.js';
 import { AppError, vaultKey } from './vault.js';
@@ -8,7 +8,6 @@ const dayMs = 86_400_000;
 const allowedDays = 7;
 const automaticPostingDays = 3;
 const reviewKey = month => `paypal-review:${month}`;
-const paypalName = /\bpay ?pal\b/;
 const funding = /^(?:bank deposit|bank transfer|card funding|currency conversion|general currency conversion|paypal balance|saldo de paypal|recarga(?: de saldo)?|retirada|conversion de divisas|conversio de divises|transferencia bancaria|transferencia al banco|deposito bancario|add funds|withdrawal)(?:\b|$)/;
 const genericPurchase = /^(?:(?:general |express checkout )?payment|purchase|compra(?: tarjeta)?|pagament|pago|bank transaction)(?: |$)/;
 const referenceToken = /^[A-Z0-9][A-Z0-9_-]{7,63}$/;
@@ -16,7 +15,7 @@ const referenceLabel = /\b(?:reference(?: id)?|referencia(?: bancaria)?|ref|tran
 const paypalId = /\b(?=[A-Z0-9]{17}\b)(?=[A-Z0-9]*[A-Z])(?=[A-Z0-9]*[0-9])[A-Z0-9]{17}\b/g;
 
 const isPaypalDebit = ([, cents, party, description, flags]) =>
-  cents < 0 && (!flags?.category || flags.category === 'PayPal') && paypalName.test(normalized(`${party} ${description}`));
+  cents < 0 && (!flags?.category || flags.category === 'PayPal') && isPaypalCharge(party, description);
 
 function references(values, text) {
   const labeled = [...text.matchAll(referenceLabel)].map(match => match[1]);
@@ -33,10 +32,11 @@ export function paypalReferences(row, record, wallet) {
 
 function merchantPayment(record) {
   const [date, cents, party, description, flags] = record;
-  const remittance = [...description.split(' | '), flags?.paypalNote].filter(Boolean);
+  const overview = flags?.paypalOverview;
+  const remittance = [...new Set([...(overview?.text ?? []), ...description.split(' | '), flags?.paypalNote].filter(Boolean))];
   if (cents >= 0 || flags?.internal || transferLabel(party, description) ||
       remittance.some(part => funding.test(normalized(part)))) return null;
-  const merchant = [party, ...remittance].map(value =>
+  const merchant = [overview?.merchant, party, ...remittance].filter(Boolean).map(value =>
     value.trim().replace(/^pay\s?pal\s*\*\s*/i, '')
       .replace(/^(?:payment to|paid to|pago a|pagament a)\s+|^(?:merchant|comercio|comerç|beneficiario|beneficiari)\s*:\s*/i, '')).find(value => {
     const text = normalized(value);
@@ -76,8 +76,8 @@ function candidatesFor(charge, indexByAmount, indexByReference) {
       distance(charge, a) - distance(charge, b) || a.merchant.localeCompare(b.merchant));
 }
 
-async function matchingContext(env, primary, userId, store, month, revision) {
-  const current = await store.snapshot(month);
+async function matchingContext(env, primary, userId, store, month, revision, snapshot) {
+  const current = snapshot ?? await store.snapshot(month);
   if (revision !== undefined && current.last_sync !== revision)
     throw new AppError('The month changed. Reload it before reviewing PayPal payments.');
   const entries = current.payload ? await store.decode(month, current.payload) : [];
@@ -172,6 +172,17 @@ async function matchingContext(env, primary, userId, store, month, revision) {
 
 const details = ({merchant, description, date, cents}) => ({merchant, description, date, cents});
 const candidateToken = payment => digest(JSON.stringify([payment.id, payment.date, payment.cents, payment.merchant, payment.description]));
+
+export async function attachPaypalPurchases(env, primary, userId, store, month, snapshot, bankRows) {
+  if (!bankRows.some(isPaypalDebit)) return bankRows;
+  const {rows} = await matchingContext(env, primary, userId, store, month, undefined, snapshot);
+  for (const {index, match} of rows) {
+    if (!match) continue;
+    const record = bankRows[index];
+    record[4] = {...record[4], paypal: {merchant: match.merchant, description: match.description}};
+  }
+  return bankRows;
+}
 
 export async function paypalBreakdown(env, primary, userId, store, month, revision, summaryOnly = false) {
   const {source, synced, count, rows} = await matchingContext(env, primary, userId, store, month, revision);

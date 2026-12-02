@@ -8,7 +8,7 @@ import { assignmentWorkspaces, createWorkspace, guestId, listWorkspaces, otherWo
 import { categoryRule } from '../public/categories.js';
 import { isPaypalBank } from '../public/transaction-text.js';
 import { reportRows, reviewCategory, reviewTransfer } from './transfers.js';
-import { paypalBreakdown, reviewPaypal } from './paypal.js';
+import { attachPaypalPurchases, paypalBreakdown, reviewPaypal } from './paypal.js';
 import { assets } from './assets.generated.js';
 
 const security = {
@@ -138,8 +138,9 @@ async function api(request, env, url, userId) {
     const stored = await store.snapshot(month);
     if (url.searchParams.has('revision') && url.searchParams.get('revision') !== stored.last_sync)
       return json({error: 'A new sync finished. Reload the page before downloading the workbook.'}, 409);
-    const rows = stored.payload ? await reportRows(store, month, stored.payload) : [];
-    return json(rows);
+    if (!stored.payload) return json([]);
+    const rows = await reportRows(store, month, stored.payload);
+    return json(await attachPaypalPurchases(env, primary, userId, store, month, stored, rows));
   }
   if (path === '/api/paypal-breakdown' && method === 'GET') {
     const month = url.searchParams.get('month');

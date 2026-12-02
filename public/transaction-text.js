@@ -3,6 +3,7 @@ export function normalized(value) {
 }
 
 export const isPaypalBank = name => typeof name === 'string' && /^pay ?pal(?: |$)/.test(normalized(name));
+export const isPaypalCharge = (party, description) => /\bpay ?pal\b/.test(normalized(`${party} ${description}`));
 
 export function transferLabel(party, description) {
   return [party, ...description.split(' | ')].some(label => {

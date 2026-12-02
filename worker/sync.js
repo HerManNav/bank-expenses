@@ -23,7 +23,7 @@ function cents(value) {
   return Number(whole) * 100 + Number(fraction.padEnd(2, '0').slice(0, 2));
 }
 
-export function collect(pages, start, end, collected = new Map(), repeated = new Map(), paypalWallet = false) {
+export function collect(pages, start, end, collected = new Map(), repeated = new Map(), paypalWallet = false, details) {
   for (const row of pages) {
     if (typeof row?.status !== 'string') throw new AppError('The bank returned an unexpected transaction status.');
     if (row.status !== 'BOOK') continue;
@@ -60,6 +60,8 @@ export function collect(pages, start, end, collected = new Map(), repeated = new
     const previousEvidence = collected.get(key)?.[4];
     if (evidence || previousEvidence) record.push(evidence ?? previousEvidence);
     collected.set(key, record);
+    if (details && amount < 0 && typeof row.transaction_id === 'string' && row.transaction_id)
+      details.set(key, row.transaction_id);
   }
   return collected;
 }
@@ -82,10 +84,13 @@ export async function sync(env, key, scheduledTime = null, clientFactory = banki
       const collected = new Map();
       const repeated = new Map();
       const paypalWallet = isPaypalBank(connection.bank);
+      const details = paypalWallet && client.transactionDetails ? new Map() : undefined;
       for await (const page of client.pages(connection.uid, from, until))
-        collect(page, from, today, collected, repeated, paypalWallet);
+        collect(page, from, today, collected, repeated, paypalWallet, details);
 
-      return await mergeTransactions(store, token, collected, from, today, period.day, extendedHistory);
+      const months = await store.readRange(from.slice(0, 7), today.slice(0, 7));
+      if (details?.size) await fetchPaypalOverviews(client, connection.uid, details, collected, months);
+      return await mergeTransactions(store, token, collected, months, period.day, extendedHistory);
     } catch (error) {
       const message = error instanceof AppError ? error.message : 'Sync failed. The previous report is still available.';
       await store.failure(message, token);
@@ -103,8 +108,37 @@ export function importWindow(lastSync, {refreshHistory, extendedHistory} = {}, n
   return {from: new Date(start).toISOString().slice(0, 10), today, until: previous && !extendedHistory ? today : null};
 }
 
-async function mergeTransactions(store, token, collected, from, today, day, extendedHistory) {
-  const months = await store.readRange(from.slice(0, 7), today.slice(0, 7));
+async function fetchPaypalOverviews(client, uid, details, collected, months) {
+  const saved = new Map([...months.values()].flatMap(month => [...month])
+    .filter(([, record]) => record[4]?.paypalOverview));
+  const lookups = [];
+  for (const [id, record] of [...collected].sort((a, b) => b[1][0].localeCompare(a[1][0]))) {
+    const previous = saved.get(id);
+    if (previous?.[1] === record[1]) {
+      record[4] = {...record[4], paypalOverview: previous[4].paypalOverview};
+    } else if (details.has(id) && lookups.length < 12) {
+      lookups.push([id, record]);
+    }
+  }
+  for (let index = 0; index < lookups.length; index += 4) {
+    await Promise.all(lookups.slice(index, index + 4).map(async ([id, record]) => {
+      try {
+        const detail = await client.transactionDetails(uid, details.get(id));
+        if (detail.credit_debit_indicator && detail.credit_debit_indicator !== 'DBIT') return;
+        if (detail.transaction_amount?.currency && detail.transaction_amount.currency !== 'EUR') return;
+        const merchant = typeof detail.creditor?.name === 'string' ? detail.creditor.name.slice(0, 512) : undefined;
+        const remittance = Array.isArray(detail.remittance_information) ? detail.remittance_information : [];
+        const text = [...new Set([detail.summary, detail.description, detail.note, ...remittance]
+          .filter(value => typeof value === 'string' && value.trim()).map(value => value.trim().slice(0, 512)))].slice(0, 4);
+        record[4] = {...record[4], paypalOverview: {merchant, text}};
+      } catch {
+        // The list entry is still usable during a temporary detail failure.
+      }
+    }));
+  }
+}
+
+async function mergeTransactions(store, token, collected, months, day, extendedHistory) {
   // Remove matched IDs in the overlap before adding corrected booking dates.
   const changed = new Set();
   const movedCategories = new Map();
@@ -131,6 +165,8 @@ async function mergeTransactions(store, token, collected, from, today, day, exte
         record[4] = {...record[4], paypalReferences: previousEvidence.paypalReferences};
       if (!record[4]?.paypalNote && previousEvidence.paypalNote)
         record[4] = {...record[4], paypalNote: previousEvidence.paypalNote};
+      if (!record[4]?.paypalOverview && previousEvidence.paypalOverview)
+        record[4] = {...record[4], paypalOverview: previousEvidence.paypalOverview};
     }
     const category = previousEvidence?.category ?? movedCategories.get(id);
     if (category) record[4] = {...record[4], category};

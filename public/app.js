@@ -13,7 +13,7 @@ const localTime = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeS
 const percent = new Intl.NumberFormat(undefined, {style: 'percent', maximumFractionDigits: 1});
 const amount = cents => euros.format(cents / 100);
 const pageSize = 25;
-const categoryOptions = Map.groupBy([...DEFAULT_RULES].sort((a, b) =>
+const categoryOptions = Map.groupBy(DEFAULT_RULES.filter(rule => rule.category !== 'PayPal').sort((a, b) =>
   a.group.localeCompare(b.group) || a.category.localeCompare(b.category)), rule => rule.group);
 const monthRequests = new Map();
 const donut = byId('donut');
@@ -85,8 +85,11 @@ function updateButtons() {
   byId('copy-callback').disabled = !state;
   byId('month').disabled = busy || !state?.months.length;
   byId('trend-hide-excluded').disabled = busy;
-  for (const control of byId('review-rows').querySelectorAll('button, select')) control.disabled = busy;
-  for (const control of byId('category-transactions').querySelectorAll('fieldset')) control.disabled = busy;
+  for (const control of byId('review-rows').querySelectorAll('button, select')) {
+    if (!control.closest('.paypal-controls')) control.disabled = busy;
+  }
+  for (const control of byId('review-rows').querySelectorAll('fieldset')) control.disabled = busy;
+  byId('open-paypal-review').disabled = busy;
   byId('connect-paypal').disabled = busy;
 }
 
@@ -179,6 +182,9 @@ function saveChartView(replace = false) {
 function restoreChartView(saved) {
   const view = {...defaultView, ...saved};
   delete view.tag;
+  if (view.category === 'PayPal' || view.selectedCategory === 'PayPal') {
+    view.group = view.category = view.selectedCategory = undefined;
+  }
   const currentName = name => categoryRule(name)?.category ?? name;
   return {...view, category: currentName(view.category), selectedCategory: currentName(view.selectedCategory),
     excluded: view.excluded.map(currentName)};
@@ -372,12 +378,10 @@ function renderCategoryRows(category, rows) {
   panel.classList.add('resizing');
   panel.style.height = `${from}px`;
   panel.inert = true;
-  const paypal = opening && category === 'PayPal' && !isPaypalBank(state.bank);
-  renderPaypalBreakdown(paypal);
   if (opening) {
     panel.hidden = false;
     byId('category-title').textContent = category;
-    byId('category-transactions').replaceChildren(...rows.slice(0, categoryLimit).map(paypal ? paypalRow : transactionRow));
+    byId('category-transactions').replaceChildren(...rows.slice(0, categoryLimit).map(transactionRow));
     byId('show-category-rows').hidden = rows.length <= categoryLimit;
   }
   const to = opening ? byId('category-content').getBoundingClientRect().height : 0;
@@ -504,7 +508,7 @@ function renderPaypalBreakdown(visible) {
     loading.pending = request(`/api/paypal-breakdown?${query}`).then(result => {
       if (paypalBreakdown !== loading) return;
       paypalBreakdown = {...result, month, rows: new Map(result.rows.map(row => [row.index, row]))};
-      keepChartPosition(undefined, renderChart);
+      if (reviewDialog.open) renderReview();
     }).catch(error => {
       if (paypalBreakdown !== loading) return;
       paypalBreakdown = {month, error: error.message};
@@ -527,8 +531,9 @@ function savePaypalMatch(index, choice) {
   work('Saving PayPal review…', async () => {
     await request('/api/paypal-review', {month: chartView.month, revision: state.lastSync, index, choice});
     byId('paypal-sync-results').hidden = true;
-    paypalBreakdown = undefined;
-    keepChartPosition(undefined, renderChart);
+    invalidateReports();
+    await loadMonth();
+    updateTrend();
   }, 'paypal-status');
 }
 
@@ -538,16 +543,13 @@ function paypalRow(item) {
   if (!review) return row;
   const {match, method, candidates, reviewed, unavailable} = review;
   if (match) {
-    const note = match.description.replace(/\bpay\s?pal\b/gi, '');
-    const [{category}] = summarize([[match.date, item.cents, match.merchant, note]]).transactions;
-    const label = category === reviewCategory ? 'Uncategorized purchase' : category;
     row.querySelector('.transaction-description').append(
-      element('p', `${match.merchant} · ${label}`),
+      element('p', item.category),
       element('span', reviewed ? 'Confirmed PayPal match' :
         method === 'amount-date' ? 'Matched by amount and date' : 'Matched by reference', 'tag'));
   } else if (reviewed) {
     row.querySelector('.transaction-description').append(
-      element('p', unavailable ? 'Saved PayPal match is unavailable.' : 'Reviewed as PayPal.'));
+      element('p', unavailable ? 'Saved PayPal match is unavailable.' : 'Match declined.'));
   }
   if (!reviewed && !match && !candidates.length) return row;
   const controls = element('fieldset', undefined, 'transaction-actions paypal-controls');
@@ -566,11 +568,11 @@ function paypalRow(item) {
     confirm.disabled = true;
     choices.addEventListener('change', () => { confirm.disabled = !choices.value; });
     confirm.addEventListener('click', () => savePaypalMatch(item.index, choices.value));
-    const dismiss = element('button', 'Keep as PayPal', 'subtle');
+    const dismiss = element('button', 'Decline match', 'subtle');
     dismiss.addEventListener('click', () => savePaypalMatch(item.index, null));
     controls.append(choices, confirm, dismiss);
   } else {
-    const dismiss = element('button', 'Keep as PayPal', 'subtle');
+    const dismiss = element('button', 'Decline match', 'subtle');
     dismiss.addEventListener('click', () => savePaypalMatch(item.index, null));
     controls.append(dismiss);
   }
@@ -580,15 +582,17 @@ function paypalRow(item) {
 
 function renderReview() {
   const selected = byId('review-filter').value;
+  const paypal = selected === 'paypal';
+  renderPaypalBreakdown(paypal);
   const rows = report.transactions.filter(item => item.cents < 0 && (
-    (item.category === reviewCategory && selected !== 'internal') ||
-    (item.kind === 'internal' && selected !== 'uncategorized')
+    paypal ? item.paypal : (item.category === reviewCategory && selected !== 'internal') ||
+      (item.kind === 'internal' && selected !== 'uncategorized')
   )).sort((a, b) => Number(b.category === reviewCategory) - Number(a.category === reviewCategory) ||
     a.cents - b.cents || byDate(a, b));
   const list = byId('review-rows');
   list.replaceChildren();
   for (const item of rows.slice(0, reviewLimit)) {
-    const row = transactionRow(item);
+    const row = paypal ? paypalRow(item) : transactionRow(item);
     const controls = element('div', undefined, 'transaction-actions');
     const internal = item.kind === 'internal';
     if (item.category === reviewCategory) controls.append(element('span', 'Needs review', 'review-badge awaiting-category'));
@@ -623,7 +627,8 @@ function renderReview() {
     list.append(row);
   }
   byId('review-empty').hidden = rows.length > 0;
-  byId('review-empty').textContent = selected === 'uncategorized' ? 'No charges need categorizing this month.'
+  byId('review-empty').textContent = paypal ? 'No PayPal payments this month.'
+    : selected === 'uncategorized' ? 'No charges need categorizing this month.'
     : selected === 'internal' ? 'No internal transfers this month.' : 'No uncategorized charges or internal transfers this month.';
   byId('show-review-rows').hidden = rows.length <= reviewLimit;
 }
@@ -641,6 +646,8 @@ function renderInvestments() {
 
 function render(monthChanged) {
   report = summarize(currentRecords);
+  const hasPaypal = !isPaypalBank(state.bank) && report.transactions.some(item => item.paypal);
+  byId('open-paypal-review').hidden = byId('paypal-review-option').hidden = !hasPaypal;
   if (monthChanged) byId('paypal-sync-results').hidden = true;
   renderCharts(monthChanged);
   renderInvestments();
@@ -950,14 +957,17 @@ reviewDialog.addEventListener('click', event => {
   pressedReviewBackdrop = false;
   if (dismiss) reviewDialog.close();
 });
-byId('open-review').addEventListener('click', () => {
+function openReview(filter = 'all') {
   pressedReviewBackdrop = false;
   reviewLimit = pageSize;
-  byId('review-filter').value = 'all';
+  byId('review-filter').value = filter;
   show('', false, 'review-status');
-  renderReview();
   reviewDialog.showModal();
-});
+  renderReview();
+}
+reviewDialog.addEventListener('close', () => { paypalBreakdown = undefined; });
+byId('open-review').addEventListener('click', () => openReview());
+byId('open-paypal-review').addEventListener('click', () => openReview('paypal'));
 byId('review-filter').addEventListener('change', () => { reviewLimit = pageSize; renderReview(); });
 byId('show-review-rows').addEventListener('click', () => { reviewLimit += pageSize; renderReview(); });
 byId('refresh-history').addEventListener('click', () => work('Refreshing recent bank history…', async () => {
@@ -975,7 +985,7 @@ async function showPaypalSyncResults(targets) {
   for (const {id, name, bank} of banks) {
     const item = element('article');
     try {
-      if (id === workspaceId && !report.transactions.some(row => row.kind === 'spending' && row.category === 'PayPal')) continue;
+      if (id === workspaceId && !report.transactions.some(row => row.paypal)) continue;
       const cached = id === workspaceId && paypalBreakdown?.month === month && paypalBreakdown.rows ? paypalBreakdown : null;
       const details = cached ?? await request(`/api/paypal-breakdown?${new URLSearchParams({month, summary: '1'})}`, undefined, id);
       if (!details.count) continue;
@@ -983,7 +993,7 @@ async function showPaypalSyncResults(targets) {
       item.append(element('strong', `${name} (${bank}) · ${date}`));
       item.append(element('p', !details.source ? 'Connect PayPal to find the merchants behind these charges.' :
         !details.synced ? 'PayPal activity is waiting for its first successful sync.' : paypalMatchCounts(details)));
-      const link = element('a', 'View PayPal breakdown');
+      const link = element('a', 'Review PayPal matches');
       const query = new URLSearchParams({paypal: month});
       if (id) query.set('workspace', id);
       link.href = `/?${query}`;
@@ -1022,7 +1032,7 @@ async function syncFromBank({extendedHistory = false, includePaypal = false} = {
     }
     await load();
     if (includePaypal && (targets.some(target => isPaypalBank(target.bank)) ||
-        report.transactions.some(row => row.kind === 'spending' && row.category === 'PayPal')))
+        report.transactions.some(row => row.paypal)))
       button.textContent = 'Refreshing PayPal matches…';
     await paypalBreakdown?.pending;
     if (includePaypal) await showPaypalSyncResults(targets);
@@ -1073,10 +1083,11 @@ work('', async () => {
   const approval = query.get('approval');
   const paypalMonth = query.get('paypal') ?? '';
   const view = approval ? defaultView : /^\d{4}-(0[1-9]|1[0-2])$/.test(paypalMonth)
-    ? {...defaultView, month: paypalMonth, group: 'Payment services', selectedCategory: 'PayPal'}
+    ? {...defaultView, month: paypalMonth}
     : restoreChartView(history.state?.spending);
   await load(view);
   saveChartView(true);
+  if (!approval && paypalMonth === chartView.month && !byId('open-paypal-review').hidden) openReview('paypal');
   if (approval === 'history') {
     await syncFromBank({extendedHistory: true});
   } else if (approval === 'assign-bank') {
