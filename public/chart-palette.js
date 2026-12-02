@@ -1,15 +1,15 @@
 import { DEFAULT_RULES } from './categories.js';
 
 const colors = [
-  '#176a54', '#ca7940', '#536ca4', '#956186', '#438488',
-  '#9b6b46', '#7d8146', '#7b8dae', '#a76461', '#708175',
+  '#087f5b', '#2563b6', '#b3520b', '#a92c77', '#687516',
+  '#6c46b8', '#007a8b', '#596477', '#b22c38', '#8e5c28',
+  '#106fc8', '#a13db2', '#4b691e', '#325361',
 ];
 
 const groups = new Map([
-  ['Food & drink', colors[0]], ['Transport', colors[2]], ['Housing & bills', colors[1]],
+  ['Food & drink', colors[0]], ['Transport', colors[1]], ['Housing & bills', colors[2]],
   ['Shopping', colors[3]], ['Health', colors[4]], ['Entertainment', colors[5]], ['Travel', colors[6]],
-  ['Payment services', colors[7]], ['Taxes', colors[8]],
-  ['Technology', '#6740a2'],
+  ['Payment services', colors[7]], ['Taxes', colors[8]], ['Technology', colors[9]],
 ]);
 
 const categories = new Map();
