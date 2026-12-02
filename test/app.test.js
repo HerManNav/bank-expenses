@@ -8,6 +8,8 @@ import { lease, readVault, seal, unseal, vaultKey, writeVault } from '../worker/
 import { collect, madrid, sync } from '../worker/sync.js';
 import { workbook } from '../public/excel.js';
 import { DEFAULT_RULES, spendingGroups, summarize } from '../public/spending.js';
+import { directoryData } from '../public/merchant-directory-data.js';
+import { findMerchantCategory } from '../public/merchant-directory.js';
 import { lastTwelveMonths, summarizeTrend } from '../public/trend.js';
 import { transferEvidence } from '../worker/transfers.js';
 import { banking } from '../worker/banking.js';
@@ -183,7 +185,7 @@ test('banking approval accepts the documented Enable Banking AIS hosts', async t
   for (const host of ['auth.enablebanking.com', 'tilisy.enablebanking.com']) {
     approvalUrl = `https://${host}/ais/start?sessionid=synthetic`;
     const extendedHistory = host === 'auth.enablebanking.com';
-    assert.deepEqual(await client.start('state', extendedHistory), {url: approvalUrl, bank: 'ING'});
+    assert.deepEqual(await client.start('state', extendedHistory ? undefined : false), {url: approvalUrl, bank: 'ING'});
     assert.equal(requestedAccess.transactions_extended_history, extendedHistory);
     assert.equal(requestedAccess.transactions, true);
     assert.equal(requestedAccess.balances, false);
@@ -194,6 +196,49 @@ test('banking approval accepts the documented Enable Banking AIS hosts', async t
     'http://tilisy.enablebanking.com/ais/start',
     'https://tilisy.enablebanking.com/pis/start',
   ]) await assert.rejects(client.start('state'), /unexpected approval link/);
+});
+
+test('a standard ING connection requests extended history and returns to the automatic import', async t => {
+  const {env, DB} = fixture();
+  const {privateKey} = generateKeyPairSync('rsa', {
+    modulusLength: 2048, privateKeyEncoding: {type: 'pkcs8', format: 'pem'},
+  });
+  env.ENABLE_BANKING_APP_ID = crypto.randomUUID();
+  env.ENABLE_BANKING_PRIVATE_KEY = privateKey;
+  const session = token();
+  await DB.prepare('INSERT INTO auth_sessions (token_hash, challenge, expires) VALUES (?, ?, ?)')
+    .bind(hash(session).toString('hex'), token(), Date.now() + 60_000).run();
+  const cookie = `${sessionName}=${session}`;
+  let state;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(url.origin, 'https://api.enablebanking.com');
+    if (url.pathname === '/application') return Response.json({environment: 'PRODUCTION', active: true,
+      services: ['AIS'], redirect_urls: [`${origin}/auth/callback`]});
+    if (url.pathname === '/aspsps') return Response.json({aspsps: [
+      {name: 'ING', country: 'ES', psu_types: ['personal'], maximum_consent_validity: 15_552_000},
+    ]});
+    if (url.pathname === '/auth') {
+      const request = JSON.parse(init.body);
+      assert.equal(request.access.transactions, true);
+      assert.equal(request.access.balances, false);
+      assert.equal(request.access.transactions_extended_history, true);
+      state = request.state;
+      return Response.json({url: 'https://auth.enablebanking.com/ais/start?sessionid=synthetic'});
+    }
+    assert.equal(url.pathname, '/sessions');
+    assert.deepEqual(JSON.parse(init.body), {code: 'approval'});
+    return Response.json({aspsp: {name: 'ING', country: 'ES'}, psu_type: 'personal',
+      access: {transactions: true, valid_until: '9998-12-31T23:59:59Z'},
+      accounts: [{identification_hash: 'test-account', uid: crypto.randomUUID(), currency: 'EUR'}]});
+  });
+  const started = await Worker.fetch(new Request(`${origin}/api/connect`, {method: 'POST', headers: {cookie, origin}}), env);
+  assert.equal(started.status, 200);
+  assert.ok(state);
+  const approved = await Worker.fetch(new Request(`${origin}/auth/callback?code=approval&state=${state}`, {headers: {cookie}}), env);
+  assert.equal(approved.status, 303);
+  assert.equal(approved.headers.get('location'), '/?approval=history');
+  const connection = await readVault(DB, await vaultKey(env), 'connection');
+  assert.equal(connection.extendedHistory, true);
 });
 
 test('retries deduplicate references while preserving identical unreferenced purchases', () => {
@@ -252,7 +297,10 @@ test('spending catalog recognizes Catalan descriptions across all default catego
     ['Quota de música en línia', 'Streaming & music'],
     ['OPENAI *CHATGPT SUBSCR', 'Software & cloud'],
     ['Xbox Game Pass', 'Gaming subscriptions'],
-    ['Quota del gimnàs', 'Gym memberships'],
+    ['Quota del gimnàs', 'Gyms & fitness'],
+    ['Autoescola del Barri', 'Driving schools'],
+    ['Instruments musicals', 'Musical instruments'],
+    ['Fira de la Música', 'Events, fairs & festivals'],
     ['Factura de telefonia mòbil i fibra òptica', 'Phone & internet'],
     ['Farmàcies del barri', 'Pharmacy'],
     ['Lloguer del pis, novembre', 'Rent'],
@@ -337,6 +385,35 @@ test('dotted E.S. identifies gas stations anywhere on a charge while preserving 
   assert.deepEqual(report.groups.find(group => group.name === 'Transport').categories, [{name: 'Gas', cents: 21_500}]);
 });
 
+test('the bundled directory classifies local merchant names and the new shopping, sports and event labels', () => {
+  const categories = new Set(DEFAULT_RULES.map(rule => rule.category));
+  const allNames = Object.values(directoryData).flat();
+  assert.ok(allNames.length >= 1000);
+  assert.equal(new Set(allNames).size, allNames.length);
+  assert.ok(Object.keys(directoryData).every(category => categories.has(category)));
+  assert.ok(directoryData['Gyms & fitness'].length >= 400);
+  assert.equal(findMerchantCategory('', 'COMPRA TARGETA MACXIPA BCN 1234'), 'Bakeries');
+  assert.equal(findMerchantCategory('La Tagliatella', ''), 'Dining & cafés');
+  assert.equal(findMerchantCategory('BodyLab Fitness Barcelona', ''), 'Gyms & fitness');
+  assert.equal(findMerchantCategory('Tienda local', 'Transferencia emitida'), undefined);
+
+  const examples = [
+    ['SHARMA CLIMBING', 'Gyms & fitness'], ['DAYDAYGO', 'Groceries'], ['Supermercado del barrio', 'Groceries'],
+    ['AISHANG SUSHI RESTAURANT BAR', 'Dining & cafés'], ['PIZZAMARKET', 'Takeaway & delivery'],
+    ['Compra en café Estació', 'Bars'], ['Autoescuela Zona F', 'Driving schools'],
+    ['Alfasoni', 'Musical instruments'], ['Fira Barcelona', 'Events, fairs & festivals'],
+    ['Primavera Sound', 'Events, fairs & festivals'], ['Ticketmaster', 'Events, fairs & festivals'],
+    ['Feria', 'Events, fairs & festivals'], ['Hotel Fira', 'Stays & accommodation'],
+    ['Hotel Mirador', 'Stays & accommodation'], ['Aparthotel Esplugues', 'Stays & accommodation'],
+    ['Camping Gavà', 'Stays & accommodation'], ['PAYPAL * SHARMA CLIMBING', 'PayPal'],
+  ];
+  const report = summarize(examples.map(([label]) => ['2026-12-01', -100, '', label]));
+  for (const [index, [label, expected]] of examples.entries()) assert.equal(report.transactions[index].category, expected, label);
+  assert.deepEqual(report.transactions[0].tags, ['Fitness']);
+  const saved = summarize([['2026-12-01', -100, 'Revised charge', '', {category: 'Gym memberships'}]]);
+  assert.equal(saved.transactions[0].manualCategory, 'Gyms & fitness');
+});
+
 test('known subscription products share a tag while keeping their spending categories', () => {
   const examples = [
     ['OPENAI *CHATGPT SUBSCR', 'Software & cloud'], ['ChatGPT Plus', 'Software & cloud'],
@@ -344,13 +421,13 @@ test('known subscription products share a tag while keeping their spending categ
     ['MSFT * MICROSOFT 365', 'Software & cloud'], ['GOOGLE *GOOGLE ONE', 'Software & cloud'],
     ['Apple iCloud+', 'Software & cloud'], ['ADOBE CREATIVE CLOUD', 'Software & cloud'],
     ['GitHub Copilot Pro+', 'Software & cloud'], ['YouTube Premium', 'Streaming & music'],
-    ['NINTENDO SWITCH ONLINE', 'Gaming subscriptions'], ['Cuota de gimnasio', 'Gym memberships'],
+    ['NINTENDO SWITCH ONLINE', 'Gaming subscriptions'], ['Cuota de gimnasio', 'Gyms & fitness'],
     ['Wetaca', 'Meal subscriptions'], ['AMZ*PRIME', 'Amazon'], ['Spotify', 'Streaming & music'],
   ];
   const others = [
     ['OPENAI *API', 'Needs review'], ['OPENAI', 'Needs review'], ['APPLE.COM/BILL', 'Needs review'],
     ['MICROSOFT STORE', 'Needs review'], ['Google Play', 'Needs review'], ['AMZN Mktp ES', 'Amazon'],
-    ['PAYPAL *CHATGPT SUBSCR', 'PayPal'], ['Hotel con gimnasio', 'Needs review'],
+    ['PAYPAL *CHATGPT SUBSCR', 'PayPal'], ['Hotel con gimnasio', 'Stays & accommodation'],
     ['Consulta ChatGPT Plusvalía', 'Needs review'],
   ];
   const date = '2026-11-18';

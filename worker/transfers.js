@@ -1,5 +1,5 @@
 import { AppError, lease, readVault, seal, unseal, writeVault } from './vault.js';
-import { transferCandidate, transferLabel } from '../public/spending.js';
+import { transferCandidate, transferLabel } from '../public/transaction-text.js';
 
 export function transferEvidence(row) {
   const {code, sub_code: subCode, description} = row.bank_transaction_code ?? {};

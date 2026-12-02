@@ -2,7 +2,7 @@ import { banking, limitedJson } from './banking.js';
 import { AppError, lease, readVault, vaultKey, writeVault } from './vault.js';
 import { madrid, sync, validMonth } from './sync.js';
 import { passkey, signedIn, signInMode } from './auth.js';
-import { categoryRule } from '../public/spending.js';
+import { categoryRule } from '../public/categories.js';
 import { reportRows, reviewCategory, reviewTransfer } from './transfers.js';
 import { assets } from './assets.generated.js';
 
@@ -67,14 +67,12 @@ async function api(request, env, url) {
     return json(rows);
   }
   if (path === '/api/connect' && method === 'POST') {
-    const input = request.body ? await limitedJson(request, 512) : {};
-    const extendedHistory = input?.extendedHistory === true;
     return lease(env.DB, async () => {
       const client = await banking(env);
       await client.check();
       const state = crypto.randomUUID();
-      const {url, bank} = await client.start(state, extendedHistory);
-      await writeVault(env.DB, key, 'pending', {state, bank, extendedHistory, created: Date.now()});
+      const {url, bank} = await client.start(state);
+      await writeVault(env.DB, key, 'pending', {state, bank, extendedHistory: true, created: Date.now()});
       return json({url});
     });
   }

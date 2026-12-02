@@ -122,8 +122,8 @@ export async function sync(env, key, scheduledTime = null, clientFactory = banki
       if (extendedHistory) {
         let earliest;
         for (const [date] of collected.values()) if (!earliest || date < earliest) earliest = date;
-        status = earliest ? `Older history checked. Earliest transaction returned: ${earliest}.` :
-          'ING returned no transactions for the older history request.';
+        status = earliest ? `Transactions imported. Earliest transaction returned: ${earliest}.` :
+          'ING returned no transactions for this history import.';
       }
       const results = await db.batch([...inserts, db.prepare('UPDATE sync_state SET last_sync = ?, last_day = ?, status = ? WHERE id = 1 AND lease = ?')
         .bind(new Date().toISOString(), period.day, status, token)]);

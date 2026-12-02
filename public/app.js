@@ -1,6 +1,6 @@
 import { DEFAULT_RULES, reviewCategory, spendingGroups, summarize } from './spending.js';
 import { chartColor, drawDonut, groupColor } from './chart.js';
-import { lastTwelveMonths, renderTrend, summarizeTrend } from './trend.js';
+import { lastTwelveMonths, highlightTrendMonth, renderTrend, summarizeTrend } from './trend.js';
 
 const byId = id => document.getElementById(id);
 const euros = new Intl.NumberFormat(undefined, {style: 'currency', currency: 'EUR'});
@@ -43,9 +43,8 @@ function updateButtons() {
   const approved = state?.expires && Date.parse(state.expires) > Date.now();
   byId('sync').disabled = busy || !approved;
   byId('download').disabled = busy || !state?.lastSync;
-  byId('open-categories').disabled = busy || !currentRecords.some(row => row[1] < 0);
-  byId('open-review').disabled = busy || !currentRecords.length;
   byId('refresh-history').disabled = busy || !approved;
+  byId('review-filter').disabled = busy || !currentRecords.length;
   byId('schedule').disabled = busy || !(state?.nightly || approved && state?.lastSync);
   byId('schedule').textContent = state?.nightly ? 'Pause nightly updates' : 'Enable nightly updates';
   byId('authorize').disabled = busy || !state;
@@ -91,6 +90,7 @@ async function loadMonth() {
   const month = byId('month').value;
   currentRecords = month ? await monthRecords(month) : [];
   render();
+  highlightTrendMonth(byId('trend-columns'), month);
 }
 
 async function chooseMonth(month, focus = false) {
@@ -98,6 +98,9 @@ async function chooseMonth(month, focus = false) {
   byId('month').value = month;
   await work('Loading spending…', async () => {
     chartGroup = chartCategory = undefined;
+    reviewLimit = pageSize;
+    byId('review-filter').value = 'all';
+    show('', false, 'review-status');
     byId('tag-filter').value = '';
     await loadMonth();
     show(state.status);
@@ -124,7 +127,7 @@ async function updateTrend() {
     byId('trend-chart').hidden = false;
     renderTrend({period: byId('trend-period'), details: byId('trend-details'), columns: byId('trend-columns'),
       scale: byId('trend-scale'), scroller: byId('trend-scroll'), legendNode: byId('trend-legend')},
-    summarizeTrend(months, reports), month => chooseMonth(month, true));
+    summarizeTrend(months, reports), month => chooseMonth(month, true), byId('month').value);
     byId('trend-status').textContent = '';
   } catch (error) {
     if (generation === trendGeneration) byId('trend-status').textContent = error.message || 'Could not load spending history.';
@@ -209,14 +212,15 @@ function renderReview() {
   const rows = report.transactions.filter(item => item.cents < 0 && (
     selected === 'all' || (selected === 'internal' && item.kind === 'internal') ||
     (selected === 'possible' && item.possible) || (selected === 'uncategorized' && item.category === reviewCategory)
-  )).sort((a, b) => a.cents - b.cents || byDate(a, b));
-  byId('review-month').textContent = byId('month').selectedOptions[0]?.textContent ?? '';
+  )).sort((a, b) => Number(b.category === reviewCategory) - Number(a.category === reviewCategory) ||
+    a.cents - b.cents || byDate(a, b));
   const list = byId('review-rows');
   list.replaceChildren();
   for (const item of rows.slice(0, reviewLimit)) {
     const row = transactionRow(item);
     const controls = element('div', undefined, 'transaction-actions');
     const internal = item.kind === 'internal';
+    if (item.category === reviewCategory) controls.append(element('span', 'Needs review', 'review-badge awaiting-category'));
     if (internal || item.possible) controls.append(element('span', internal ? 'Internal transfer' : 'Possible transfer', 'review-badge'));
     if (!internal) {
       const select = element('select', undefined, 'charge-category');
@@ -264,15 +268,14 @@ function render() {
   renderChart();
   const {needsReview, reviewTotal, categorizedTotal} = report;
   byId('review-summary-status').textContent = needsReview.length
-    ? `${needsReview.length} ${needsReview.length === 1 ? 'charge' : 'charges'} · ${amount(reviewTotal)}`
+    ? `${needsReview.length} uncategorized ${needsReview.length === 1 ? 'charge' : 'charges'} · ${amount(reviewTotal)}`
     : 'No charges need categorizing this month.';
   byId('empty').hidden = categorizedTotal > 0;
   byId('empty').textContent = state.lastSync ? 'No categorized spending to show for this month.' : 'Connect ING and run your first sync to see your spending.';
-  byId('transfer-summary').hidden = !currentRecords.length;
-  byId('transferred').textContent = `${amount(report.internalTotal)} in internal transfers excluded`;
+  byId('transferred').textContent = report.internalTotal ? `${amount(report.internalTotal)} in internal transfers excluded.` : '';
   byId('pending-transfers').textContent = report.possibleTotal
     ? `${amount(report.possibleTotal)} in possible transfers still included.` : '';
-  if (byId('review-dialog').open) renderReview();
+  if (!byId('review-panel').hidden) renderReview();
 }
 
 function saveReview(path, index, change) {
@@ -284,7 +287,7 @@ function saveReview(path, index, change) {
     show(result.message, false, 'review-status');
     updateTrend();
   }, 'review-status').then(() => {
-    if (byId('review-dialog').open && document.activeElement === document.body)
+    if (!byId('review-panel').hidden && document.activeElement === document.body)
       (byId('review-rows').querySelector('select, button') ?? byId('close-review')).focus();
   });
 }
@@ -307,7 +310,7 @@ byId('sign-out').addEventListener('click', () => work('Signing out…', async ()
   location.replace('/');
 }));
 byId('authorize').addEventListener('click', () => work('Opening ING approval…', async () => {
-  const {url} = await request('/api/connect', {extendedHistory: byId('extended-history').checked});
+  const {url} = await request('/api/connect', {});
   window.location.assign(url);
 }, 'connect-status'));
 byId('copy-callback').addEventListener('click', async () => {
@@ -327,15 +330,15 @@ byId('all-groups').addEventListener('click', () => {
   [...byId('chart-legend').querySelectorAll('button')].find(button => button.dataset.name === previous)?.focus();
 });
 byId('show-category-rows').addEventListener('click', () => { categoryLimit += pageSize; renderChart(); });
-function openReview(filter) {
-  reviewLimit = pageSize;
-  byId('review-filter').value = filter;
-  show('', false, 'review-status');
-  renderReview();
-  byId('review-dialog').showModal();
+function setReviewOpen(open) {
+  byId('review-panel').hidden = !open;
+  byId('open-review').hidden = open;
+  byId('close-review').hidden = !open;
+  if (open && report) { renderReview(); updateButtons(); }
+  byId(open ? 'close-review' : 'open-review').focus();
 }
-byId('open-categories').addEventListener('click', () => openReview('uncategorized'));
-byId('open-review').addEventListener('click', () => openReview('possible'));
+byId('open-review').addEventListener('click', () => setReviewOpen(true));
+byId('close-review').addEventListener('click', () => setReviewOpen(false));
 byId('review-filter').addEventListener('change', () => { reviewLimit = pageSize; renderReview(); });
 byId('show-review-rows').addEventListener('click', () => { reviewLimit += pageSize; renderReview(); });
 byId('refresh-history').addEventListener('click', () => work('Refreshing recent history from ING…', async () => {
@@ -383,7 +386,7 @@ work('Loading your spending summary…', async () => {
   const approval = new URLSearchParams(location.search).get('approval');
   if (approval) history.replaceState(null, '', '/');
   if (approval === 'history') {
-    show('Requesting available older history from ING…');
+    show('Importing available history from ING…');
     const result = await request('/api/sync', {extendedHistory: true});
     await load();
     show(result.message);

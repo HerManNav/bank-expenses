@@ -27,14 +27,6 @@
     </section>
     <p id="status" class="status" aria-live="polite" role="status"></p>
 
-    <section class="card review-summary" aria-labelledby="review-summary-title">
-      <div>
-        <h2 id="review-summary-title">Needs review</h2>
-        <p id="review-summary-status" aria-live="polite">Loading charges…</p>
-      </div>
-      <button id="open-categories" type="button" class="primary" disabled>Review charges</button>
-    </section>
-
     <div class="workspace">
       <section class="card spending" aria-labelledby="spending-title">
         <header class="section-title">
@@ -62,13 +54,34 @@
           <ul id="category-transactions" class="transaction-list"></ul>
           <button id="show-category-rows" class="subtle" type="button" hidden>Show more transactions</button>
         </section>
-        <div id="transfer-summary" class="transfer-summary" hidden>
-          <div>
-            <strong id="transferred"></strong>
-            <p id="pending-transfers"></p>
+        <section class="charge-review" aria-labelledby="review-title">
+          <header class="review-heading">
+            <div>
+              <h3 id="review-title">Review charges</h3>
+              <p id="review-summary-status" aria-live="polite">Loading charges…</p>
+            </div>
+            <button id="open-review" type="button" class="subtle" aria-controls="review-panel" hidden>Show review</button>
+            <button id="close-review" type="button" class="subtle icon-close" aria-label="Close charge review" aria-controls="review-panel">×</button>
+          </header>
+          <div id="review-panel">
+            <div class="review-controls">
+              <label for="review-filter" class="visually-hidden">Show transactions</label>
+              <select id="review-filter">
+                <option value="all">All charges</option>
+                <option value="uncategorized">Needs review</option>
+                <option value="possible">Possible transfers</option>
+                <option value="internal">Internal transfers</option>
+              </select>
+              <button id="refresh-history" type="button">Refresh recent history</button>
+            </div>
+            <p id="transferred" class="review-note"></p>
+            <p id="pending-transfers" class="review-note"></p>
+            <p id="review-status" class="status" role="status" aria-live="polite"></p>
+            <p id="review-empty" hidden></p>
+            <ul id="review-rows" class="transaction-list"></ul>
+            <button id="show-review-rows" class="subtle" type="button" hidden>Show more transactions</button>
           </div>
-          <button id="open-review" type="button">Review transfers</button>
-        </div>
+        </section>
       </section>
 
       <aside class="card controls" aria-label="Workbook and automation controls">
@@ -100,44 +113,30 @@
           </div>
         </div>
         <ul class="trend-legend" id="trend-legend" aria-label="Category groups"></ul>
-        <p class="trend-note">Uncategorized charges are listed in Needs review. Dashed bars indicate months without imported data.</p>
+        <p class="trend-note">Uncategorized charges appear first in Review charges. Dashed bars indicate months without imported data.</p>
       </div>
     </section>
   </main>
 
   <dialog id="connect-dialog" aria-labelledby="connect-title">
     <h2 id="connect-title">Connect your ING account</h2>
-    <p>Create a Production application in Enable Banking, upload your public certificate, and activate it by linking your personal ING account.</p>
-    <a href="https://enablebanking.com/cp/applications" target="_blank" rel="noopener noreferrer">Open Enable Banking Control Panel</a>
-    <label for="callback" class="field-label">Allowed redirect URL</label>
-    <div class="field-row"><input id="callback" readonly><button id="copy-callback" type="button">Copy</button></div>
-    <p>Review and approve read-only account information access in ING. You’ll return here after approval.</p>
-    <label class="history-option"><input id="extended-history" type="checkbox"> Request up to 12 months of available history</label>
+    <ol class="connect-steps">
+      <li><strong>Open ING approval.</strong> Enable Banking opens the official ING sign-in.</li>
+      <li><strong>Approve read-only access.</strong> Select your personal EUR spending account and confirm in ING.</li>
+      <li><strong>Return to your dashboard.</strong> BankExpenses imports up to 12 months of available transactions. ING may ask for an extra confirmation for older history.</li>
+    </ol>
+    <details class="connection-setup">
+      <summary>Enable Banking setup details</summary>
+      <p>For a new deployment, create an account-information application and link your ING account in Enable Banking.</p>
+      <a href="https://enablebanking.com/cp/applications" target="_blank" rel="noopener noreferrer">Open Enable Banking Control Panel</a>
+      <label for="callback" class="field-label">Allowed redirect URL</label>
+      <div class="field-row"><input id="callback" readonly><button id="copy-callback" type="button">Copy</button></div>
+    </details>
     <p id="connect-status" role="status" aria-live="polite"></p>
     <div class="dialog-actions">
       <button data-close="connect-dialog">Close</button>
       <button id="authorize" class="primary" disabled>Open ING approval</button>
     </div>
-  </dialog>
-
-  <dialog id="review-dialog" class="review-dialog" aria-labelledby="review-title">
-    <h2 id="review-title">Review charges</h2>
-    <p id="review-month"></p>
-    <div class="review-controls">
-      <label for="review-filter" class="visually-hidden">Show transactions</label>
-      <select id="review-filter">
-        <option value="uncategorized">Needs review</option>
-        <option value="all">All charges</option>
-        <option value="possible">Possible transfers</option>
-        <option value="internal">Internal transfers</option>
-      </select>
-      <button id="refresh-history" type="button">Refresh recent history</button>
-    </div>
-    <p id="review-status" class="status" role="status" aria-live="polite"></p>
-    <p id="review-empty" hidden></p>
-    <ul id="review-rows" class="transaction-list"></ul>
-    <button id="show-review-rows" class="subtle" type="button" hidden>Show more transactions</button>
-    <div class="dialog-actions"><button id="close-review" data-close="review-dialog">Done</button></div>
   </dialog>
 </body>
 </html>

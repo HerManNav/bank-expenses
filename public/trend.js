@@ -42,7 +42,12 @@ function scaleStep(maximum) {
   return [1, 2, 2.5, 5, 10].find(value => value * power >= target) * power;
 }
 
-export function renderTrend(view, {points, legend}, onMonth) {
+export function highlightTrendMonth(columns, selectedMonth) {
+  for (const column of columns.querySelectorAll('button[data-month]'))
+    column.setAttribute('aria-pressed', String(!column.disabled && column.dataset.month === selectedMonth));
+}
+
+export function renderTrend(view, {points, legend}, onMonth, selectedMonth) {
   const {period, columns, scale, legendNode, scroller, details} = view;
   const firstRender = columns.childElementCount === 0;
   const scrollLeft = scroller.scrollLeft;
@@ -69,6 +74,7 @@ export function renderTrend(view, {points, legend}, onMonth) {
     const monthName = fullMonth.format(monthDate(month));
     const column = node('button', 'trend-column');
     column.type = 'button';
+    column.dataset.month = month;
     const breakdown = groups?.map(({name, cents}) => `${name} ${amount(cents)}`).join(', ');
     const pending = reviewTotal ? `${amount(reviewTotal)} needs review` : '';
     const label = groups ? [monthName, `${amount(cash)} categorized`, breakdown, pending].filter(Boolean).join(' · ')
@@ -97,7 +103,8 @@ export function renderTrend(view, {points, legend}, onMonth) {
     if (groups) column.addEventListener('click', () => onMonth(month));
     return column;
   }));
-  const latest = points.findLast(point => point.groups);
+  highlightTrendMonth(columns, selectedMonth);
+  const latest = points.find(point => point.month === selectedMonth && point.groups) ?? points.findLast(point => point.groups);
   if (latest) describe(latest);
   else details.textContent = 'No imported data for these months.';
   scroller.scrollLeft = firstRender ? scroller.scrollWidth : scrollLeft;

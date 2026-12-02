@@ -2,6 +2,7 @@
 const merchants = {
   Groceries: {
     Consum: ['consum'],
+    'DayDay Go': ['dayday go', 'day day go', 'daydaygo'],
     BonpreuEsclat: ['bon preu', 'esclat'],
     'bonÀrea': ['bon àrea', 'bonarea'],
     Caprabo: ['caprabo'],
@@ -30,6 +31,7 @@ const merchants = {
   },
   'Dining & cafés': {
     Viena: ['establiments viena'],
+    'Aishang Sushi': ['aishang sushi', 'ai shang sushi'],
     'König': ['könig'],
     UDON: ['udon'],
     'Casa Carmen': ['casa carmen'],
@@ -38,6 +40,7 @@ const merchants = {
     'Bistrot 1954': ['bistrot 1954'],
     'Ben Dita Trumfa': ['ben dita trumfa', 'bendita trumfa'],
   },
+  'Takeaway & delivery': {Pizzamarket: ['pizzamarket', 'pizza market']},
   Bars: {
     'El Rey del Bocata': ['el rey del bocata', 'rey del bocata'],
     'Can Paixano': ['can paixano', 'la xampanyeria'],
@@ -57,6 +60,9 @@ const merchants = {
     'La Taverna del Port': ['la taverna del port'],
     'Botànics Badalona': ['botànics badalona'],
     'Bar Pícnic d’Or': ['pícnic d’or'],
+    'Specialty coffee': ['syra coffee', 'nomad coffee', 'hidden coffee roasters', 'three marks coffee',
+      'slowmov', 'on y va coffee', 'satan s coffee', 'good news coffee', 'goodnews coffee', 'cafes caracas',
+      'satan s coffee corner', 'starbucks', 'forastera coffee', 'news coffee'],
   },
   Bakeries: {
     Turris: ['turris'],
@@ -92,6 +98,28 @@ const merchants = {
   'Gaming subscriptions': {
     'Game Pass': ['xbox game pass', 'pc game pass'], 'PlayStation Plus': ['playstation plus', 'ps plus'],
     'Nintendo Switch Online': ['nintendo switch online'], 'Apple Arcade': ['apple arcade'],
+  },
+  'Gyms & fitness': {
+    'Sharma Climbing': ['sharma climbing', 'sharmaclimbing', 'sharma bcn', 'sharma gavà'],
+    'DiR': ['clubs dir', 'gimnas dir', 'dir diagonal', 'dir tuset', 'dir maragall', 'dir hispa', 'yogaone'],
+    'VivaGym': ['vivagym', 'viva gym'], 'Basic-Fit': ['basic fit', 'basicfit'],
+    'Anytime Fitness': ['anytime fitness'], 'Brooklyn Fitboxing': ['brooklyn fitboxing'],
+    Synergym: ['synergym'], Metropolitan: ['club metropolitan', 'gimnas metropolitan'],
+    Claror: ['claror fitness', 'fundació claror', 'claror sardenya', 'claror cartagena'],
+    'Boulder gyms': ['indoorwall', 'indoor wall', 'flashh boulder', 'bloc district', 'deu dits', '9poble9'],
+    'Fitness chains': ['duet sports', 'duet fit', 'eurofitness', 'fitness park', 'altafit', 'crunch fitness',
+      'trib3', 'accura sport', 'supera fitness'],
+  },
+  'Driving schools': {'Training networks': ['hoy voy', 'hoyvoy', 'racc start', 'autoescuela gala']},
+  'Musical instruments': {
+    'Music stores': ['alfasoni', 'microfusa', 'auvisa', 'fanatic guitars', 'pianos puig', 'corrales pianos',
+      'unión musical', 'thomann', 'gear4music', 'bax music', 'musicopolix'],
+  },
+  'Events, fairs & festivals': {
+    'Festival and fair organizers': ['primavera sound', 'sonar festival', 'sónar barcelona', 'festival cruïlla',
+      'cruïlla barcelona', 'fira barcelona', 'fira de barcelona', 'saló del manga', 'manga barcelona',
+      'mobile world congress', 'barcelona beach festival', 'guitar bcn'],
+    'Ticketing platforms': ['ticketmaster', 'entradas com', 'eventbrite', 'entradium', 'dice fm'],
   },
   'Clothing & footwear': {
     Mango: ['mango'], Desigual: ['desigual'], 'Massimo Dutti': ['massimo dutti'], Munich: ['munich sports'], Zara: ['zara'],

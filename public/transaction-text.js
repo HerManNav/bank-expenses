@@ -1,0 +1,14 @@
+export function normalized(value) {
+  return value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+export function transferLabel(party, description) {
+  return [party, ...description.split(' | ')].some(label => {
+    const text = normalized(label);
+    return /^(?:(?:traspaso|transferencia) (?:intern[oa]|entre (?:mis )?cuentas (?:propias|del mismo titular))\b|traspaso(?: (?:emitido|recibido|entre cuentas))?$|traspaso (?:a|desde) (?:mi |tu |la )?cuenta(?:$| (?:naranja|nomina|ahorro|\d+)\b))/.test(text) ||
+      /^(?:(?:traspas|transferencia) (?:intern[ao]?|entre comptes (?:propis|del mateix titular))\b|traspas(?: (?:emes|rebut|entre comptes))?$|traspas (?:al|del|a|des de) (?:meu |teu |el |un )?compte(?:$| (?:taronja|nomina|d estalvi|\d+)\b))/.test(text);
+  });
+}
+
+export const transferWords = /(?:^| )(?:traspaso|traspas|transferencia|transfer|bizums?)(?: |$)/;
+export const transferCandidate = value => transferWords.test(normalized(value));
