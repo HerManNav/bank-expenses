@@ -269,8 +269,8 @@ export default {
     const read = method === 'GET' || method === 'HEAD';
     try {
       if (path === '/webhooks/resend-receipts') {
-        const status = method === 'POST' ? await receiveResendEmail(request, env) : 405;
-        return new Response(null, {status, headers: security});
+        const {status, detail} = method === 'POST' ? await receiveResendEmail(request, env) : {status: 405};
+        return detail ? text(detail, status) : new Response(null, {status, headers: security});
       }
       if (path.startsWith('/auth/passkey/')) {
         const {status, cookies, body} = await passkey(request, env, path);

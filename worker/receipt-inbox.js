@@ -132,27 +132,32 @@ async function saveIncoming(env, address, mail) {
 
 export async function receiveResendEmail(request, env) {
   const domain = receiptDomain(env);
-  if (!domain) return 404;
+  if (!domain) return {status: 404};
   const event = await verifiedEvent(request, env.RESEND_WEBHOOK_SECRET);
-  if (!event) return 401;
-  if (event.type !== 'email.received' || !emailId.test(event.data?.email_id ?? '')) return 204;
+  if (!event) return {status: 401};
+  if (event.type !== 'email.received' || !emailId.test(event.data?.email_id ?? '')) return {status: 204};
   const id = event.data.email_id;
+  let step = 'prepare a request for';
   try {
-    const response = await fetch(`https://api.resend.com/emails/receiving/${id}?html_format=cid`, {
-      headers: {authorization: `Bearer ${env.RESEND_API_KEY}`}, redirect: 'error', signal: AbortSignal.timeout(6000),
+    const upstream = new Request(`https://api.resend.com/emails/receiving/${id}?html_format=cid`, {
+      headers: {authorization: `Bearer ${env.RESEND_API_KEY}`}, redirect: 'manual', signal: AbortSignal.timeout(6000),
     });
-    if (response.status === 404) return 204;
-    if (!response.ok) return 503;
+    step = 'retrieve';
+    const response = await fetch(upstream);
+    if (response.status === 404) return {status: 204};
+    if (!response.ok) return {status: 503, detail: `Resend receiving API returned HTTP ${response.status}.`};
+    step = 'decode';
     const data = await boundedBody(response, 262_144);
-    if (data === null) return 204;
+    if (data === null) return {status: 204};
     const mail = JSON.parse(data);
     const authentication = mail.authentication;
     const authenticated = authentication?.dmarc === 'pass' || authentication?.dmarc === 'gray' && authentication.dkim === 'pass';
-    if (mail.id !== id || !authenticated) return 204;
+    if (mail.id !== id || !authenticated) return {status: 204};
     const address = receiptRecipient(domain, event.data.to, mail.to, mail.received_for);
-    if (!address) return 204;
+    if (!address) return {status: 204};
     const date = Object.entries(mail.headers ?? {}).find(([name]) => name.toLowerCase() === 'date')?.[1];
+    step = 'store';
     await saveIncoming(env, address, {...mail, date, receivedAt: mail.created_at});
-    return 204;
-  } catch { return 503; }
+    return {status: 204};
+  } catch { return {status: 503, detail: `Receipt processing could not ${step} the message.`}; }
 }

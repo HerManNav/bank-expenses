@@ -122,15 +122,16 @@ test('Resend receipt webhook keeps aliases private and updates existing bank and
 
   const providerId = crypto.randomUUID();
   let fetches = 0;
+  let upstreamRedirect = false;
   let mail = {id: providerId, to: ['original@example.test'], received_for: [address], from: 'PayPal <service@intl.paypal.com>',
     created_at: revision, headers: {date: `${day}T08:00:00Z`, 'Authentication-Results': 'dmarc=pass'},
     authentication: {dmarc: 'fail'}, subject: 'Receipt for your PayPal payment',
     text: 'Payment to: Google\nTransaction ID: T701X619204551222\nTotal paid: EUR 29.99\nItem name: YouTube Premium'};
-  t.mock.method(globalThis, 'fetch', async (url, init) => {
+  t.mock.method(globalThis, 'fetch', async request => {
     fetches++;
-    assert.equal(url, `https://api.resend.com/emails/receiving/${providerId}?html_format=cid`);
-    assert.equal(init.redirect, 'error');
-    return Response.json(mail);
+    assert.equal(request.url, `https://api.resend.com/emails/receiving/${providerId}?html_format=cid`);
+    assert.equal(request.redirect, 'manual');
+    return upstreamRedirect ? Response.redirect('https://other.example.test/', 302) : Response.json(mail);
   });
   const signedKey = await crypto.subtle.importKey('raw', webhookKey, {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']);
   const receive = async ({expired = false, tampered = false} = {}) => {
@@ -145,6 +146,12 @@ test('Resend receipt webhook keeps aliases private and updates existing bank and
   assert.equal((await receive({expired: true})).status, 401);
   assert.equal((await receive({tampered: true})).status, 401);
   assert.equal(fetches, 0);
+  upstreamRedirect = true;
+  const redirectResponse = await receive();
+  assert.equal(redirectResponse.status, 503);
+  assert.match(await redirectResponse.text(), /Resend receiving API returned HTTP 302/);
+  assert.equal(fetches, 1);
+  upstreamRedirect = false;
   assert.equal((await receive()).status, 204);
   assert.equal((await report()).needsReview.length, 2);
   mail.authentication.dmarc = 'pass';
