@@ -35,7 +35,8 @@ export function matchEmailReceipts(entries, receipts, paypalWallet = false) {
     for (const receipt of options) {
       const gap = Math.abs(Date.parse(date) - Date.parse(receipt.date));
       const sameReference = gap <= 604_800_000 && receiptReferences(receipt).some(ref => refs.includes(ref));
-      const sameMerchant = paypalWallet && receipt.source === 'PayPal' && gap <= 86_400_000 && merchants.includes(merchantKey(receipt.merchant));
+      const sameMerchant = paypalWallet && receipt.source === 'PayPal' && !receipt.exactOnly &&
+        gap <= 86_400_000 && merchants.includes(merchantKey(receipt.merchant));
       if (sameReference || sameMerchant) candidates.push({id, receipt, strength: sameReference ? 2 : Number(gap === 0)});
     }
   }

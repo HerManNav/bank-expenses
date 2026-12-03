@@ -128,7 +128,7 @@ export function importedPaypalReceipt(value, now = Date.now()) {
   const merchant = display(value.merchant);
   if (!reference || !merchant) return null;
   return {source: 'PayPal', reference, merchant, date: value.date, cents: value.cents, item: display(value.item),
-    ...(orderReference && orderReference !== reference ? {orderReference} : {})};
+    ...(orderReference && orderReference !== reference ? {orderReference} : {}), ...(value.exactOnly === true ? {exactOnly: true} : {})};
 }
 
 function structuredReceipt(mail, now) {

@@ -2,7 +2,8 @@ import { readdir, readFile, writeFile } from 'node:fs/promises';
 
 const files = ['index.html', 'privacy.html', 'signin.html', 'signin.js', 'app.js', 'spending.js', 'merchant-catalog.js', 'service-catalog.js',
   'categories.js', 'transaction-text.js', 'merchant-directory.js', 'merchant-directory-data.js',
-  'chart.js', 'chart-palette.js', 'trend.js', 'excel.js', 'excel-template.js', 'receipt-content.js', 'receipt-history.js', 'styles.css'];
+  'chart.js', 'chart-palette.js', 'trend.js', 'excel.js', 'excel-template.js', 'receipt-content.js',
+  'gmail-connect.html', 'gmail-connect.js', 'gmail-history.js', 'styles.css'];
 const types = {html: 'text/html', js: 'text/javascript', css: 'text/css'};
 const resources = await Promise.all(files.map(async file => [
   file === 'index.html' ? '/' : `/${file}`,

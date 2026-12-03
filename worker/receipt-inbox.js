@@ -6,6 +6,7 @@ import { receiptReferences } from './receipt-matches.js';
 
 const inboxKey = 'receipt-inbox';
 const receiptPrefix = 'purchase-receipts:';
+const gmailHistoryKey = 'gmail-receipt-history';
 const encoder = new TextEncoder();
 const emailId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const routeName = async address => `receipt-route:${await digest(address)}`;
@@ -65,11 +66,13 @@ function saveReceipt(records, receipt, verified = false) {
   }
   const [saved] = matches;
   if (saved.merchant !== receipt.merchant || saved.cents !== receipt.cents || saved.date !== receipt.date) return false;
-  const item = verified && saved.imported ? receipt.item || saved.item : saved.item || receipt.item;
+  const canAddItem = !receipt.exactOnly || saved.exactOnly;
+  const item = !canAddItem ? saved.item : verified && saved.imported ? receipt.item || saved.item : saved.item || receipt.item;
   const orderReference = [saved.orderReference, receipt.orderReference, receipt.reference]
     .find(ref => ref && ref !== saved.reference);
   const updated = {...saved, item, ...(orderReference ? {orderReference} : {})};
   if (verified) delete updated.imported;
+  if (verified || receipt.imported && !receipt.exactOnly) delete updated.exactOnly;
   if (JSON.stringify(updated) === JSON.stringify(saved)) return false;
   records[records.indexOf(saved)] = updated;
   return true;
@@ -77,7 +80,7 @@ function saveReceipt(records, receipt, verified = false) {
 
 export function importPurchaseReceipts(env, primary, input) {
   if (!Array.isArray(input) || !input.length || input.length > 250)
-    throw new AppError('Choose up to 250 purchase receipts at a time.');
+    throw new AppError('Gmail returned too many receipts in a single batch.');
   const receipts = input.map(value => importedPaypalReceipt(value));
   if (receipts.some(receipt => !receipt)) throw new AppError('Some receipt details were invalid. No receipts were saved.');
   return primary.lease(async () => {
@@ -93,6 +96,30 @@ export function importPurchaseReceipts(env, primary, input) {
     }
     if (writes.length) await env.DB.batch(writes);
     return {imported};
+  });
+}
+
+export function gmailClientId(env) {
+  return /^\d{6,24}-[a-z0-9-]{8,100}\.apps\.googleusercontent\.com$/.test(env.GMAIL_OAUTH_CLIENT_ID ?? '')
+    ? env.GMAIL_OAUTH_CLIENT_ID : null;
+}
+
+export async function gmailHistoryStatus(env, primary) {
+  const clientId = gmailClientId(env);
+  return {clientId, state: clientId ? await primary.read(gmailHistoryKey, null) : null};
+}
+
+export function finishGmailHistory(primary, input) {
+  const completed = input?.action === 'complete';
+  if (!completed && input?.action !== 'skip') throw new AppError('Choose whether to import Gmail receipts.');
+  const count = key => Number.isSafeInteger(input[key]) && input[key] >= 0 && input[key] <= 100_000;
+  if (completed && (!count('matched') || !count('oversized'))) throw new AppError('Gmail returned an invalid receipt count.');
+  return primary.lease(async () => {
+    const previous = await primary.read(gmailHistoryKey);
+    if (previous?.status === 'complete') return previous;
+    const result = completed ? {status: 'complete', matched: input.matched, oversized: input.oversized} : {status: 'skipped'};
+    await primary.write(gmailHistoryKey, result);
+    return result;
   });
 }
 

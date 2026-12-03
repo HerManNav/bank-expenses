@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Connect Gmail · BankExpenses</title><link rel="stylesheet" href="/styles.css"></head>
+<body><main class="card">
+  <h1>Find older PayPal receipts</h1>
+  <p>Approve read-only Gmail access to automatically find PayPal purchase receipts from the past 12 months. Your browser searches for PayPal receipts and sends only the purchase details needed to match your charges.</p>
+  <p id="gmail-status" role="status" aria-live="polite">Preparing Gmail connection…</p>
+  <div class="dialog-actions">
+    <button id="gmail-skip" type="button">Sync without Gmail</button>
+    <button id="gmail-authorize" type="button" class="primary" disabled>Continue with Gmail</button>
+  </div>
+  <p><a href="/privacy.html">Privacy and personal use</a></p>
+</main><script type="module" src="/gmail-connect.js"></script></body>
+</html>

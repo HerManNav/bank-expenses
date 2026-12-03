@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createHash, generateKeyPairSync, sign, verify, X509Certificate } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import PostalMime from 'postal-mime';
+import { decodeWords } from 'postal-mime';
 import Worker from '../worker/index.js';
 import { lease, readVault, seal, unseal, vaultKey, writeVault } from '../worker/vault.js';
 import { collect, importWindow, madrid, sync } from '../worker/sync.js';
@@ -17,7 +17,7 @@ import { banking } from '../worker/banking.js';
 import { listWorkspaces } from '../worker/workspace.js';
 import { parseReceiptMail } from '../public/receipt-content.js';
 import { matchEmailReceipts } from '../worker/receipt-matches.js';
-import { collectPaypalReceiptHistory } from '../public/receipt-history.js';
+import { gmailScope, importGmailHistory } from '../public/gmail-history.js';
 
 const origin = 'https://bank-expenses.test';
 const hash = value => createHash('sha256').update(value).digest();
@@ -83,26 +83,48 @@ test('forwarded receipt formats extract only purchase fields and leave ambiguous
   assert.equal(matchEmailReceipts([...archive, ...nextDay], [receipt], true).size, 0);
 });
 
-test('historical Gmail files disclose only recognized PayPal purchase fields', async () => {
-  const envelope = 'From synthetic@example.test Thu Sep 24 11:00:00 +0000 2026\r\n';
-  const mail = [
-    'From: PayPal <servicio@paypal.es>', 'To: Private <private@example.test>',
-    'Subject: Recibo de su pago a Google', 'Date: Thu, 24 Sep 2026 11:00:00 +0000',
-    'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: quoted-printable', '',
-    'Ha pagado 29,99 =E2=82=AC EUR a Google', 'Vendedor: Google', 'Id. de pedido: GPA.3333-1234-5678-98765',
-    'Id. de transacci=C3=B3n: A1122334455667788', 'Descripci=C3=B3n: YouTube Premium',
-    'Private content unrelated to the purchase.', '',
-  ].join('\r\n');
-  const irrelevant = mail.replace('servicio@paypal.es', 'other@example.test');
-  const credit = mail.replace('Recibo de su pago a Google', 'Reembolso del pago');
-  const archive = new File([envelope, mail, '\r\n', envelope, irrelevant, '\r\n', envelope, credit, '\r\n', envelope, mail], 'Receipts.mbox');
-  const {receipts, scanned} = await collectPaypalReceiptHistory([archive], raw => PostalMime.parse(raw), Date.parse('2026-10-01'));
-  assert.equal(scanned, 4);
-  assert.deepEqual(receipts, [{source: 'PayPal', merchant: 'Google', date: '2026-09-24', cents: 2999,
-    reference: 'A1122334455667788', orderReference: 'GPA.3333-1234-5678-98765', item: 'YouTube Premium'}]);
-  assert.deepEqual((await collectPaypalReceiptHistory([new File([mail], 'one.eml')], raw => PostalMime.parse(raw),
-    Date.parse('2026-10-01'))).receipts, receipts);
-  await assert.rejects(collectPaypalReceiptHistory([new File([mail], 'raw.zip')], raw => PostalMime.parse(raw)), /Choose EML or MBOX/);
+test('Gmail history searches pages once and saves only matching PayPal purchase fields', async () => {
+  assert.equal(gmailScope, 'https://www.googleapis.com/auth/gmail.readonly');
+  const now = Date.parse('2026-10-01');
+  const body = 'Ha pagado 29,99 € EUR a Google\nVendedor: Google\nId. de pedido: GPA.3333-1234-5678-98765\n' +
+    'Id. de transacción: A1122334455667788\nDescripción: YouTube Premium\nPrivate content unrelated to the purchase.';
+  const part = text => ({mimeType: 'text/plain', body: {data: Buffer.from(text).toString('base64url')}});
+  const message = (from, subject, verified) => ({internalDate: String(Date.parse('2026-09-24T11:00:00Z')), payload: {
+    mimeType: 'multipart/mixed', headers: [{name: 'From', value: from}, {name: 'Subject', value: subject},
+      {name: 'Authentication-Results', value: `mx.google.com; dmarc=${verified ? 'pass' : 'fail'} header.from=paypal.es`}],
+    parts: [{...part('Wrong item'), filename: 'attachment.txt'}, part(body)],
+  }});
+  const calls = [];
+  const saved = [];
+  const fetcher = async (url, options) => {
+    assert.equal(url.origin, 'https://gmail.googleapis.com');
+    assert.equal(options.headers.Authorization, 'Bearer synthetic-token');
+    assert.equal(options.credentials, 'omit');
+    assert.equal(options.redirect, 'error');
+    const id = url.pathname.split('/').at(-1);
+    calls.push(id);
+    if (id === 'messages') {
+      assert.match(url.searchParams.get('q'), new RegExp(`after:${Date.parse('2025-10-01') / 1000}`));
+      assert.match(url.searchParams.get('q'), /from:servicio@paypal\.es/);
+      assert.match(url.searchParams.get('q'), /subject:"Recibo de su pago"/);
+      return Response.json(url.searchParams.get('pageToken') ? {messages: [{id: 'good'}, {id: 'unverified'}]} :
+        {messages: [{id: 'good'}, {id: 'refund'}, {id: 'unrelated'}], nextPageToken: 'next'});
+    }
+    assert.equal(url.searchParams.get('format'), 'full');
+    return Response.json(message(id === 'unrelated' ? 'other@example.test' : 'PayPal <servicio@paypal.es>',
+      id === 'refund' ? 'Reembolso del pago' : '=?UTF-8?Q?Recibo_de_su_pago_a_Google?=', id !== 'unverified'));
+  };
+  const result = await importGmailHistory('synthetic-token', decodeWords, receipts => saved.push(...receipts), {now, fetcher});
+  assert.deepEqual(calls, ['messages', 'good', 'refund', 'unrelated', 'messages', 'unverified']);
+  assert.deepEqual(result, {matched: 2, oversized: 0});
+  const receipt = {source: 'PayPal', merchant: 'Google', date: '2026-09-24', cents: 2999,
+    reference: 'A1122334455667788', orderReference: 'GPA.3333-1234-5678-98765', item: 'YouTube Premium'};
+  assert.deepEqual(saved, [receipt, {...receipt, exactOnly: true}]);
+  const opaque = [['ref:wallet-no-shared-id', ['2026-09-24', -2999, 'Google', 'General Payment']]];
+  assert.equal(matchEmailReceipts(opaque, [saved[1]], true).size, 0);
+  assert.equal(matchEmailReceipts([[`ref:${receipt.reference}`, opaque[0][1]]], [saved[1]], true).size, 1);
+  await assert.rejects(importGmailHistory('synthetic-token', decodeWords, assert.fail, {now,
+    fetcher: async () => new Response(null, {status: 401})}), /Gmail access expired/);
 });
 
 test('Resend receipt webhook keeps aliases private and updates existing bank and wallet charges once', async t => {
@@ -111,6 +133,7 @@ test('Resend receipt webhook keeps aliases private and updates existing bank and
   env.RESEND_API_KEY = 're_synthetic';
   env.RESEND_WEBHOOK_SECRET = `whsec_${webhookKey.toBase64()}`;
   env.RESEND_RECEIPT_DOMAIN = 'fixtures.resend.app';
+  env.GMAIL_OAUTH_CLIENT_ID = '1234567890-synthetic.apps.googleusercontent.com';
   const ownerSession = token();
   const guestSession = token();
   const guest = crypto.randomUUID();
@@ -221,11 +244,25 @@ test('Resend receipt webhook keeps aliases private and updates existing bank and
   assert.equal((await oldReport()).needsReview.length, 2);
   const item = {source: 'PayPal', reference: 'T701X619204551222', orderReference: 'GPA.3333-1234-5678-98765',
     date: olderDay, cents: 999, merchant: 'Google', item: 'YouTube Premium'};
-  assert.equal((await request('/api/receipt-history', [item], null)).status, 403);
-  assert.equal((await request('/api/receipt-history', [item, {...item, cents: 0}])).status, 400);
+  assert.equal((await request('/api/gmail-history', {action: 'save', receipts: [item]}, null)).status, 403);
+  assert.equal((await request('/api/gmail-history', {action: 'save', receipts: [item]}, guestSession)).status, 403);
+  assert.equal((await request('/api/gmail-history', {action: 'save', receipts: [item, {...item, cents: 0}]})).status, 400);
   assert.equal((await oldReport()).needsReview.length, 2);
-  assert.deepEqual(await (await request('/api/receipt-history', [item])).json(), {imported: 1});
-  assert.deepEqual(await (await request('/api/receipt-history', [item])).json(), {imported: 0});
+  const gmailUrl = '/api/gmail-history';
+  assert.deepEqual((await (await request('/api/sync-targets')).json()).gmailHistory, {status: 'available'});
+  assert.equal((await request('/gmail-connect.html', undefined, null)).status, 403);
+  assert.doesNotMatch((await request('/')).headers.get('content-security-policy'), /google/);
+  assert.match((await request('/gmail-connect.html')).headers.get('content-security-policy'), /https:\/\/gmail\.googleapis\.com/);
+  assert.equal((await (await request(gmailUrl)).json()).clientId, env.GMAIL_OAUTH_CLIENT_ID);
+  assert.deepEqual(await (await request(gmailUrl, {action: 'skip'})).json(), {status: 'skipped'});
+  assert.deepEqual((await (await request('/api/sync-targets')).json()).gmailHistory, {status: 'skipped'});
+  assert.deepEqual(await (await request(gmailUrl, {action: 'save', receipts: [item]})).json(), {imported: 1});
+  assert.deepEqual(await (await request(gmailUrl, {action: 'save', receipts: [item]})).json(), {imported: 0});
+  const state = {status: 'complete', matched: 1, oversized: 0};
+  assert.deepEqual(await (await request(gmailUrl, {action: 'complete', matched: 1, oversized: 0})).json(), state);
+  assert.deepEqual(await (await request(gmailUrl, {action: 'skip'})).json(), state);
+  assert.deepEqual((await (await request('/api/sync-targets')).json()).gmailHistory, state);
+  assert.deepEqual(await (await request(gmailUrl, undefined, guestSession)).json(), {clientId: null, state: null});
   const refreshed = await oldReport();
   assert.equal(refreshed.needsReview.length, 1);
   assert.equal(refreshed.transactions.length, 2);

@@ -43,7 +43,6 @@ let trendVisible = false;
 let trendGeneration = 0;
 let trendData;
 let bankAssignment;
-let receiptHistory = [];
 const selectedLeaf = () => chartView.selectedCategory ?? chartView.category;
 
 function show(message, error = false, target = 'status') {
@@ -85,8 +84,6 @@ function updateButtons() {
   byId('choose-other-bank').disabled = busy;
   byId('copy-callback').disabled = !state;
   for (const id of ['receipt-enable', 'receipt-copy', 'receipt-check', 'receipt-disable']) byId(id).disabled = busy;
-  byId('receipt-history-file').disabled = busy;
-  byId('receipt-history-save').disabled = busy || !receiptHistory.length;
   byId('month').disabled = busy || !state?.months.length;
   byId('trend-hide-excluded').disabled = busy;
   for (const control of byId('review-rows').querySelectorAll('button, select')) {
@@ -895,35 +892,23 @@ async function checkReceipts() {
   catch (error) { show(error.message, true, 'receipt-status'); }
 }
 
-byId('receipt-setup').addEventListener('toggle', event => { if (event.currentTarget.open) checkReceipts(); });
+function gmailSetupUrl(id = workspaceId) {
+  const url = new URL('/gmail-connect.html', location.origin);
+  if (id) url.searchParams.set('workspace', id);
+  if (chartView.month) url.searchParams.set('month', chartView.month);
+  return url;
+}
+
+byId('receipt-setup').addEventListener('toggle', event => {
+  if (!event.currentTarget.open) return;
+  checkReceipts();
+  request('/api/gmail-history', undefined, '').then(({clientId, state: historyState, workspace}) => {
+    byId('gmail-history-option').hidden = !clientId || historyState?.status === 'complete';
+    byId('gmail-history-link').href = gmailSetupUrl(state.bank ? workspaceId : workspace).href;
+  }).catch(() => { byId('gmail-history-option').hidden = true; });
+});
 byId('receipt-check').addEventListener('click', checkReceipts);
 byId('receipt-copy').addEventListener('click', () => copyField('receipt-address', 'receipt-status', 'Receipt address'));
-byId('receipt-history-file').addEventListener('change', event => {
-  receiptHistory = [];
-  const files = [...event.currentTarget.files];
-  if (!files.length) { updateButtons(); show('', false, 'receipt-history-status'); return; }
-  work('Reading receipt files in your browser…', async () => {
-    const [{collectPaypalReceiptHistory}, {default: PostalMime}] = await Promise.all([
-      import('./receipt-history.js'), import('./mail-parser/postal-mime.js'),
-    ]);
-    const {receipts, scanned} = await collectPaypalReceiptHistory(files, message => PostalMime.parse(message,
-      {maxNestingDepth: 12, maxHeadersSize: 32_768, maxRfc822NestingDepth: 0}));
-    receiptHistory = receipts;
-    const names = receipts.filter(receipt => receipt.item).length;
-    const dates = receipts.map(receipt => receipt.date).sort();
-    const period = receipts.length ? ` · ${dates[0]} to ${dates.at(-1)}` : '';
-    show(`${receipts.length} PayPal receipts found in ${scanned} emails · ${names} with item details${period}.`,
-      false, 'receipt-history-status');
-  }, 'receipt-history-status');
-});
-byId('receipt-history-save').addEventListener('click', () => work('Saving receipt details…', async () => {
-  const {imported} = await request('/api/receipt-history', receiptHistory, '');
-  receiptHistory = [];
-  byId('receipt-history-file').value = '';
-  await load();
-  show(imported ? `${imported} receipt details saved. Use Sync now to refresh your bank and PayPal activity.` :
-    'These receipt details are already available for matching.', false, 'receipt-history-status');
-}, 'receipt-history-status'));
 for (const [id, enabled] of [['receipt-enable', true], ['receipt-disable', false]]) {
   byId(id).addEventListener('click', () => work('Updating the receipt address…', async () => {
     renderReceiptInbox(await request('/api/receipt-inbox', {enabled}, ''));
@@ -979,6 +964,13 @@ byId('save-bank-assignments').addEventListener('click', () => work('Saving accou
     catch { failed = true; }
   }
   const destination = assigned.some(slot => slot.id === workspaceId) ? workspaceId : assigned[0].id;
+  if (!failed && isPaypalBank(bankAssignment.bank)) {
+    const gmail = await request('/api/gmail-history', undefined, '').catch(() => null);
+    if (gmail?.clientId && !gmail.state) {
+      location.replace(gmailSetupUrl(destination).href);
+      return;
+    }
+  }
   location.replace(workspaceLocation(destination, failed ? 'assigned-partial' : 'assigned'));
 }, 'bank-assignment-status'));
 byId('month').addEventListener('change', event => {
@@ -1107,15 +1099,19 @@ async function showPaypalSyncResults(targets) {
   results.hidden = !entries.length;
 }
 
-async function syncFromBank({extendedHistory = false, includePaypal = false} = {}) {
+async function syncFromBank({extendedHistory = false, includePaypal = false, resumeGmail = false} = {}) {
   const button = byId('sync');
   button.textContent = 'Syncing…';
   button.setAttribute('aria-busy', 'true');
   byId('paypal-sync-results').hidden = true;
   try {
-    const targets = includePaypal ? (await request('/api/sync-targets')).targets :
-      [{id: workspaceId, bank: state.bank, extendedHistory}];
+    const {targets, gmailHistory} = includePaypal ? await request('/api/sync-targets') :
+      {targets: [{id: workspaceId, bank: state.bank, extendedHistory}]};
     if (!targets.length) throw new Error('Connect an account before syncing.');
+    if (!resumeGmail && gmailHistory?.status === 'available') {
+      location.assign(gmailSetupUrl().href);
+      return;
+    }
     const notices = [];
     const month = chartView.month;
     let historyMessage;
@@ -1142,7 +1138,11 @@ async function syncFromBank({extendedHistory = false, includePaypal = false} = {
       button.textContent = 'Refreshing PayPal matches…';
     await paypalBreakdown?.pending;
     if (includePaypal) await showPaypalSyncResults(targets);
-    if (notices.length) show(notices.join(' '), true);
+    if (resumeGmail && gmailHistory?.status === 'complete') {
+      notices.unshift(`${gmailHistory.matched} PayPal receipts found in Gmail.${gmailHistory.oversized ?
+        ` ${gmailHistory.oversized} messages exceeded the size limit.` : ''}`);
+      show(notices.join(' '), notices.length > 1 || gmailHistory.oversized > 0);
+    } else if (notices.length) show(notices.join(' '), true);
     else if (historyMessage) show(historyMessage);
   } finally {
     button.textContent = 'Sync now';
@@ -1188,14 +1188,19 @@ work('', async () => {
   const query = new URLSearchParams(location.search);
   const approval = query.get('approval');
   const paypalMonth = query.get('paypal') ?? '';
-  const view = approval ? defaultView : /^\d{4}-(0[1-9]|1[0-2])$/.test(paypalMonth)
-    ? {...defaultView, month: paypalMonth}
+  const resumeGmail = query.get('gmailSync') === '1';
+  const requestedMonth = resumeGmail ? query.get('month') ?? '' : paypalMonth;
+  if (resumeGmail) history.replaceState(history.state, '', workspaceLocation());
+  const view = approval ? defaultView : /^\d{4}-(0[1-9]|1[0-2])$/.test(requestedMonth)
+    ? {...defaultView, month: requestedMonth}
     : restoreChartView(history.state?.spending);
   await load(view);
   saveChartView(true);
   if (!approval && paypalMonth === chartView.month && !byId('open-paypal-review').hidden) openReview('paypal');
-  if (approval === 'history') {
-    await syncFromBank({extendedHistory: true});
+  if (resumeGmail) {
+    await syncFromBank({includePaypal: true, resumeGmail});
+  } else if (approval === 'history') {
+    await syncFromBank({extendedHistory: true, includePaypal: isPaypalBank(state.bank)});
   } else if (approval === 'assign-bank') {
     const {assignment} = await request('/api/bank-assignments');
     if (assignment) showBankAssignment(assignment);

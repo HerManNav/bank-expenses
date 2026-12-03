@@ -9,7 +9,7 @@ import { categoryRule } from '../public/categories.js';
 import { isPaypalBank } from '../public/transaction-text.js';
 import { reportRows, reviewCategory, reviewTransfer } from './transfers.js';
 import { attachPaypalPurchases, paypalBreakdown, paypalMonthlyRules, paypalWalletReceipts, reviewPaypal } from './paypal.js';
-import { importPurchaseReceipts, readPurchaseReceipts, receiptInbox, receiveResendEmail, setReceiptInbox } from './receipt-inbox.js';
+import { finishGmailHistory, gmailClientId, gmailHistoryStatus, importPurchaseReceipts, readPurchaseReceipts, receiptInbox, receiveResendEmail, setReceiptInbox } from './receipt-inbox.js';
 import { matchEmailReceipts } from './receipt-matches.js';
 import { assets } from './assets.generated.js';
 
@@ -20,10 +20,19 @@ const security = {
 const json = (body, status = 200) => Response.json(body, {status, headers: security});
 const text = (body, status) => new Response(body, {status, headers: {...security, 'content-type': 'text/plain; charset=utf-8'}});
 const jump = path => new Response(null, {status: 303, headers: {...security, location: path}});
+const gmailPageHeaders = {
+  'cross-origin-opener-policy': 'same-origin-allow-popups',
+  'referrer-policy': 'strict-origin-when-cross-origin',
+  'content-security-policy': security['content-security-policy']
+    .replace("script-src 'self'", "script-src 'self' https://accounts.google.com/gsi/client")
+    .replace("style-src 'self'", "style-src 'self' https://accounts.google.com/gsi/style")
+    .replace("connect-src 'self'", "connect-src 'self' https://accounts.google.com/gsi/ https://gmail.googleapis.com") +
+    '; frame-src https://accounts.google.com/gsi/',
+};
 
-function page(asset, method, content = asset[1]) {
+function page(asset, method, content = asset[1], headers = {}) {
   return new Response(method === 'HEAD' ? null : content, {
-    headers: {...security, 'content-type': `${asset[0]}; charset=utf-8`},
+    headers: {...security, ...headers, 'content-type': `${asset[0]}; charset=utf-8`},
   });
 }
 
@@ -104,8 +113,16 @@ async function api(request, env, url, userId) {
     if (typeof input?.enabled !== 'boolean') throw new AppError('Choose whether to receive purchase receipts.');
     return json(await setReceiptInbox(env, primary, userId, input.enabled));
   }
-  if (url.pathname === '/api/receipt-history' && method === 'POST')
-    return json(await importPurchaseReceipts(env, primary, await limitedJson(request, 256_000)));
+  if (url.pathname === '/api/gmail-history') {
+    const configured = gmailClientId(env);
+    const connectedPaypal = configured && (await assignmentWorkspaces(env, primary, userId))
+      .find(slot => slot.connection?.uid && isPaypalBank(slot.connection.bank));
+    if (!connectedPaypal) return method === 'GET' ? json({clientId: null, state: null}) : text('Access required.', 403);
+    if (method === 'GET') return json({...await gmailHistoryStatus(env, primary), workspace: connectedPaypal.id});
+    const input = await limitedJson(request, 256_000);
+    if (input?.action === 'save') return json(await importPurchaseReceipts(env, primary, input.receipts));
+    return json(await finishGmailHistory(primary, input));
+  }
   if (path.startsWith('/auth/')) {
     if (path !== primary.callbackPath || method !== 'GET') return text('Access required.', 403);
     const state = url.searchParams.get('state') ?? '';
@@ -225,9 +242,11 @@ async function api(request, env, url, userId) {
     if (!current?.connection?.uid) return json({targets: []});
     const currentIsWallet = isPaypalBank(current.connection.bank);
     const related = accounts.filter(account => account.connection?.uid && isPaypalBank(account.connection.bank) !== currentIsWallet);
+    const gmail = currentIsWallet || related.some(account => isPaypalBank(account.connection.bank))
+      ? await gmailHistoryStatus(env, primary) : null;
     return json({targets: [current, ...related].map(({id, name, history, connection}) => ({
       id, name, bank: connection.bank ?? 'ING', extendedHistory: !history && connection.extendedHistory === true,
-    }))});
+    })), ...(gmail?.clientId ? {gmailHistory: gmail.state ?? {status: 'available'}} : {})});
   }
   if (path === '/api/sync' && method === 'POST') {
     const input = request.body ? await limitedJson(request, 512) : {};
@@ -299,6 +318,7 @@ export default {
         } catch { return jump('/'); }
       }
       const asset = assets.get(path);
+      if (path === '/gmail-connect.html') return gmailClientId(env) ? page(asset, method, asset[1], gmailPageHeaders) : text('Not found.', 404);
       return asset && path !== '/signin.html' ? page(asset, method) : text('Not found.', 404);
     } catch (error) {
       if (url.pathname === '/auth/callback' || url.pathname.startsWith('/auth/bank/')) return jump('/?approval=retry');
