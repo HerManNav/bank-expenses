@@ -33,6 +33,7 @@ const hospitalityContext = /\b(?:restaurants?|restaurantes?|bar|cafes?|cafeteria
 // Some statements join the station name directly to the abbreviation.
 const stationAbbreviation = /(?<![\p{L}\p{N}.])e\.\s*s(?:\.(?![\p{L}\p{N}](?:\.|$))|(?![\p{L}\p{N}.]))/iu;
 const stationWords = /\b(?:estacion|estacio|estac|est) ?(?:(?:de|del) ?)?(?:serv(?:icios?|eis?)?|srv)(?= |$)/;
+const repsolStation = /\b(?:repsol cred|cred repsol)\b/;
 const genericFood = /\b(?:food|foods|comida|alimentacio|alimentacion|queviures)\b/;
 const charterTravel = /\b(?:vuelo|voli?|flight|boat|yacht|jet|aereo|bus) charter\b|\bcharter (?:vuelo|voli?|flight|boat|yacht|jet|aereo|bus)\b/;
 const insurerNameOnly = /^(?:(?:recibo|rebut|cargo) (?:de )?)?(?:zurich|reale|pelayo|ocaso|sanitas|santa ?lucia|mgs|amv|imq)(?: (?:es|\d{3,}))*$/;
@@ -128,9 +129,10 @@ function classifyTransaction([date, cents, party, description, evidence], index)
   const fields = [party, ...description.split(' | ')].map(normalized);
   const text = fields.filter(Boolean).join(' ');
   const bordered = ` ${fields.join(' | ')} `;
-  const fuelStation = stationAbbreviation.test(label) || stationWords.test(text);
-  const standaloneInsurer = fields.some(part => insurerNameOnly.test(part));
   const hasTerm = term => bordered.includes(` ${term} `);
+  const fuelStation = stationAbbreviation.test(label) || stationWords.test(text) ||
+    (repsolStation.test(text) && !charging.terms.some(hasTerm));
+  const standaloneInsurer = fields.some(part => insurerNameOnly.test(part));
   const eligible = (rule, term) => {
     if (rule.category === 'Groceries') {
       if (bonpreuServices.test(text) || (term === 'charter' && charterTravel.test(text))) return false;
@@ -189,7 +191,7 @@ function classifyTransaction([date, cents, party, description, evidence], index)
       const phrases = descriptivePhrases.filter(phrase => label.includes(phrase));
       return phrases.length > 0 && !phrases.some(phrase => merchant !== phrase && merchant.includes(phrase));
     } : undefined;
-    merchant = categoryRule(findMerchantCategory(party, description, {ignoreName, allowShortNames: inferred === undefined}));
+    merchant = categoryRule(findMerchantCategory(party, description, {ignoreName}));
     inferred = merchant ?? inferred ?? (genericFood.test(text) ? otherFoodRule : undefined);
   }
   if (!possible && cents < 0 && !manual && !merchant && inferred?.category === 'Rent' && propertyListing.test(text)) {

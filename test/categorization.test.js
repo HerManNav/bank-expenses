@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DEFAULT_RULES, summarize } from '../public/spending.js';
 import { findMerchantCategory } from '../public/merchant-directory.js';
-import { directoryData } from '../public/merchant-directory-data.js';
+import { directoryData, localityData } from '../public/merchant-directory-data.js';
 
 const date = '2026-03-19';
 const purchase = (party, description = '', evidence) => [date, -675, party, description, evidence];
@@ -84,6 +84,8 @@ test('every spending category has equivalent Spanish and Catalan statement fixtu
     ['Gaming subscriptions', 'Suscripción de videojuegos', 'Subscripció de videojocs'],
     ['Video games', 'Compra de videojuegos', 'Compra de videojocs'],
     ['Recreation & games', 'Salón recreativo', 'Saló recreatiu'],
+    ['Museums & galleries', 'Entrada museo', 'Entrada museu'],
+    ['Associations & charities', 'Donativo solidario', 'Donatiu solidari'],
     ['Flowers & gifts', 'Flores y regalos', 'Flors i regals'],
     ['Veterinary care', 'Clínica veterinaria', 'Clínica veterinària'],
     ['Home services', 'Servicio de fontanería', 'Servei de lampisteria'],
@@ -186,6 +188,132 @@ test('catalog matches in both bank text fields work at any position and keep wor
   for (const [index, [party, description, category]] of expected.entries()) {
     assert.equal(transactions[index].category, category, `${party} / ${description}`);
   }
+});
+
+test('real place names can follow a merchant without becoming a competing merchant', () => {
+  for (const name of ['vilanova de prades', 'santa coloma de gramenet', 'rodellar', 'ciempozuelos', 'begues'])
+    assert.ok(localityData.includes(name), name);
+  assert.ok(localityData.length >= 50_000);
+  const cases = [
+    ['CA LA MONTSERRAT VILANOVA DE PES', '', 'Bars & cafés'],
+    ['PRODUCTOS RALPE SL SANTA COLOMA ES', '', 'Home & DIY'],
+    ['CÀRREC 5282', 'PRODUCTOS RALPE S.L. SANTA COLOMA DE GRAMENET ES', 'Home & DIY'],
+    ['BODYLAB FITNESS BARCELONA ES', '', 'Gyms & fitness'],
+    ['NOSTRE PA BARCELONA ES', '', 'Bakeries'],
+    ['AUCAT ENT AC CUBELLESBARCELONA ES', '', 'Parking & tolls'],
+    ['ZONA F CRTA COLLBLANC 97 HOSPITALET DEES', '', 'Driving schools'],
+    ['SERV.TURISTICOS RODELLAR BARBASTRO ES', '', 'Stays & accommodation'],
+    ['ESTACIO ESQUI PORT DEL COLA COMA I LA ES', '', 'Recreation & games'],
+    ['COMPRA / INSTANTGAMING ES', '', 'Video games'],
+    ['360IMPRIMIR ES', '', 'Books & stationery'],
+    ['L HOSPITALET COLLBLANC CIEMPOZUELOS ES', '', 'Needs review'],
+    ['OP 4562 - SANTA COLOMA ES', '', 'Needs review'],
+    ['ADMINISTRACIÓ 4562', 'VILANOVA DE PES', 'Needs review'],
+    ['FULE BARCELONA ES', '', 'Needs review'],
+    ['BUDHAS BARCELONA ES', '', 'Needs review'],
+    ['MONTSENY SUR TORREJON ES', '', 'Needs review'],
+    ['OP 5282 · UGARIT · AUMON · SANTA COLOMA ES', '', 'Needs review'],
+    ['Traspaso emitido a otra cuenta', 'PRODUCTOS RALPE SL SANTA COLOMA ES', 'Needs review'],
+  ];
+  const {transactions} = summarize(cases.map(([party, note]) => purchase(party, note)));
+  cases.forEach(([party, note, category], index) =>
+    assert.equal(transactions[index].category, category, `${party} / ${note}`));
+});
+
+test('seeded synthetic statements recover truncated names from public business records', t => {
+  let seed = 0x7d45870a;
+  const randomInt = limit => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return Math.floor(seed / 0x100000000 * limit);
+  };
+  const names = new Map(Object.entries(directoryData).flatMap(([category, entries]) =>
+    entries.map(entry => [entry, category])));
+  const compact = name => name.replaceAll(' ', '');
+  const article = /^(?:el|els|la|las|les|los|l|o|os|a|as|sa|ses) /;
+  const keys = [...names].flatMap(([name, category]) => {
+    const forms = [name, compact(name), name.replace(article, ''), compact(name.replace(article, ''))];
+    return [...new Set(forms)].map(form => [form, category]);
+  }).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  const partialCategories = (prefix, requirePartialWord = false) => {
+    let low = 0;
+    let high = keys.length;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (keys[mid][0] < prefix) low = mid + 1;
+      else high = mid;
+    }
+    const categories = new Set();
+    for (let index = low; keys[index]?.[0].startsWith(prefix); index++) {
+      if (!requirePartialWord || /\p{L}/u.test(keys[index][0][prefix.length] ?? '')) categories.add(keys[index][1]);
+    }
+    return categories;
+  };
+  const containsTradingName = prefix => {
+    const words = prefix.split(' ');
+    return words.some((_, start) => words.slice(start).some((_, offset) =>
+      names.has(words.slice(start, start + offset + 1).join(' '))));
+  };
+  const cities = ['BARBASTRO ES', 'SANTA COLOMA ES', 'VILANOVA DE PES', 'CIEMPOZUELOS ES', 'RODELLAR ES', 'BCN ES'];
+  const categoriesCovered = new Set();
+  const mismatches = [];
+  const statements = [];
+  const expected = [];
+  let checked = 0;
+  for (const [category, entries] of Object.entries(directoryData)) {
+    const seen = new Set();
+    for (let attempt = 0; attempt < entries.length * 2 && seen.size < 18; attempt++) {
+      const source = entries[randomInt(entries.length)];
+      const separated = source.replace(article, '');
+      const fused = attempt % 4 === 0;
+      const form = fused ? compact(separated) : separated;
+      const prefix = form.slice(0, -1 - randomInt(3));
+      if (seen.has(source) || compact(prefix).length < (fused ? 12 : 9) ||
+          !/\p{L}{3,}$/u.test(prefix) || !/\p{L}/u.test(form[prefix.length] ?? '') ||
+          containsTradingName(prefix) || partialCategories(prefix).size !== 1) continue;
+      seen.add(source);
+      const city = cities[randomInt(cities.length)];
+      const id = 100000 + randomInt(900000);
+      const raw = prefix.toUpperCase();
+      const labels = [
+        [`COMPRA CON TARJETA EN ${raw} ${city}`, ''],
+        ['', `PAGAMENT AMB TARGETA A ${raw} ${city}`],
+        [`CÀRREC ${id} / ${raw} / ${city} / TRAÇA X${id}`, ''],
+      ];
+      for (const [party, note] of labels) {
+        const found = findMerchantCategory(party, note);
+        if (found !== category) mismatches.push(`${source} → ${party || note}: expected ${category}, got ${found}`);
+        statements.push(purchase(party, note));
+        // A bank's explicit fuel-station label and the app's Amazon bucket take precedence over a site's activity.
+        if (/\b(?:estacion de servicio|repsol cred)\b/.test(prefix)) expected.push('Gas');
+        else if (prefix.startsWith('amazon loc')) expected.push('Amazon');
+        else expected.push(category);
+        checked++;
+      }
+      categoriesCovered.add(category);
+    }
+  }
+  assert.equal(categoriesCovered.size, Object.keys(directoryData).length);
+  assert.ok(checked >= 2_500, `Only ${checked} truncated descriptors generated`);
+  assert.equal(mismatches.length, 0, mismatches.slice(0, 20).join('\n'));
+  const {transactions} = summarize(statements);
+  const integrationMismatches = transactions.flatMap(({party, description, category}, index) =>
+    category === expected[index] ? [] : [`${party || description}: expected ${expected[index]}, got ${category}`]);
+  assert.equal(integrationMismatches.length, 0, integrationMismatches.slice(0, 20).join('\n'));
+  const listings = [...names.keys()];
+  const ambiguous = new Set();
+  for (let attempt = 0; attempt < 30_000 && ambiguous.size < 100; attempt++) {
+    const source = listings[randomInt(listings.length)];
+    const prefix = source.slice(0, 10 + randomInt(6)).trimEnd();
+    if (!prefix.includes(' ') || !/^[\p{L} ]+ \p{L}{3,}$/u.test(prefix) ||
+        containsTradingName(prefix) || partialCategories(prefix, true).size < 2) continue;
+    ambiguous.add(prefix);
+  }
+  assert.equal(ambiguous.size, 100);
+  for (const prefix of ambiguous) {
+    assert.equal(findMerchantCategory(`PAGAMENT ${prefix.toUpperCase()} BCN ES`, ''), undefined, prefix);
+  }
+  t.diagnostic(`${checked.toLocaleString('en')} bank labels from real merchants in ${categoriesCovered.size} categories`);
+  t.diagnostic(`${ambiguous.size} ambiguous truncations remained unresolved`);
 });
 
 test('KFC, xurrerias, Elha and Barrabés use the requested categories across statement variants', () => {

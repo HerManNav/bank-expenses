@@ -16,7 +16,7 @@ export function lastTwelveMonths(now = new Date()) {
   return Array.from({length: 12}, (_, index) => new Date(Date.UTC(year, month - 12 + index, 1)).toISOString().slice(0, 7));
 }
 
-export function summarizeTrend(months, reports, filter = {}) {
+export function summarizeTrend(months, reports, filter = {}, now = new Date()) {
   const totals = new Map();
   const points = months.map(month => {
     const report = reports.get(month);
@@ -32,7 +32,8 @@ export function summarizeTrend(months, reports, filter = {}) {
   const combined = entry => entry.cents + entry.excludedCents;
   const legend = [...totals].sort(([nameA, a], [nameB, b]) => combined(b) - combined(a) || nameA.localeCompare(nameB))
     .map(([name]) => name);
-  const imported = points.filter(point => point.groups !== null);
+  const currentMonth = lastTwelveMonths(now).at(-1);
+  const imported = points.filter(point => point.month < currentMonth && point.groups !== null);
   const average = imported.length ? imported.reduce((sum, point) => sum + point.cash, 0) / imported.length : null;
   return {points, legend, totals, average, monthCount: imported.length};
 }
@@ -158,10 +159,12 @@ export function renderTrend(view, summary, {onMonth, onDrill, onToggle, selected
   }
   if (showAverage && average !== null) {
     averageNote.replaceChildren('Monthly average ', node('strong', '', amount(average)),
-      ` across ${monthCount} imported ${monthCount === 1 ? 'month' : 'months'}`);
+      ` across ${monthCount} completed ${monthCount === 1 ? 'month' : 'months'}`);
   } else {
     averageNote.textContent = showAverage ? 'Monthly average unavailable' : '';
   }
+  if (showAverage) averageNote.append(node('small', 'trend-average-footnote',
+    'The current month is excluded from the average. Only completed months with imported data count.'));
   highlightTrendMonth(columns, selectedMonth);
   const latest = points.find(point => point.month === selectedMonth && point.groups) ?? points.findLast(point => point.groups);
   if (latest) describe(latest);

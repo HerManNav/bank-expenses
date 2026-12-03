@@ -15,7 +15,8 @@ from service_registers import domain_companies, energy_companies, property_compa
 PLACE_CONFIDENCE = 0.91
 HIGH_CONFIDENCE = 0.98
 GEOGRAPHIC_NAMES = {
-    'aravaca', 'canarias', 'cataluna', 'catalunya', 'el hierro', 'euskadi', 'fuerteventura', 'galicia',
+    'aravaca', 'bcn', 'collblanc', 'hospitalet', 'santa coloma',
+    'canarias', 'cataluna', 'catalunya', 'el hierro', 'euskadi', 'fuerteventura', 'galicia',
     'gran canaria', 'ibiza', 'la gomera', 'la graciosa', 'la palma', 'lanzarote', 'mallorca', 'menorca', 'tenerife',
 }
 
@@ -122,8 +123,10 @@ PLACE_TYPES = {
     'Veterinary care': 'veterinary_care veterinary_clinic',
     'Home services': 'home_service building_or_construction_service',
     'Professional services': 'attorney_or_law_firm legal_service professional_service design_service',
-    'Events, fairs & festivals': 'event_or_party_service music_venue theatre_venue',
-    'Recreation & games': 'amusement_park',
+    'Events, fairs & festivals': 'event_or_party_service music_venue theatre_venue event_venue festival_venue performing_arts_venue',
+    'Recreation & games': 'amusement_park sports_and_recreation recreational_equipment_rental',
+    'Museums & galleries': 'museum art_gallery',
+    'Classes & tuition': 'specialty_school',
     'Travel services': 'travel_service',
     'EV charging': 'ev_charging_station',
     'Shipping & postage': 'shipping_or_delivery_service',
@@ -143,7 +146,8 @@ PLACE_DETAIL_TYPES = {
     'Driving schools': 'driving_school',
     'Opticians': 'optician eyewear_and_opticians eyewear_store',
     'Musical instruments': 'musical_instrument_store',
-    'Events, fairs & festivals': 'concert_hall music_venue performing_arts_venue festival',
+    'Events, fairs & festivals': 'concert_hall music_venue performing_arts_venue festival exhibition_and_trade_fair_venue',
+    'Associations & charities': 'non_governmental_association private_association charity_organization volunteer_association',
     'Real state': 'real_estate_agency real_estate_agent apartment_agent commercial_real_estate',
     'Property management': 'property_management',
     'Phone & internet': 'telecommunications_company telecommunications_service',
@@ -152,11 +156,11 @@ PLACE_DETAIL_TYPES = {
     'Water': 'water_utility_provider',
     'Web & IT services': 'web_designer software_development internet_marketing_service',
     'Hosting & domains': 'web_hosting_service',
-    'Recreation & games': 'arcade amusement_arcade billiards_hall billiards_and_pool_hall pool_hall bowling_alley escape_room miniature_golf_course kids_recreation_and_party indoor_playground go_kart_track trampoline_park laser_tag_center',
+    'Recreation & games': 'arcade amusement_arcade billiards_hall billiards_and_pool_hall pool_hall bowling_alley escape_room miniature_golf_course kids_recreation_and_party indoor_playground go_kart_track go_kart_club trampoline_park laser_tag_center ski_resort adventure_sports_center',
     'Veterinary care': 'veterinarian veterinary_clinic veterinary_hospital animal_hospital',
     'Pet supplies': 'pet_groomer pet_grooming pet_boarding_service pet_supply_store pet_store',
     'Travel services': 'travel_agency tour_operator tour_agency tour_guide car_rental_service recreational_vehicle_rental_service bike_rental',
-    'Classes & tuition': 'language_school music_school private_tutor tutoring_service dance_school art_school cooking_school vocational_school',
+    'Classes & tuition': 'language_school music_school private_tutor tutoring_service dance_school art_school cooking_school vocational_school vocational_and_technical_school ski_and_snowboard_school sports_school',
     'Professional services': 'accountant accounting_firm tax_preparation_service architect architecture_firm notary_public certified_public_accountant',
     'Shipping & postage': 'courier_service delivery_service post_office',
     'Laundry & dry cleaning': 'laundromat laundrette dry_cleaning laundry_service',
@@ -211,6 +215,7 @@ REGISTER_SUFFIX = re.compile(r' (?:(?:s ?l|s ?a)(?: ?u| unipersonal)?|sociedad (
 PROPERTY_TYPES = {'real_estate_agent', 'real_estate_service', 'apartment_agent', 'commercial_real_estate', 'property_management'}
 PROPERTY_AGENCY = re.compile(r'\b(?:inmobiliari(?:a|as)|immobiliari(?:a|es)|immobiliaris|real estate agency|realtors?)\b')
 PROPERTY_MANAGEMENT = re.compile(r'\b(?:administracion de fincas|administracio de finques|property management)\b')
+ASSOCIATION_LABEL = re.compile(r'\b(?:associacio|asociacion|fundacio|fundacion|federacio|federacion|ong|ongd)\b')
 SERVICE_CATEGORIES = {
     'Real state', 'Property management', 'Electricity suppliers', 'Natural gas suppliers',
     'Electricity & gas', 'Energy networks', 'Mobile providers', 'Internet & fiber', 'Phone & internet', 'Telecom networks',
@@ -245,12 +250,33 @@ def locality_names(path):
                 value = cell.find('{*}v')
                 if not re.fullmatch(r'D\d+', cell.get('r', '')) or cell.get('t') != 's' or value is None:
                     continue
-                for variant in strings[int(value.text)].split('/'):
-                    name, _, article = variant.partition(',')
-                    names.add(normalized(name))
-                    if article:
-                        names.add(normalized(f'{article.strip()} {name.strip()}'))
+                names.update(locality_variants(strings[int(value.text)]))
     return names - {'', 'nombre'}
+
+
+def locality_variants(label):
+    for variant in label.split('/'):
+        name, _, article = variant.partition(',')
+        yield normalized(name)
+        if normalized(article) in {'a', 'as', 'el', 'els', 'es', 'l', 'la', 'las', 'les', 'los', 'o', 'os', 'sa', 'ses'}:
+            yield normalized(f'{article.strip()} {name.strip()}')
+
+
+def settlement_names(path):
+    if path is None:
+        return set()
+    with ZipFile(path) as archive:
+        source, = (name for name in archive.namelist() if name.lower().endswith('_sex.txt'))
+        with archive.open(source) as records:
+            names = set()
+            for record in records:
+                # INE's fixed-width register uses 11 digits for the place code and three seven-character counts.
+                line = record.decode('utf-8-sig').rstrip('\r\n')
+                if not line[:11].isdigit() or len(line) < 33:
+                    raise ValueError(f'Unexpected population register format in {source}.')
+                if line[9:11] != '99':
+                    names.update(locality_variants(line[11:-21].strip()))
+    return names - {''}
 
 
 def usable_name(name):
@@ -291,8 +317,18 @@ def code_lookup(groups):
     return {code: category for category, codes in groups.items() for code in codes.split()}
 
 
+def association_names(path):
+    for raw, kind, status in rows(path, ('nom_entitat', 'tipus_entitat', 'estat')):
+        if status != 'Inscrita' or not ASSOCIATION_LABEL.search(normalized(kind)):
+            continue
+        for variant in raw.split(' / '):
+            name = normalized(variant)
+            if ASSOCIATION_LABEL.search(name):
+                yield name
+
+
 def build(barcelona, sports, terrassa, diba, madrid, tourism, insurers, places, confidence,
-          energy=None, telecom=None, property_register=None, domains=None, municipalities=None):
+          energy=None, telecom=None, property_register=None, domains=None, municipalities=None, associations=None):
     candidates = defaultdict(set)
     localities = locality_names(municipalities) | GEOGRAPHIC_NAMES
 
@@ -365,6 +401,8 @@ def build(barcelona, sports, terrassa, diba, madrid, tourism, insurers, places, 
         if len(words) == 3 and words[-1] in {'es', 'espana', 'espanya', 'spain'} and words[-2] in localities:
             continue
         category = named_property_service(name, detail, score) or candidate
+        if category and name.startswith('david lloyd '):
+            category = 'Gyms & fitness'
         if category:
             add(name, category, high_confidence if score >= HIGH_CONFIDENCE else candidates)
 
@@ -375,6 +413,11 @@ def build(barcelona, sports, terrassa, diba, madrid, tourism, insurers, places, 
         for raw, category in source:
             add(normalized(raw), category)
 
+    if associations:
+        for name in association_names(associations):
+            if name not in combined and name not in candidates:
+                add(name, 'Associations & charities')
+
     grouped = defaultdict(list)
     for name, assigned in sorted((combined | candidates).items()):
         if len(assigned) == 1:
@@ -382,7 +425,7 @@ def build(barcelona, sports, terrassa, diba, madrid, tourism, insurers, places, 
     return grouped
 
 
-def write(groups, output):
+def write(groups, output, localities=()):
     def encode(value):
         return json.dumps(value, ensure_ascii=False)
 
@@ -397,6 +440,12 @@ def write(groups, output):
                 result.write(f'    {", ".join(map(encode, names[start:start + 8]))},\n')
             result.write('  ],\n')
         result.write('};\n')
+        result.write('// Localities adapted from the INE municipality list and Nomenclátor. See README.\n')
+        result.write('export const localityData = [\n')
+        places = sorted(set(localities))
+        for start in range(0, len(places), 8):
+            result.write(f'  {", ".join(map(encode, places[start:start + 8]))},\n')
+        result.write('];\n')
 
 
 if __name__ == '__main__':
@@ -410,11 +459,14 @@ if __name__ == '__main__':
     cli.add_argument('--property-register', type=Path, help='Madrid RAIN CSV.')
     cli.add_argument('--domains', type=Path, help='Directory containing the public Red.es registrar pages.')
     cli.add_argument('--municipalities', type=Path, help='INE municipal names workbook, 26codmun.xlsx.')
+    cli.add_argument('--settlements', type=Path, help='INE nationwide Nomenclátor ZIP.')
+    cli.add_argument('--associations', type=Path, help='Generalitat legal entities CSV with name, type and status.')
     args = cli.parse_args()
     directory = build(args.barcelona, args.sports, args.terrassa, args.diba, args.madrid, args.tourism,
                       args.insurers, args.places, args.confidence, args.energy, args.telecom, args.property_register, args.domains,
-                      args.municipalities)
+                      args.municipalities, args.associations)
     if sum(map(len, directory.values())) < args.min_names:
         raise ValueError(f'The directory has fewer than {args.min_names:,} distinct categorized merchant names.')
-    write(directory, args.output)
-    print(f'{sum(map(len, directory.values())):,} unique names across {len(directory)} categories.')
+    localities = locality_names(args.municipalities) | settlement_names(args.settlements) | GEOGRAPHIC_NAMES
+    write(directory, args.output, localities)
+    print(f'{sum(map(len, directory.values())):,} unique names across {len(directory)} categories and {len(localities):,} locality labels.')

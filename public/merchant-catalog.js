@@ -229,19 +229,26 @@ const merchants = {
     Steam: ['steampowered', 'steam powered', 'steam games', 'steam wallet', 'steam store', 'steam purchase'],
     Valve: ['valve corporation', 'valve corp', 'valve software', 'valvesoftware', 'valvecorp'],
     Eneba: ['eneba', 'eneba games'],
+    'Instant Gaming': ['instant gaming', 'instantgaming'],
   },
   'Gyms & fitness': {
     'Sharma Climbing': ['sharma climbing', 'sharmaclimbing', 'sharma bcn', 'sharma gavà'],
     'DiR': ['clubs dir', 'gimnas dir', 'dir diagonal', 'dir tuset', 'dir maragall', 'dir hispa', 'yogaone'],
     'VivaGym': ['vivagym', 'viva gym'], 'Basic-Fit': ['basic fit', 'basicfit'],
     'Anytime Fitness': ['anytime fitness'], 'Brooklyn Fitboxing': ['brooklyn fitboxing'],
+    'David Lloyd Clubs': ['david lloyd', 'davidlloyd'],
     Synergym: ['synergym'], Metropolitan: ['club metropolitan', 'gimnas metropolitan'],
     Claror: ['claror fitness', 'fundació claror', 'claror sardenya', 'claror cartagena'],
     'Boulder gyms': ['indoorwall', 'indoor wall', 'flashh boulder', 'bloc district', 'deu dits', '9poble9'],
     'Fitness chains': ['duet sports', 'duet fit', 'eurofitness', 'fitness park', 'altafit', 'crunch fitness',
       'trib3', 'accura sport', 'supera fitness'],
   },
-  'Driving schools': {'Training networks': ['hoy voy', 'hoyvoy', 'racc start', 'autoescuela gala']},
+  'Driving schools': {
+    'Training networks': ['hoy voy', 'hoyvoy', 'racc start', 'autoescuela gala'],
+    'Zona F Collblanc': ['zona f collblanc', 'zona f crta collblanc', 'autoescola zona f', 'autoescuela zona f'],
+  },
+  'Parking & tolls': {'Autopistes de Catalunya': ['aucat', 'autopistes de catalunya']},
+  'EV charging': {'TotalEnergies charging': ['totalenergies charging']},
   'Musical instruments': {
     'Music stores': ['alfasoni', 'microfusa', 'auvisa', 'fanatic guitars', 'pianos puig', 'corrales pianos',
       'unión musical', 'thomann', 'gear4music', 'bax music', 'musicopolix'],
@@ -252,7 +259,11 @@ const merchants = {
       'mobile world congress', 'barcelona beach festival', 'guitar bcn'],
     'Ticketing platforms': ['ticketmaster', 'entradas com', 'eventbrite', 'entradium', 'dice fm'],
   },
-  'Recreation & games': {Retruc: ['eskokat', '8 retruc', 'retruc bcn', 'retruc barcelona']},
+  'Recreation & games': {
+    Retruc: ['eskokat', '8 retruc', 'retruc bcn', 'retruc barcelona'],
+    'Estació d’esquí Port del Comte': ['estació d’esquí port del comte', 'estación de esquí port del comte',
+      'estacio esqui port del comte', 'estacio esqui port del cola coma', 'forfet port del comte'],
+  },
   'Clothing & footwear': {
     Mango: ['mango'], Desigual: ['desigual'], 'Massimo Dutti': ['massimo dutti'], Munich: ['munich sports'], Zara: ['zara'],
     Zeeman: ['zeeman'], 'Ràpid Regidor': ['rapid regidor', 'rapidregidor'],
@@ -301,6 +312,7 @@ const merchants = {
   },
   'Books & stationery': {
     Abacus: ['abacus'], Laie: ['laie'], 'La Central': ['llibreria la central'], 'Casa del Libro': ['casa del libro'],
+    '360imprimir': ['360imprimir', '360 imprimir'],
   },
   'Sports & outdoors': {
     Decathlon: ['decathlon'], Intersport: ['intersport', 'esports ferrer'], Wala: ['wala'], Unipreus: ['unipreus'],
@@ -321,7 +333,8 @@ const merchants = {
     Airbnb: ['airbnb'], 'Booking.com': ['booking com'], Sercotel: ['sercotel'], H10: ['h10 hotels'],
     'Catalonia Hotels': ['catalonia hotels'], 'Camping Mascún': ['camping mascun', 'campingmascun'],
     'Aparthotel Valle de Rodellar': ['aparthotel rodellar', 'apartahotel rodellar', 'aparthotelrodellar',
-      'apartahotelrodellar', 'valle de rodellar', 'vallederodellar'],
+      'apartahotelrodellar', 'valle de rodellar', 'vallederodellar', 'serv turisticos rodellar',
+      'servicios turisticos rodellar', 'serveis turistics rodellar'],
   },
 };
 

@@ -5,7 +5,7 @@ from pathlib import Path
 from sys import path
 
 path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-from build_merchant_directory import locality_names, named_property_service, normalized, service_name
+from build_merchant_directory import association_names, locality_names, named_property_service, normalized, service_name, settlement_names
 from service_registers import company_number, domain_companies, energy_companies, property_companies, telecom_companies
 
 
@@ -78,6 +78,32 @@ class RegisterTests(unittest.TestCase):
     def test_property_register_excludes_individual_names_and_identifiers(self):
         data = self.fixture('rain.csv', 'NUMERO REGISTRO RAIN;NOMBRE TITULAR;CIF/NIF/NIE\n8;Finca Testigo;B12345678\n9;Individual Name;12345678Z\n')
         self.assertEqual(list(property_companies(data)), [('Finca Testigo', 'Real state')])
+
+    def test_population_register_extracts_names_without_codes_or_population_data(self):
+        source = self.folder / 'settlements.zip'
+        records = [
+            ('08001000100', 'COLÒNIA GÜELL'),
+            ('08001000101', 'HOSPITALET DE LLOBREGAT, L’'),
+            ('08001000102', 'AGURAIN/SALVATIERRA'),
+            ('08001000199', '*DISEMINADO* COLÒNIA GÜELL'),
+        ]
+        with zipfile.ZipFile(source, 'w') as archive:
+            data = ''.join(f'{code}{name:72}{401:7}{203:7}{198:7}\r\n' for code, name in records)
+            archive.writestr('Nomdef2025_sex.txt', data.encode('utf-8-sig'))
+        self.assertEqual(settlement_names(source), {
+            'colonia guell', 'hospitalet de llobregat', 'l hospitalet de llobregat', 'agurain', 'salvatierra',
+        })
+
+    def test_association_register_keeps_registered_legal_names_and_language_variants(self):
+        source = self.fixture('associations.csv',
+                              'nom_entitat,tipus_entitat,estat\n'
+                              'Associació Llavor / Asociación Semilla,Associació,Inscrita\n'
+                              'Fundació Mar Blava,Fundació,Inscrita\n'
+                              'Associació Antiga,Associació,Inactiva\n'
+                              'Club Mar Blava,Associació,Inscrita\n'
+                              'Fundació Sense Categoria,Col·legi professional,Inscrita\n')
+        self.assertEqual(list(association_names(source)),
+                         ['associacio llavor', 'asociacion semilla', 'fundacio mar blava'])
 
     def test_property_names_must_corroborate_lower_confidence_metadata(self):
         self.assertEqual(named_property_service(normalized('Esclat Immobiliaris'), 'real_estate_agent', .87), 'Real state')

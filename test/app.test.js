@@ -1776,40 +1776,50 @@ test('PayPal purchases use their spending category and incoming or internal tran
 });
 
 test('monthly trend follows Madrid months and separates missing history from zero spending', () => {
-  const months = lastTwelveMonths(new Date('2026-11-30T23:15:00Z'));
+  const now = new Date('2026-11-30T23:15:00Z');
+  const months = lastTwelveMonths(now);
   assert.equal(months.length, 12);
   assert.equal(months[0], '2026-01');
   assert.equal(months.at(-1), '2026-12');
   const reports = new Map([
+    ['2026-10', summarize([['2026-10-12', 900, '', 'Bizum rebut']])],
     ['2026-11', summarize([
       ['2026-11-18', -5000, '', 'Traspàs entre comptes propis'],
       ['2026-11-18', -2000, 'Wetaca', ''],
       ['2026-11-18', -3000, '', 'Benzina'],
     ])],
-    ['2026-12', summarize([['2026-12-01', 900, '', 'Bizum rebut']])],
+    ['2026-12', summarize([['2026-12-01', -900, '', 'Benzina']])],
   ]);
-  const trend = summarizeTrend(months, reports);
+  const trend = summarizeTrend(months, reports, {}, now);
   assert.equal(trend.points[0].groups, null);
   assert.equal(trend.points.at(-2).cash, 5000);
   assert.equal(trend.points.at(-2).groups.map(group => group.cents).reduce((sum, cents) => sum + cents), 5000);
-  assert.deepEqual(trend.points.at(-1).groups, []);
+  assert.deepEqual(trend.points.at(-3).groups, []);
+  assert.equal(trend.points.at(-1).cash, 900);
   assert.deepEqual(trend.legend, ['Transport', 'Food & drink']);
   assert.equal(trend.average, 2500);
   assert.equal(trend.monthCount, 2);
-  const food = summarizeTrend(months, reports, {group: 'Food & drink'});
+  const food = summarizeTrend(months, reports, {group: 'Food & drink'}, now);
   assert.deepEqual(food.legend, ['Meal subscriptions']);
   assert.equal(food.points.at(-2).cash, 2000);
   assert.equal(food.average, 1000);
-  const gas = summarizeTrend(months, reports, {group: 'Transport', category: 'Gas'});
+  const gas = summarizeTrend(months, reports, {group: 'Transport', category: 'Gas'}, now);
   assert.equal(gas.average, 1500);
   assert.deepEqual(gas.legend, ['Gas']);
-  assert.equal(summarizeTrend(months, new Map()).average, null);
-  const excluded = summarizeTrend(months, reports, {excluded: ['Gas']});
+  assert.equal(summarizeTrend(months, new Map(), {}, now).average, null);
+  const currentOnly = summarizeTrend(months, new Map([['2026-12', reports.get('2026-12')]]), {}, now);
+  assert.equal(currentOnly.average, null);
+  assert.equal(currentOnly.monthCount, 0);
+  assert.equal(currentOnly.points.at(-1).cash, 900);
+  const inNovember = summarizeTrend(months.slice(0, -1), reports, {}, new Date('2026-11-30T22:59:59Z'));
+  assert.equal(inNovember.average, 0);
+  assert.equal(inNovember.monthCount, 1);
+  const excluded = summarizeTrend(months, reports, {excluded: ['Gas']}, now);
   assert.equal(excluded.points.at(-2).cash, 2000);
   assert.equal(excluded.points.at(-1).cash, 0);
   assert.equal(excluded.average, 1000);
-  assert.deepEqual(excluded.totals.get('Transport'), {cents: 0, excludedCents: 3000});
-  const filtered = summarizeTrend(months, reports, {group: 'Food & drink', excluded: ['Meal subscriptions']});
+  assert.deepEqual(excluded.totals.get('Transport'), {cents: 0, excludedCents: 3900});
+  const filtered = summarizeTrend(months, reports, {group: 'Food & drink', excluded: ['Meal subscriptions']}, now);
   assert.deepEqual(filtered.legend, ['Meal subscriptions']);
   assert.deepEqual(filtered.totals.get('Meal subscriptions'), {cents: 0, excludedCents: 2000});
   assert.equal(filtered.average, 0);

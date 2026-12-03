@@ -1,1 +1,1 @@
-export { directoryData } from './static/merchant-directory-data.js';
+export { directoryData, localityData } from './static/merchant-directory-data.js';

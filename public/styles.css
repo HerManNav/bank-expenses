@@ -94,6 +94,7 @@ select{appearance:none;padding-right:2.1rem;background-image:linear-gradient(45d
 .trend-readout{justify-content:space-between;font-size:.86rem;margin-bottom:.6rem;min-height:1.35rem}
 .trend-readout p:empty{display:none}
 #trend-average-note{font-variant-numeric:tabular-nums;color:#183346}
+.trend-average-footnote{display:block;color:var(--soft);margin-top:.25rem}
 .trend-heading p:empty,.trend-message:empty{display:none}
 .trend-layout{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.5rem}
 .trend-scale{height:var(--trend-height);display:flex;flex-direction:column;justify-content:space-between;text-align:right;font-size:.74rem;line-height:1;font-variant-numeric:tabular-nums;white-space:nowrap}
