@@ -212,8 +212,15 @@ function classifyTransaction([date, cents, party, description, evidence], index)
 function classifyBankTransaction(record, index) {
   const original = classifyTransaction(record, index);
   const {date, cents, party, description, manualCategory} = original;
-  const receipt = record[4]?.paypal;
-  if (cents >= 0 || original.kind === 'internal' || !(receipt || isPaypalCharge(party, description))) return original;
+  const forwarded = record[4]?.receipt;
+  const linked = record[4]?.paypal;
+  const viaPaypal = Boolean(linked || forwarded?.source === 'PayPal' || isPaypalCharge(party, description));
+  if (forwarded && !viaPaypal && cents < 0 && original.kind === 'spending' && !manualCategory && !original.possible) {
+    const purchase = classifyTransaction([date, cents, forwarded.merchant, forwarded.description], index);
+    if (purchase.kind === 'spending' && purchase.category !== reviewCategory && !paymentCategories.has(purchase.category)) return purchase;
+  }
+  const receipt = linked?.confirmed || forwarded?.source !== 'PayPal' ? linked : forwarded;
+  if (cents >= 0 || original.kind === 'internal' || !viaPaypal) return original;
   // Classify the existing debit using PayPal's purchase details.
   if (manualCategory && manualCategory !== 'PayPal')
     return {...original, tags: [...new Set([...original.tags, 'PayPal'])], paypal: true};

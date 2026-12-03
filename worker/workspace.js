@@ -22,6 +22,11 @@ export function workspace(db, key, scope = 'owner') {
     accountId: additional ? id : '',
     callbackPath: additional ? null : owner ? '/auth/callback' : `/auth/bank/${id}`,
     read: (name, fallback) => readVault(db, key, vaultName(name), fallback),
+    async readSeries(series, from, to) {
+      const {results} = await db.prepare('SELECT name, payload FROM vault WHERE name BETWEEN ? AND ?')
+        .bind(vaultName(series + from), vaultName(series + to)).all();
+      return Promise.all(results.map(({name, payload}) => unseal(key, `vault:${name}`, payload)));
+    },
     write: (name, value) => writeVault(db, key, vaultName(name), value),
     put: (name, value) => vaultWrite(db, key, vaultName(name), value),
     remove,

@@ -77,6 +77,26 @@ Each sign-in has its own transactions and Enable Banking application. BankExpens
 - Open **Review PayPal matches** on the bank dashboard to confirm or decline a match. If a matched charge shows only a broad merchant such as “Google,” open the payment in PayPal Activity. Copy the item name into **Purchase name from PayPal receipt** and choose **Save purchase name**. BankExpenses saves it for that purchase and uses it on both dashboards and in Excel. Historical access and receipt detail depend on what the provider returns. [Enable Banking transaction details](https://enablebanking.com/docs/faq/#what-is-the-difference-between-entry_reference-and-transaction_id-transaction-properties)
 - For a verified subscription, check **Use for matching monthly payments** before saving. BankExpenses can then reuse the name in past and future months when the same PayPal account has exactly one purchase with the same merchant and euro amount, within three days of the billing day. A different price or an ambiguous match needs review. To remove the rule, clear the checkbox on the original verified charge and save. Use **Ignore monthly name for this charge** to correct one occurrence.
 
+## Automatically forward purchase receipts
+
+1. In BankExpenses, open **Connect bank or wallet → Forward purchase receipts** and select **Create receipt address**. Each sign-in gets its own private receiving address.
+2. Add the address in your email settings. If Gmail sends a confirmation code, select **Check receipts** in BankExpenses and enter the code in Gmail. Set up a filter that forwards only purchase confirmations from the senders you choose. [Gmail forwarding instructions](https://support.google.com/mail/answer/10957?hl=en)
+3. Use **Sync now** to update the bank or wallet transactions. BankExpenses can extract details from supported PayPal email formats and from merchant emails with structured order data. It first looks for a unique transaction reference and matching euro amount. For a single linked PayPal account, it can also pair a uniquely matching merchant, amount and purchase date. The receipt adds details to the existing debit on the dashboard and in Excel. Ambiguous charges remain in review.
+
+Use **Disable receipt address** and remove the email filter to stop new imports. Previously extracted purchase details stay with your history. Resend receives the original emails and retains them for 30 days on its free plan. BankExpenses stores the extracted purchase fields encrypted in D1. [Resend retention](https://resend.com/security/gdpr)
+
+### Enable receipt forwarding on a deployment
+
+1. In a dedicated Resend Free account, open **Emails → Receiving → Receiving address** and copy the assigned `<id>.resend.app` domain. This address works with a `workers.dev` deployment. Resend Free currently includes 100 emails per day and 3,000 per month across all users of the deployment. [Receiving guide](https://resend.com/docs/dashboard/receiving/introduction) · [Resend limits](https://resend.com/pricing)
+2. Create a webhook for `email.received` at `https://YOUR-WORKER/webhooks/resend-receipts`. Use a key from the dedicated Resend account that can retrieve received emails. A sending-only key cannot retrieve them. [Webhook signatures](https://resend.com/docs/webhooks/verify-webhooks-requests) · [Resend key permissions](https://resend.com/docs/api-reference/api-keys/create-api-key)
+3. Set `RESEND_RECEIPT_DOMAIN` to the assigned domain, set `RESEND_API_KEY` to the API key, and set `RESEND_WEBHOOK_SECRET` to the webhook signing secret. Enter the values at the `wrangler secret put` prompts or in the Cloudflare dashboard. The existing deploy command with `--keep-vars` preserves these values.
+
+   ```powershell
+   npx wrangler secret put RESEND_RECEIPT_DOMAIN
+   npx wrangler secret put RESEND_API_KEY
+   npx wrangler secret put RESEND_WEBHOOK_SECRET
+   ```
+
 ## Daily use and safety
 
 - The connection requests up to 12 months of available history automatically. Your provider may ask for extra confirmation and controls which dates it makes available. Later syncs refresh recent activity and keep the imported history. Use **Connect bank or wallet** to renew expired approval. Failed syncs preserve the last completed dataset. [Enable Banking history FAQ](https://enablebanking.com/docs/faq/#why-is-only-90-days-of-transactions-history-available)

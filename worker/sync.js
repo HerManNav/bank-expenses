@@ -3,6 +3,8 @@ import { AppError } from './vault.js';
 import { workspace } from './workspace.js';
 import { transferEvidence } from './transfers.js';
 import { paypalReferences } from './paypal.js';
+import { receiptDomain } from './receipt-inbox.js';
+import { collectReceiptReferences } from './receipt-matches.js';
 import { isPaypalBank } from '../public/transaction-text.js';
 
 const local = new Intl.DateTimeFormat('en-GB', {
@@ -24,7 +26,7 @@ function cents(value) {
   return Number(whole) * 100 + Number(fraction.padEnd(2, '0').slice(0, 2));
 }
 
-export function collect(pages, start, end, collected = new Map(), repeated = new Map(), paypalWallet = false, details) {
+export function collect(pages, start, end, collected = new Map(), repeated = new Map(), paypalWallet = false, details, captureReceipts = false) {
   for (const row of pages) {
     if (typeof row?.status !== 'string') throw new AppError('The bank returned an unexpected transaction status.');
     if (row.status !== 'BOOK') continue;
@@ -45,8 +47,10 @@ export function collect(pages, start, end, collected = new Map(), repeated = new
     const references = paypalReferences(row, record, paypalWallet);
     const extraPaypalNote = paypalWallet && typeof row.note === 'string' && !description.includes(row.note) ?
       row.note.slice(0, 512) : undefined;
-    const evidence = references.length || extraPaypalNote ?
-      {...flags, ...(references.length ? {paypalReferences: references} : {}), ...(extraPaypalNote ? {paypalNote: extraPaypalNote} : {})} : flags;
+    const receiptReferences = captureReceipts && amount < 0 ? collectReceiptReferences(row, description) : [];
+    const evidence = references.length || extraPaypalNote || receiptReferences.length ?
+      {...flags, ...(references.length ? {paypalReferences: references} : {}), ...(extraPaypalNote ? {paypalNote: extraPaypalNote} : {}),
+        ...(receiptReferences.length ? {receiptReferences} : {})} : flags;
     let key;
     if (row.entry_reference) {
       key = `ref:${row.entry_reference}`;
@@ -82,6 +86,7 @@ export async function sync(env, key, scheduledTime = null, clientFactory = banki
       const client = await clientFactory(env);
       await client.check();
       const paypalWallet = isPaypalBank(connection.bank);
+      const captureReceipts = Boolean(receiptDomain(env));
       const options = {refreshHistory, extendedHistory};
       const now = new Date();
       const recent = importWindow(state.last_sync, options, now);
@@ -93,7 +98,7 @@ export async function sync(env, key, scheduledTime = null, clientFactory = banki
         const repeated = new Map();
         const details = paypalWallet && client.transactionDetails ? new Map() : undefined;
         for await (const page of client.pages(connection.uid, from, until))
-          collect(page, from, today, collected, repeated, paypalWallet, details);
+          collect(page, from, today, collected, repeated, paypalWallet, details, captureReceipts);
         return {collected, details};
       };
       const {collected, details} = await readTransactions(window).catch(error => {
@@ -186,6 +191,8 @@ async function mergeTransactions(store, token, collected, months, day, extendedH
         record[4] = {...record[4], internal: previousEvidence.internal, transfer: previousEvidence.transfer};
       if (!record[4]?.paypalReferences && previousEvidence.paypalReferences)
         record[4] = {...record[4], paypalReferences: previousEvidence.paypalReferences};
+      if (!record[4]?.receiptReferences && previousEvidence.receiptReferences)
+        record[4] = {...record[4], receiptReferences: previousEvidence.receiptReferences};
       if (!record[4]?.paypalNote && previousEvidence.paypalNote)
         record[4] = {...record[4], paypalNote: previousEvidence.paypalNote};
       if (!record[4]?.paypalOverview && previousEvidence.paypalOverview)

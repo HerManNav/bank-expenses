@@ -3,6 +3,8 @@ import { digest } from './auth.js';
 import { transferDecisions } from './transfers.js';
 import { AppError, vaultKey } from './vault.js';
 import { assignmentWorkspaces, workspace } from './workspace.js';
+import { readPurchaseReceipts } from './receipt-inbox.js';
+import { matchEmailReceipts } from './receipt-matches.js';
 
 const dayMs = 86_400_000;
 const allowedDays = 7;
@@ -79,8 +81,13 @@ function walletPurchases(entries, rules) {
   return purchases;
 }
 
-export function paypalWalletReceipts(entries, rules) {
-  return new Map([...walletPurchases(entries, rules)].map(([id, {merchant, description}]) => [id, {merchant, description}]));
+function purchaseLabels(payment, emailReceipt) {
+  if (!emailReceipt || payment.receiptName) return {merchant: payment.merchant, description: payment.description};
+  return {merchant: emailReceipt.merchant, description: emailReceipt.description || payment.description};
+}
+
+export function paypalWalletReceipts(entries, rules, emailMatches) {
+  return new Map([...walletPurchases(entries, rules)].map(([id, payment]) => [id, purchaseLabels(payment, emailMatches.get(id))]));
 }
 
 function monthWindow(month) {
@@ -123,7 +130,7 @@ function candidatesFor(charge, indexByAmount, indexByReference) {
       distance(charge, a) - distance(charge, b) || a.merchant.localeCompare(b.merchant));
 }
 
-async function matchingContext(env, primary, userId, store, month, revision, snapshot) {
+async function matchingContext(env, primary, userId, store, month, revision, snapshot, suppliedReceipts) {
   const current = snapshot ?? await store.snapshot(month);
   if (revision !== undefined && current.last_sync !== revision)
     throw new AppError('The month changed. Reload it before reviewing PayPal payments.');
@@ -137,24 +144,27 @@ async function matchingContext(env, primary, userId, store, month, revision, sna
     return {source: false, synced: false, count, rows: []};
 
   const months = monthWindow(month);
-  const [walletAccounts, bankAccounts, reviews] = await Promise.all([
+  const [walletAccounts, bankAccounts, reviews, receipts] = await Promise.all([
     loadAccounts(env, primary, walletSlots, months[0], months.at(-1), true),
     loadAccounts(env, primary, bankSlots.filter(slot => slot.id === store.accountId || slot.connection),
       months[0], months.at(-1)),
     Promise.all(months.map(async key => [key, new Map(await primary.read(reviewKey(key), []))])),
+    suppliedReceipts ?? readPurchaseReceipts(env, primary, month),
   ]);
   const reviewsByMonth = new Map(reviews);
   const reviewed = new Map(reviews.flatMap(([key, decisions]) =>
     [...decisions].map(([id, choice]) => [id, {month: key, choice}])));
   const paymentById = new Map();
   for (const {slot, source, months: archive, rules} of walletAccounts) {
+    const emailMatches = matchEmailReceipts(archive.values().flatMap(rows => rows.entries()), receipts, walletSlots.length === 1);
     for (const rows of archive.values()) for (const [id, purchase] of walletPurchases(rows, rules)) {
       const record = rows.get(id);
       const flags = record[4];
       const refs = references([...(flags?.paypalReferences ?? []), ...(flags?.paypalOverview?.references ?? []),
         id.startsWith('ref:') ? id.slice(4) : ''], record[3]);
       const paymentId = identity(slot.id, id);
-      paymentById.set(paymentId, {...purchase, id: paymentId, day: day(purchase.date), refs, source, entryId: id});
+      paymentById.set(paymentId, {...purchase, id: paymentId, day: day(purchase.date), refs, source, entryId: id,
+        emailReceipt: emailMatches.get(id)});
     }
   }
   const payments = [...paymentById.values()];
@@ -218,7 +228,8 @@ async function matchingContext(env, primary, userId, store, month, revision, sna
   return {source: true, synced: walletSlots.some(slot => slot.history), count: rows.length, rows, reviewsByMonth};
 }
 
-const details = ({merchant, description, date, cents, receiptName}) => ({merchant, description, date, cents, receiptName});
+const details = payment => ({...purchaseLabels(payment, payment.emailReceipt), date: payment.date, cents: payment.cents,
+  receiptName: payment.receiptName});
 const candidateToken = payment => digest(JSON.stringify([payment.id, payment.date, payment.cents, payment.merchant, payment.description,
   payment.receiptName, Boolean(payment.rememberMonthly), payment.monthlyName]));
 
@@ -259,13 +270,14 @@ async function saveReceiptName(payment, {receiptToken, receiptName, rememberMont
   return source === primary ? save(primaryToken) : source.lease(save);
 }
 
-export async function attachPaypalPurchases(env, primary, userId, store, month, snapshot, bankRows) {
+export async function attachPaypalPurchases(env, primary, userId, store, month, snapshot, bankRows, receipts) {
   if (!bankRows.some(isPaypalDebit)) return bankRows;
-  const {rows} = await matchingContext(env, primary, userId, store, month, undefined, snapshot);
+  const {rows} = await matchingContext(env, primary, userId, store, month, undefined, snapshot, receipts);
   for (const {index, match} of rows) {
     if (!match) continue;
     const record = bankRows[index];
-    record[4] = {...record[4], paypal: {merchant: match.merchant, description: match.description}};
+    record[4] = {...record[4], paypal: {...purchaseLabels(match, match.emailReceipt),
+      ...(match.receiptName ? {confirmed: true} : {})}};
   }
   return bankRows;
 }
@@ -280,7 +292,8 @@ export async function paypalBreakdown(env, primary, userId, store, month, revisi
     .map(async ({index, decision, match, method, candidates}) => ({
       index, method, reviewed: Boolean(decision), unavailable: Boolean(decision?.choice && !match),
       match: match ? {...details(match), receiptToken: await candidateToken(match),
-        canRememberMonthly: Boolean(match.monthlyKey), rememberMonthly: Boolean(match.rememberMonthly), monthlyName: match.monthlyName} : null,
+        canRememberMonthly: Boolean(match.monthlyKey), rememberMonthly: Boolean(match.rememberMonthly),
+        monthlyName: match.emailReceipt ? undefined : match.monthlyName} : null,
       candidates: await Promise.all(candidates.map(async payment => ({...details(payment), token: await candidateToken(payment)}))),
     })))};
 }

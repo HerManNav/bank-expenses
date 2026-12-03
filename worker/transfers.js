@@ -23,7 +23,7 @@ export async function reportRows(store, month, payload, receiptsFor) {
     const flags = {internal: Boolean(origin?.internal), transfer: Boolean(origin?.transfer),
       category: origin?.category, decision: decisions[id]};
     const receipt = receipts?.get(id);
-    if (receipt) flags.paypal = receipt;
+    if (receipt) Object.assign(flags, receipt);
     const row = record.slice(0, 4);
     return flags.internal || flags.transfer || flags.category || flags.decision !== undefined || receipt ? [...row, flags] : row;
   });

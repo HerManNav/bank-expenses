@@ -14,6 +14,8 @@ import { lastTwelveMonths, summarizeTrend, trendScale } from '../public/trend.js
 import { transferEvidence } from '../worker/transfers.js';
 import { banking } from '../worker/banking.js';
 import { listWorkspaces } from '../worker/workspace.js';
+import { parseReceiptMail } from '../worker/receipt-content.js';
+import { matchEmailReceipts } from '../worker/receipt-matches.js';
 
 const origin = 'https://bank-expenses.test';
 const hash = value => createHash('sha256').update(value).digest();
@@ -48,6 +50,122 @@ function fixture() {
 
 const row = (date, overrides = {}) => ({status: 'BOOK', booking_date: date, credit_debit_indicator: 'DBIT',
   transaction_amount: {currency: 'EUR', amount: '26.49'}, remittance_information: ['Mercadona'], ...overrides});
+
+test('forwarded receipt formats extract only purchase fields and leave ambiguous payments unlinked', () => {
+  const mail = {from: 'PayPal <service@intl.paypal.com>', subject: 'Recibo de su pago', date: '2026-09-24',
+    html: '<p>Pago a: Google</p><p>Id. de transacción: Z3ABC9281P101882C</p><p>Importe total: 29,99 EUR</p>' +
+      '<table><tr><th>Descripción</th><th>Precio unitario</th><th>Cantidad</th><th>Importe</th></tr>' +
+      '<tr><td>YouTube Premium</td><td>29,99 €</td><td>1</td><td>29,99 €</td></tr></table>'};
+  const now = Date.parse('2026-10-01');
+  const receipt = parseReceiptMail(mail, now);
+  assert.deepEqual(receipt, {source: 'PayPal', merchant: 'Google', date: '2026-09-24', cents: 2999,
+    reference: 'Z3ABC9281P101882C', item: 'YouTube Premium'});
+  assert.equal(parseReceiptMail({...mail, subject: 'Reembolso del pago'}, now), null);
+  assert.equal(parseReceiptMail({...mail, html: mail.html.replace('EUR', 'USD')}, now), null);
+  const otherwiseEligible = ['2026-09-24', -2999, 'Google Payment Ireland Ltd.', 'General Payment'];
+  const archive = [['entry-a', otherwiseEligible], ['entry-b', otherwiseEligible]];
+  assert.equal(matchEmailReceipts(archive, [receipt], true).size, 0);
+  assert.equal(matchEmailReceipts(archive.slice(0, 1), [receipt], false).size, 0);
+  assert.equal(matchEmailReceipts(archive.slice(0, 1), [receipt], true).get('entry-a').description, 'YouTube Premium');
+  const exact = [[`ref:${receipt.reference}`, ['2026-09-30', -2999, 'Google', '']]];
+  assert.equal(matchEmailReceipts(exact, [receipt], false).size, 1);
+  const conflicting = [{...receipt, item: 'Other matching purchase', reference: 'OTHER1871261425'}, receipt];
+  assert.equal(matchEmailReceipts(archive.slice(0, 1), conflicting, true).size, 0);
+});
+
+test('Resend receipt webhook keeps aliases private and updates existing bank and wallet charges once', async t => {
+  const {env, DB} = fixture();
+  const webhookKey = new Uint8Array(32).fill(23);
+  env.RESEND_API_KEY = 're_synthetic';
+  env.RESEND_WEBHOOK_SECRET = `whsec_${webhookKey.toBase64()}`;
+  env.RESEND_RECEIPT_DOMAIN = 'fixtures.resend.app';
+  const ownerSession = token();
+  const guestSession = token();
+  const guest = crypto.randomUUID();
+  const wallet = crypto.randomUUID();
+  const day = new Date(Date.now() - 172_800_000).toISOString().slice(0, 10);
+  const month = day.slice(0, 7);
+  const revision = new Date().toISOString();
+  await DB.prepare('INSERT INTO guest_auth VALUES (?, ?, ?, 0)').bind(guest, token(), 'synthetic').run();
+  await DB.prepare('INSERT INTO guest_sync_state (id, last_sync) VALUES (?, ?)').bind(guest, revision).run();
+  await DB.prepare('UPDATE sync_state SET last_sync = ? WHERE id = 1').bind(revision).run();
+  await DB.prepare('INSERT INTO account_workspaces (id, user_id, name, last_sync) VALUES (?, ?, ?, ?)')
+    .bind(wallet, 'owner', 'Wallet', revision).run();
+  for (const [user, cookie] of [['owner', ownerSession], [guest, guestSession]])
+    await DB.prepare('INSERT INTO auth_sessions (token_hash, challenge, expires, user_id) VALUES (?, ?, ?, ?)')
+      .bind(hash(cookie).toString('hex'), token(), Date.now() + 60_000, user).run();
+  const request = (path, body, session = ownerSession) => Worker.fetch(new Request(origin + path, {
+    method: body === undefined ? 'GET' : 'POST', headers: {cookie: session ? `${sessionName}=${session}` : '', origin},
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }), env);
+  const walletScope = `workspace:${wallet}`;
+  const bankEntries = [['ref:ING902771823', [day, -2999, 'PayPal', 'PayPal debit']],
+    ['ref:ORDERX129900', [day, -1780, 'Unknown processor', 'Card purchase']]];
+  for (const [user, bank, entries] of [['owner', 'ING', bankEntries], [guest, 'Bank', bankEntries],
+    [walletScope, 'PayPal', [['ref:wallet-opaque', [day, -2999, 'Google', 'General Payment']]]]]) {
+    const key = await vaultKey(env, user);
+    const prefix = user === 'owner' ? '' : user === guest ? `guest:${guest}:` : `${walletScope}:`;
+    await writeVault(DB, key, `${prefix}connection`, {bank, uid: crypto.randomUUID()});
+    await DB.prepare('INSERT INTO months (month, payload) VALUES (?, ?)').bind(`${prefix}${month}`,
+      await seal(key, `month:${prefix}${month}`, entries)).run();
+  }
+  assert.equal((await request('/api/receipt-inbox', undefined, null)).status, 403);
+  const {address} = await (await request('/api/receipt-inbox', {enabled: true})).json();
+  const guestInbox = await (await request('/api/receipt-inbox', {enabled: true}, guestSession)).json();
+  assert.match(address, /^receipts-[a-f0-9]{48}@fixtures\.resend\.app$/);
+  assert.notEqual(address, guestInbox.address);
+  assert.equal((await request(`/api/workspace/${wallet}/receipt-inbox`, undefined, guestSession)).status, 400);
+
+  const providerId = crypto.randomUUID();
+  let fetches = 0;
+  let mail = {id: providerId, to: ['original@example.test'], received_for: [address], from: 'PayPal <service@intl.paypal.com>',
+    created_at: revision, headers: {date: `${day}T08:00:00Z`, 'Authentication-Results': 'dmarc=pass'},
+    authentication: {dmarc: 'fail'}, subject: 'Receipt for your PayPal payment',
+    text: 'Payment to: Google\nTransaction ID: T701X619204551222\nTotal paid: EUR 29.99\nItem name: YouTube Premium'};
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    fetches++;
+    assert.equal(url, `https://api.resend.com/emails/receiving/${providerId}?html_format=cid`);
+    assert.equal(init.redirect, 'error');
+    return Response.json(mail);
+  });
+  const signedKey = await crypto.subtle.importKey('raw', webhookKey, {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']);
+  const receive = async ({expired = false, tampered = false} = {}) => {
+    const id = 'msg_synthetic';
+    const timestamp = String(Math.floor(Date.now() / 1000) - (expired ? 3600 : 0));
+    const body = JSON.stringify({type: 'email.received', data: {email_id: providerId, to: mail.to}});
+    const mac = new Uint8Array(await crypto.subtle.sign('HMAC', signedKey, new TextEncoder().encode(`${id}.${timestamp}.${body}`))).toBase64();
+    return Worker.fetch(new Request(`${origin}/webhooks/resend-receipts`, {method: 'POST',
+      headers: {'svix-id': id, 'svix-timestamp': timestamp, 'svix-signature': `v1,${mac}`}, body: tampered ? body + ' ' : body}), env);
+  };
+  const report = async (prefix = '/api', session = ownerSession) => summarize(await (await request(`${prefix}/month?month=${month}`, undefined, session)).json());
+  assert.equal((await receive({expired: true})).status, 401);
+  assert.equal((await receive({tampered: true})).status, 401);
+  assert.equal(fetches, 0);
+  assert.equal((await receive()).status, 204);
+  assert.equal((await report()).needsReview.length, 2);
+  mail.authentication.dmarc = 'pass';
+  assert.equal((await receive()).status, 204);
+  assert.equal((await receive()).status, 204);
+  assert.equal((await report()).transactions[0].party, 'YouTube Premium');
+  assert.equal((await report(`/api/workspace/${wallet}`)).transactions[0].category, 'Streaming & music');
+  assert.equal((await report('/api', guestSession)).needsReview.length, 2);
+  assert.equal((await report()).transactions.length, 2);
+
+  mail = {...mail, from: 'sales@store.example.test', subject: 'Order confirmation', text: '',
+    html: `<script type="application/ld+json">${JSON.stringify({'@context': 'https://schema.org', '@type': 'Order',
+      merchant: {name: 'Mercadona'}, orderNumber: 'ORDERX129900', orderDate: day, priceCurrency: 'EUR', price: '17.80',
+      acceptedOffer: {itemOffered: {name: 'Weekly groceries'}}})}</script>`};
+  assert.equal((await receive()).status, 204);
+  assert.deepEqual((await report()).transactions.map(entry => entry.category), ['Streaming & music', 'Groceries']);
+  assert.ok((await (await request('/api/receipt-inbox')).json()).lastReceipt);
+  mail = {...mail, from: 'forwarding-noreply@google.com', subject: 'Gmail Forwarding Confirmation', text: 'Confirmation code: 128612849'};
+  assert.equal((await receive()).status, 204);
+  assert.equal((await (await request('/api/receipt-inbox')).json()).gmailCode, '128612849');
+  await request('/api/receipt-inbox', {enabled: false});
+  await receive();
+  assert.equal((await (await request('/api/receipt-inbox')).json()).gmailCode, null);
+  assert.deepEqual((await report()).transactions.map(entry => entry.category), ['Streaming & music', 'Groceries']);
+});
 
 test('requires a fresh owner passkey, expected origin and a live session', async () => {
   const {env} = fixture();

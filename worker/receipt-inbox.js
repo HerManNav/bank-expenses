@@ -1,0 +1,158 @@
+import { digest } from './auth.js';
+import { AppError, readVault, vaultKey, vaultWrite } from './vault.js';
+import { workspace } from './workspace.js';
+import { gmailForwardingCode, parseReceiptMail } from './receipt-content.js';
+
+const inboxKey = 'receipt-inbox';
+const receiptPrefix = 'purchase-receipts:';
+const encoder = new TextEncoder();
+const emailId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const routeName = async address => `receipt-route:${await digest(address)}`;
+
+export function receiptDomain(env) {
+  const domain = env.RESEND_RECEIPT_DOMAIN?.toLowerCase().trim();
+  return domain && /^[a-z0-9][a-z0-9-]{0,62}\.resend\.app$/.test(domain) &&
+    /^re_[A-Za-z0-9_-]+$/.test(env.RESEND_API_KEY ?? '') && /^whsec_[A-Za-z0-9+/]+={0,2}$/.test(env.RESEND_WEBHOOK_SECRET ?? '')
+    ? domain : '';
+}
+
+function inboxView(env, inbox) {
+  const domain = receiptDomain(env);
+  const address = domain && inbox?.address?.endsWith(`@${domain}`) ? inbox.address : null;
+  return {available: Boolean(domain), address, lastReceipt: inbox?.lastReceipt ?? null,
+    gmailCode: address && inbox?.gmailCode?.expires > Date.now() ? inbox.gmailCode.value : null};
+}
+
+export async function receiptInbox(env, primary) {
+  return inboxView(env, await primary.read(inboxKey));
+}
+
+export function setReceiptInbox(env, primary, userId, enabled) {
+  const domain = receiptDomain(env);
+  if (enabled && !domain) throw new AppError('Receipt forwarding is waiting for the app’s receiving address.');
+  return primary.lease(async () => {
+    const inbox = await primary.read(inboxKey, {});
+    const existing = inboxView(env, inbox);
+    if (enabled && existing.address) return existing;
+    const address = enabled ? `receipts-${crypto.getRandomValues(new Uint8Array(24)).toHex()}@${domain}` : null;
+    const updated = {address, lastReceipt: inbox.lastReceipt};
+    const writes = [await primary.put(inboxKey, updated)];
+    if (inbox.address) writes.push(env.DB.prepare('DELETE FROM vault WHERE name = ?').bind(await routeName(inbox.address)));
+    if (address) writes.push(await vaultWrite(env.DB, await vaultKey(env), await routeName(address), {userId}));
+    await env.DB.batch(writes);
+    return inboxView(env, updated);
+  });
+}
+
+export async function readPurchaseReceipts(env, primary, month) {
+  if (!receiptDomain(env)) return [];
+  const date = new Date(`${month}-01T00:00:00Z`);
+  date.setUTCMonth(date.getUTCMonth() - 1);
+  const from = date.toISOString().slice(0, 7);
+  date.setUTCMonth(date.getUTCMonth() + 2);
+  const to = date.toISOString().slice(0, 7);
+  return (await primary.readSeries(receiptPrefix, from, to)).flat();
+}
+
+async function boundedBody(message, limit) {
+  if (!message.body || Number(message.headers.get('content-length')) > limit) return null;
+  const reader = message.body.getReader();
+  const decoder = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
+  let size = 0;
+  let text = '';
+  try {
+    while (true) {
+      const {value, done} = await reader.read();
+      if (done) return text + decoder.decode();
+      size += value.byteLength;
+      if (size > limit) return null;
+      text += decoder.decode(value, {stream: true});
+    }
+  } catch { return null; }
+  finally { await reader.cancel().catch(() => {}); }
+}
+
+async function verifiedEvent(request, secret) {
+  const id = request.headers.get('svix-id') ?? '';
+  const timestamp = request.headers.get('svix-timestamp') ?? '';
+  const signature = request.headers.get('svix-signature') ?? '';
+  if (!/^[\w-]{1,128}$/.test(id) || !/^\d{10}$/.test(timestamp) || signature.length > 512 ||
+      Math.abs(Date.now() / 1000 - Number(timestamp)) > 300) return null;
+  const body = await boundedBody(request, 32_768);
+  if (body === null) return null;
+  try {
+    const raw = Uint8Array.fromBase64(secret.slice(6));
+    if (raw.length < 24) return null;
+    const key = await crypto.subtle.importKey('raw', raw, {name: 'HMAC', hash: 'SHA-256'}, false, ['verify']);
+    const signed = encoder.encode(`${id}.${timestamp}.${body}`);
+    for (const candidate of signature.split(' ')) {
+      if (!/^v1,[A-Za-z0-9+/]{43}=$/.test(candidate)) continue;
+      if (await crypto.subtle.verify('HMAC', key, Uint8Array.fromBase64(candidate.slice(3)), signed)) return JSON.parse(body);
+    }
+  } catch { return null; }
+  return null;
+}
+
+function receiptRecipient(domain, ...lists) {
+  const addresses = new Set(lists.flatMap(list => Array.isArray(list) ? list : [])
+    .filter(address => typeof address === 'string').map(address => address.trim().toLowerCase())
+    .filter(address => address.endsWith(`@${domain}`) && /^receipts-[a-f0-9]{48}$/.test(address.slice(0, -(domain.length + 1)))));
+  return addresses.size === 1 ? addresses.values().next().value : null;
+}
+
+async function saveIncoming(env, address, mail) {
+  const route = await readVault(env.DB, await vaultKey(env), await routeName(address));
+  if (!route) return;
+  const primary = workspace(env.DB, await vaultKey(env, route.userId), route.userId);
+  const gmailCode = gmailForwardingCode(mail);
+  const receipt = gmailCode ? null : parseReceiptMail(mail);
+  if (!gmailCode && !receipt) return;
+  await primary.lease(async () => {
+    const inbox = await primary.read(inboxKey);
+    if (inbox?.address !== address) return;
+    if (gmailCode) {
+      await primary.write(inboxKey, {...inbox, gmailCode: {value: gmailCode, expires: Date.now() + 1_800_000}});
+      return;
+    }
+    const bucket = receiptPrefix + receipt.date.slice(0, 7);
+    const records = await primary.read(bucket, []);
+    const duplicate = records.findIndex(item => item.source === receipt.source && item.reference === receipt.reference);
+    if (duplicate >= 0) {
+      const saved = records[duplicate];
+      if (saved.item || !receipt.item || saved.merchant !== receipt.merchant || saved.cents !== receipt.cents || saved.date !== receipt.date) return;
+      records[duplicate] = receipt;
+    } else {
+      if (records.length >= 500) return;
+      records.push(receipt);
+    }
+    await env.DB.batch([await primary.put(bucket, records),
+      await primary.put(inboxKey, {address, lastReceipt: new Date().toISOString()})]);
+  });
+}
+
+export async function receiveResendEmail(request, env) {
+  const domain = receiptDomain(env);
+  if (!domain) return 404;
+  const event = await verifiedEvent(request, env.RESEND_WEBHOOK_SECRET);
+  if (!event) return 401;
+  if (event.type !== 'email.received' || !emailId.test(event.data?.email_id ?? '')) return 204;
+  const id = event.data.email_id;
+  try {
+    const response = await fetch(`https://api.resend.com/emails/receiving/${id}?html_format=cid`, {
+      headers: {authorization: `Bearer ${env.RESEND_API_KEY}`}, redirect: 'error', signal: AbortSignal.timeout(6000),
+    });
+    if (response.status === 404) return 204;
+    if (!response.ok) return 503;
+    const data = await boundedBody(response, 262_144);
+    if (data === null) return 204;
+    const mail = JSON.parse(data);
+    const authentication = mail.authentication;
+    const authenticated = authentication?.dmarc === 'pass' || authentication?.dmarc === 'gray' && authentication.dkim === 'pass';
+    if (mail.id !== id || !authenticated) return 204;
+    const address = receiptRecipient(domain, event.data.to, mail.to, mail.received_for);
+    if (!address) return 204;
+    const date = Object.entries(mail.headers ?? {}).find(([name]) => name.toLowerCase() === 'date')?.[1];
+    await saveIncoming(env, address, {...mail, date, receivedAt: mail.created_at});
+    return 204;
+  } catch { return 503; }
+}

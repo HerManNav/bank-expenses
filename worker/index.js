@@ -9,6 +9,8 @@ import { categoryRule } from '../public/categories.js';
 import { isPaypalBank } from '../public/transaction-text.js';
 import { reportRows, reviewCategory, reviewTransfer } from './transfers.js';
 import { attachPaypalPurchases, paypalBreakdown, paypalMonthlyRules, paypalWalletReceipts, reviewPaypal } from './paypal.js';
+import { readPurchaseReceipts, receiptInbox, receiveResendEmail, setReceiptInbox } from './receipt-inbox.js';
+import { matchEmailReceipts } from './receipt-matches.js';
 import { assets } from './assets.generated.js';
 
 const security = {
@@ -96,6 +98,12 @@ async function api(request, env, url, userId) {
   }
   const primaryKey = await vaultKey(env, userId);
   const primary = workspace(env.DB, primaryKey, userId);
+  if (url.pathname === '/api/receipt-inbox') {
+    if (method === 'GET') return json(await receiptInbox(env, primary));
+    const input = await limitedJson(request, 128);
+    if (typeof input?.enabled !== 'boolean') throw new AppError('Choose whether to receive purchase receipts.');
+    return json(await setReceiptInbox(env, primary, userId, input.enabled));
+  }
   if (path.startsWith('/auth/')) {
     if (path !== primary.callbackPath || method !== 'GET') return text('Access required.', 403);
     const state = url.searchParams.get('state') ?? '';
@@ -140,9 +148,15 @@ async function api(request, env, url, userId) {
       return json({error: 'A new sync finished. Reload the page before downloading the workbook.'}, 409);
     if (!stored.payload) return json([]);
     const paypalWallet = isPaypalBank(connection?.bank);
-    const rules = paypalWallet ? await store.read(paypalMonthlyRules, []) : undefined;
-    const rows = await reportRows(store, month, stored.payload, rules ? entries => paypalWalletReceipts(entries, rules) : undefined);
-    return json(paypalWallet ? rows : await attachPaypalPurchases(env, primary, userId, store, month, stored, rows));
+    const [rules, receipts] = await Promise.all([paypalWallet ? store.read(paypalMonthlyRules, []) : [], readPurchaseReceipts(env, primary, month)]);
+    const walletFallback = paypalWallet && receipts.some(receipt => receipt.source === 'PayPal') &&
+      (await assignmentWorkspaces(env, primary, userId)).filter(slot => isPaypalBank(slot.connection?.bank)).length === 1;
+    const rows = await reportRows(store, month, stored.payload, entries => {
+      const emailMatches = matchEmailReceipts(entries, receipts, walletFallback);
+      if (paypalWallet) return new Map([...paypalWalletReceipts(entries, rules, emailMatches)].map(([id, paypal]) => [id, {paypal}]));
+      return new Map([...emailMatches].map(([id, receipt]) => [id, {receipt}]));
+    });
+    return json(paypalWallet ? rows : await attachPaypalPurchases(env, primary, userId, store, month, stored, rows, receipts));
   }
   if (path === '/api/paypal-breakdown' && method === 'GET') {
     const month = url.searchParams.get('month');
@@ -254,6 +268,10 @@ export default {
     const method = request.method;
     const read = method === 'GET' || method === 'HEAD';
     try {
+      if (path === '/webhooks/resend-receipts') {
+        const status = method === 'POST' ? await receiveResendEmail(request, env) : 405;
+        return new Response(null, {status, headers: security});
+      }
       if (path.startsWith('/auth/passkey/')) {
         const {status, cookies, body} = await passkey(request, env, path);
         const response = status ? json({error: 'Passkey sign-in could not be completed.'}, status)

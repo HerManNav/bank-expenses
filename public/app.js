@@ -83,6 +83,7 @@ function updateButtons() {
   byId('save-bank-assignments').disabled = busy || !selectedAssignments().length;
   byId('choose-other-bank').disabled = busy;
   byId('copy-callback').disabled = !state;
+  for (const id of ['receipt-enable', 'receipt-copy', 'receipt-check', 'receipt-disable']) byId(id).disabled = busy;
   byId('month').disabled = busy || !state?.months.length;
   byId('trend-hide-excluded').disabled = busy;
   for (const control of byId('review-rows').querySelectorAll('button, select')) {
@@ -871,6 +872,33 @@ async function copyField(field, target, label) {
   const input = byId(field);
   try { await navigator.clipboard.writeText(input.value); show(`${label} copied.`, false, target); }
   catch { input.select(); show(`Copy the selected ${label.toLowerCase()}.`, false, target); }
+}
+
+function renderReceiptInbox(inbox) {
+  byId('receipt-enable').hidden = !inbox.available || Boolean(inbox.address);
+  byId('receipt-fields').hidden = !inbox.address;
+  byId('receipt-address').value = inbox.address ?? '';
+  byId('receipt-code').hidden = !inbox.gmailCode;
+  byId('receipt-code').textContent = inbox.gmailCode ? `Gmail confirmation code ${inbox.gmailCode}` : '';
+  show(!inbox.available ? 'Receipt forwarding is waiting for the app’s receiving address.' :
+    inbox.lastReceipt ? `Last receipt recognized ${localTime.format(new Date(inbox.lastReceipt))}.` :
+    inbox.address ? 'Waiting for purchase receipts.' : '', false, 'receipt-status');
+}
+
+async function checkReceipts() {
+  show('Checking the receipt inbox…', false, 'receipt-status');
+  try { renderReceiptInbox(await request('/api/receipt-inbox', undefined, '')); }
+  catch (error) { show(error.message, true, 'receipt-status'); }
+}
+
+byId('receipt-setup').addEventListener('toggle', event => { if (event.currentTarget.open) checkReceipts(); });
+byId('receipt-check').addEventListener('click', checkReceipts);
+byId('receipt-copy').addEventListener('click', () => copyField('receipt-address', 'receipt-status', 'Receipt address'));
+for (const [id, enabled] of [['receipt-enable', true], ['receipt-disable', false]]) {
+  byId(id).addEventListener('click', () => work('Updating the receipt address…', async () => {
+    renderReceiptInbox(await request('/api/receipt-inbox', {enabled}, ''));
+    if (!enabled) show('Receipt address disabled. Remove it from your email forwarding filter.', false, 'receipt-status');
+  }, 'receipt-status'));
 }
 byId('copy-callback').addEventListener('click', () => copyField('callback', 'connect-status', 'Redirect URL'));
 byId('copy-privacy').addEventListener('click', () => copyField('privacy-url', 'connect-status', 'Privacy URL'));
