@@ -114,7 +114,7 @@ async function api(request, env, url, userId) {
     return json(await setReceiptInbox(env, primary, userId, input.enabled));
   }
   if (url.pathname === '/api/gmail-history') {
-    const configured = gmailClientId(env);
+    const configured = gmailClientId(env, primary.owner);
     const connectedPaypal = configured && (await assignmentWorkspaces(env, primary, userId))
       .find(slot => slot.connection?.uid && isPaypalBank(slot.connection.bank));
     if (!connectedPaypal) return method === 'GET' ? json({clientId: null, state: null}) : text('Access required.', 403);
@@ -318,7 +318,8 @@ export default {
         } catch { return jump('/'); }
       }
       const asset = assets.get(path);
-      if (path === '/gmail-connect.html') return gmailClientId(env) ? page(asset, method, asset[1], gmailPageHeaders) : text('Not found.', 404);
+      if (path === '/gmail-connect.html') return gmailClientId(env, userId === 'owner')
+        ? page(asset, method, asset[1], gmailPageHeaders) : text('Not found.', 404);
       return asset && path !== '/signin.html' ? page(asset, method) : text('Not found.', 404);
     } catch (error) {
       if (url.pathname === '/auth/callback' || url.pathname.startsWith('/auth/bank/')) return jump('/?approval=retry');

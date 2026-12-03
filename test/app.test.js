@@ -133,7 +133,7 @@ test('Resend receipt webhook keeps aliases private and updates existing bank and
   env.RESEND_API_KEY = 're_synthetic';
   env.RESEND_WEBHOOK_SECRET = `whsec_${webhookKey.toBase64()}`;
   env.RESEND_RECEIPT_DOMAIN = 'fixtures.resend.app';
-  env.GMAIL_OAUTH_CLIENT_ID = '1234567890-synthetic.apps.googleusercontent.com';
+  env.GMAIL_OAUTH_TEST_CLIENT_ID = '1234567890-synthetic.apps.googleusercontent.com';
   const ownerSession = token();
   const guestSession = token();
   const guest = crypto.randomUUID();
@@ -251,9 +251,10 @@ test('Resend receipt webhook keeps aliases private and updates existing bank and
   const gmailUrl = '/api/gmail-history';
   assert.deepEqual((await (await request('/api/sync-targets')).json()).gmailHistory, {status: 'available'});
   assert.equal((await request('/gmail-connect.html', undefined, null)).status, 403);
+  assert.equal((await request('/gmail-connect.html', undefined, guestSession)).status, 404);
   assert.doesNotMatch((await request('/')).headers.get('content-security-policy'), /google/);
   assert.match((await request('/gmail-connect.html')).headers.get('content-security-policy'), /https:\/\/gmail\.googleapis\.com/);
-  assert.equal((await (await request(gmailUrl)).json()).clientId, env.GMAIL_OAUTH_CLIENT_ID);
+  assert.equal((await (await request(gmailUrl)).json()).clientId, env.GMAIL_OAUTH_TEST_CLIENT_ID);
   assert.deepEqual(await (await request(gmailUrl, {action: 'skip'})).json(), {status: 'skipped'});
   assert.deepEqual((await (await request('/api/sync-targets')).json()).gmailHistory, {status: 'skipped'});
   assert.deepEqual(await (await request(gmailUrl, {action: 'save', receipts: [item]})).json(), {imported: 1});

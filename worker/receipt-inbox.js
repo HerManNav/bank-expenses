@@ -99,13 +99,13 @@ export function importPurchaseReceipts(env, primary, input) {
   });
 }
 
-export function gmailClientId(env) {
-  return /^\d{6,24}-[a-z0-9-]{8,100}\.apps\.googleusercontent\.com$/.test(env.GMAIL_OAUTH_CLIENT_ID ?? '')
-    ? env.GMAIL_OAUTH_CLIENT_ID : null;
+export function gmailClientId(env, owner) {
+  const clientId = env.GMAIL_OAUTH_CLIENT_ID ?? (owner ? env.GMAIL_OAUTH_TEST_CLIENT_ID : undefined);
+  return /^\d{6,24}-[a-z0-9-]{8,100}\.apps\.googleusercontent\.com$/.test(clientId ?? '') ? clientId : null;
 }
 
 export async function gmailHistoryStatus(env, primary) {
-  const clientId = gmailClientId(env);
+  const clientId = gmailClientId(env, primary.owner);
   return {clientId, state: clientId ? await primary.read(gmailHistoryKey, null) : null};
 }
 
