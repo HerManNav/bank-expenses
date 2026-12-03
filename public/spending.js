@@ -1,10 +1,10 @@
 import { DEFAULT_RULES, categoryRule, gymMembershipTerms } from './categories.js';
 import { findMerchantCategory } from './merchant-directory.js';
 import { genericGoogleMerchant, isPaypalCharge, normalized, transferLabel, transferWords, unconfirmedTraspaso } from './transaction-text.js';
+import { emptyReport, reviewCategory } from './spending-view.js';
 
 export { DEFAULT_RULES } from './categories.js';
-
-export const reviewCategory = 'Needs review';
+export { reviewCategory, spendingSegments } from './spending-view.js';
 
 const otherRental = /\b(?:lloguer|alquiler) (?:(?:d|de|del|dels|de la|de les|d un|d una|de un|de una) )?(?:cotxes?|coches?|vehicles?|vehiculos?|bicicletes?|bicicletas?|furgonetes?|furgonetas?|motos?|garatges?|garajes?|trasters?|trasteros?|maquinaria|material|audiovisual|fibra (?:fosca|oscura))\b|\b(?:rent a car|car rental)\b/;
 const rentTerms = new Set(['lloguer', 'alquiler']);
@@ -44,6 +44,7 @@ const merchantPatterns = new Map([
   ['Clothing & footwear', /\b(?:rapid ?regidor|zee ?man)\b/],
   ['Sports & outdoors', /\bguara ?(?:mascun|deportes)\b/],
   ['Cinema', /\bmooby(?: ?cinem(?:a|as|es))?\b/],
+  ['Vehicle maintenance', /\b(?:(?:itv|i t v)\b(?! (?:x|hub|player|studios?)\b)|inspeccion tecnica de vehiculos|inspeccio tecnica de vehicles)\b/],
   ['Wallapop', /\bwalla ?pop\b/],
   ['Insurance', /\b(?:(?:recibo|rebut|prima|poliza|polissa|cuota|quota|renovacion|renovacio) (?:(?:de|del|d) )?(?:(?:la|l) )?(?:seguros?|asseguranc(?:a|es))|(?:seguros?|asseguranc(?:a|es)) (?:(?:de|del|d) )?(?:(?:la|l) )?(?:auto|automovil|cotxe|coche|moto|hogar|llar|salud|salut|vida|decesos|viatge|viaje|accidents?|accidentes|mascotes|mascotas|dental|caucion|caucio|lloguer|impago|impagament|multirriesgo|multirisc))\b/],
 ]);
@@ -120,19 +121,6 @@ function spendingGroups(transactions) {
     bucket.categories.get(category).cents -= cents;
   }
   return [...grouped.values()].map(group => ({...group, categories: [...group.categories.values()].sort(sorted)})).sort(sorted);
-}
-
-export function spendingSegments({groups}, {group, category, excluded = []} = {}) {
-  const omitted = new Set(excluded);
-  if (group) {
-    const categories = groups.find(item => item.name === group)?.categories ?? [];
-    return categories.filter(item => !category || item.name === category).map(({name, cents}) =>
-      omitted.has(name) ? {name, cents: 0, excludedCents: cents} : {name, cents, excludedCents: 0});
-  }
-  return groups.map(({name, cents, categories}) => {
-    const excludedCents = categories.reduce((total, item) => total + (omitted.has(item.name) ? item.cents : 0), 0);
-    return {name, cents: cents - excludedCents, excludedCents};
-  });
 }
 
 function classifyTransaction([date, cents, party, description, evidence], index) {
@@ -273,6 +261,7 @@ function classifyBankTransaction(record, index) {
 }
 
 export function summarize(records) {
+  if (!records.length) return emptyReport();
   const transactions = records.map(classifyBankTransaction);
   let internalTotal = 0;
   let possibleTotal = 0;

@@ -1,5 +1,6 @@
-import { DEFAULT_RULES, reviewCategory, spendingSegments, summarize } from './spending.js';
-import { categoryRule } from './categories.js';
+import { reviewCategory, spendingSegments } from './spending-view.js';
+import { categoryRule, DEFAULT_RULES } from './categories.js';
+import { calculateReport, calculateWorkbook } from './report-client.js';
 import { donutHit, donutSlices, drawDonut } from './chart.js';
 import { chartColor } from './chart-palette.js';
 import { lastTwelveMonths, renderTrend, summarizeTrend } from './trend.js';
@@ -133,13 +134,25 @@ function monthRecords(month, revision = state.lastSync) {
   return entry.promise;
 }
 
+function monthReport(month, revision = state.lastSync) {
+  const records = monthRecords(month, revision);
+  const entry = monthRequests.get(month);
+  entry.report ??= records.then(calculateReport).catch(error => {
+    entry.report = undefined;
+    throw error;
+  });
+  return entry.report;
+}
+
 async function loadMonth(view = chartView, source) {
-  const records = view.month ? await monthRecords(view.month) : [];
+  const [records, summary] = view.month ? await Promise.all([monthRecords(view.month), monthReport(view.month)])
+    : [[], await calculateReport([])];
   const monthChanged = Boolean(report) && chartView.month !== view.month;
   keepChartPosition(source, () => {
     chartView = view;
     byId('month').value = view.month;
     currentRecords = records;
+    report = summary;
     render(monthChanged);
   });
 }
@@ -287,7 +300,7 @@ async function updateTrend() {
     for (let index = 0; index < available.length; index += 4) {
       if (generation !== trendGeneration) return;
       const batch = await Promise.all(available.slice(index, index + 4).map(async month =>
-        [month, summarize(await monthRecords(month, lastSync))]));
+        [month, await monthReport(month, lastSync)]));
       for (const [month, monthly] of batch) reports.set(month, monthly);
     }
     if (generation !== trendGeneration) return;
@@ -687,7 +700,6 @@ function renderInvestments() {
 }
 
 function render(monthChanged) {
-  report = summarize(currentRecords);
   const hasPaypal = !isPaypalBank(state.bank) && report.transactions.some(item => item.paypal);
   byId('open-paypal-review').hidden = byId('paypal-review-option').hidden = !hasPaypal;
   if (monthChanged) byId('paypal-sync-results').hidden = true;
@@ -1151,13 +1163,12 @@ async function syncFromBank({extendedHistory = false, includePaypal = false, res
 }
 byId('sync').addEventListener('click', () => work('', () => syncFromBank({includePaypal: true})));
 byId('download').addEventListener('click', () => work('Preparing your Excel workbook…', async () => {
-  const {workbook} = await import('./excel.js');
   const months = [];
   for (let index = 0; index < state.months.length; index += 4) {
     months.push(...await Promise.all(state.months.slice(index, index + 4).map(async month =>
       [month, await request(`/api/month?${new URLSearchParams({month, revision: state.lastSync})}`)])));
   }
-  const blob = new Blob(workbook(months, state.lastSync), {type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+  const blob = new Blob(await calculateWorkbook(months, state.lastSync), {type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;

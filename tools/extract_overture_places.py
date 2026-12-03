@@ -5,12 +5,12 @@ from pathlib import Path
 
 import duckdb
 
-from build_merchant_directory import PROPERTY_TYPES
+from build_merchant_directory import PLACE_CONFIDENCE, PROPERTY_TYPES
 
 SPAIN = ((-10, 4.5, 35, 44), (-19, -13, 27, 30))
 
 
-def main(release, output, extension_dir):
+def main(release, output, extension_dir, confidence):
     with duckdb.connect() as connection:
         if extension_dir:
             extension_dir.mkdir(parents=True, exist_ok=True)
@@ -37,9 +37,9 @@ def main(release, output, extension_dir):
               AND list_contains(list_transform(addresses, lambda address: address.country), 'ES')
               AND names.primary IS NOT NULL
               AND COALESCE(operating_status, '') NOT IN ('closed', 'permanently_closed')
-              AND (confidence >= 0.98 OR (confidence >= 0.85 AND taxonomy.primary IN ({property_types})))
+              AND (confidence >= ? OR (confidence >= 0.85 AND taxonomy.primary IN ({property_types})))
             """,
-            params=[[filename for (filename,) in files], *coordinates, *sorted(PROPERTY_TYPES)],
+            params=[[filename for (filename,) in files], *coordinates, confidence, *sorted(PROPERTY_TYPES)],
         )
         extract.write_csv(str(output))
 
@@ -49,5 +49,6 @@ if __name__ == '__main__':
     parser.add_argument('release')
     parser.add_argument('output', type=Path)
     parser.add_argument('--extension-dir', type=Path)
+    parser.add_argument('--confidence', type=float, default=PLACE_CONFIDENCE)
     args = parser.parse_args()
-    main(args.release, args.output, args.extension_dir)
+    main(args.release, args.output, args.extension_dir, args.confidence)

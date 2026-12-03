@@ -7,6 +7,7 @@
   "preview_urls": false,
   "observability": {"enabled": false},
   "build": {"command": "node tools/build-assets.mjs"},
+  "assets": {"directory": "./public/static"},
   "triggers": {"crons": []},
   "ratelimits": [{"name": "SIGNUP_LIMITER", "namespace_id": "45091631", "simple": {"limit": 10, "period": 60}}],
   "d1_databases": [{"binding": "DB", "database_name": "bank-expenses", "database_id": "d58e052a-98d1-44bc-8971-ab0121069b80"}]

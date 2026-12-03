@@ -1,5 +1,5 @@
 import { chartColor } from './chart-palette.js';
-import { spendingSegments } from './spending.js';
+import { spendingSegments } from './spending-view.js';
 
 const madridMonth = new Intl.DateTimeFormat('en', {timeZone: 'Europe/Madrid', year: 'numeric', month: 'numeric'});
 const shortMonth = new Intl.DateTimeFormat(undefined, {month: 'short', timeZone: 'UTC'});

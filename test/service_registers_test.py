@@ -5,7 +5,7 @@ from pathlib import Path
 from sys import path
 
 path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-from build_merchant_directory import named_property_service, normalized, service_name
+from build_merchant_directory import locality_names, named_property_service, normalized, service_name
 from service_registers import company_number, domain_companies, energy_companies, property_companies, telecom_companies
 
 
@@ -19,6 +19,17 @@ class RegisterTests(unittest.TestCase):
         source = self.folder / name
         source.write_text(text, encoding=encoding)
         return source
+
+    def test_municipalities_read_all_provinces_and_normalize_alternative_names(self):
+        source = self.folder / 'municipalities.xlsx'
+        with zipfile.ZipFile(source, 'w') as workbook:
+            workbook.writestr('xl/sharedStrings.xml', '<sst><si><t>NOMBRE</t></si><si><t>Agurain/Salvatierra</t></si>'
+                              "<si><t>Hospitalet de Llobregat, L'</t></si></sst>")
+            workbook.writestr('xl/worksheets/sheet1.xml', '<worksheet><sheetData><row><c r="D3" t="s"><v>0</v></c>'
+                              '<c r="D4" t="s"><v>1</v></c></row></sheetData></worksheet>')
+            workbook.writestr('xl/worksheets/sheet8.xml', '<worksheet><sheetData><row><c r="D4" t="s"><v>2</v></c>'
+                              '</row></sheetData></worksheet>')
+        self.assertEqual(locality_names(source), {'agurain', 'salvatierra', 'hospitalet de llobregat', 'l hospitalet de llobregat'})
 
     def test_company_identifiers_are_used_only_to_join_corporate_rows(self):
         self.assertEqual(company_number('ES B-12345678'), 'B12345678')

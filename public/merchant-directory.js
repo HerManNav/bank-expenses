@@ -1,7 +1,7 @@
 import { directoryData } from './merchant-directory-data.js';
-import { normalized } from './transaction-text.js';
+import { normalized, transferLabel } from './transaction-text.js';
 
-const bankPrefix = /^(?:(?:compra|pagament|pago)(?: (?:(?:(?:amb|con) )?(?:targeta|tarjeta)(?: (?:a|en))?|a|en))?|tpv|pos|sum ?up|paycomet|stripe) /;
+const bankPrefix = /^(?:(?:compra|pagament|pago)(?: (?:(?:(?:amb|con) )?(?:targeta|tarjeta)(?: (?:a|en))?|a|en))?|tpv|pos|sum ?up|paycomet|stripe)(?: |$)/;
 const branchCode = /^(?:bcn|barcelona|terrassa|madrid|espana|es|\d+)$/;
 const branchSuffix = / (?:bcn|barcelona|terrassa|madrid) (?:es|espana)(?: \d+)?$/;
 const legalSuffix = / (?:s l u|s l|s a u|s a|sl|slu|sa|sau|scp|sccp)$/;
@@ -10,9 +10,11 @@ const numberedBranch = /^(\p{L}{3,})\d{2,8}$/u;
 const countryCode = /^(?:es|esp|espana|espanya|spain)$/;
 const locationField = /^(?:ciudad|ciutat|localidad|localitat|municipio|municipi|provincia|calle|carrer|avenida|avinguda|passeig|paseo|address|city)$/;
 const dateField = /^(?:del|el|al|fecha|data|cada)$/;
-const genericLead = /^(?:alimentacio|alimentacion|apartaments?|apartamentos?|barcelona|bocadillos|cafeteria|centre|centro|comerc|comercio|comercial|distribucio|distribuciones?|distribuidora|comercializadora|comercialitzadora|farmacia|ferreteria|fruteria|gimnasio|hotel|market|mercado|merchant|pasteleria|pastisseria|peluqueria|perruqueria|restaurante?|supermercad[oa]s?|supermercats?|tienda|inmobiliarias?|immobiliari(?:a|es)|fincas|finques|propiedades|immobles|inmuebles|energia|energy|electricidad|electricitat|network|telecomunicaciones|telecomunicacions|internet|hosting|servicios|serveis|gestion|gestio|administracion|administracio)$/;
+const genericLead = /^(?:alimentacio|alimentacion|apartaments?|apartamentos?|barcelona|bocadillos|cafeteria|centre|centro|comerc|comercio|comercial|consulta|consultant|consulting|consultoria|asesoria|assessoria|distribucio|distribuciones?|distribuidora|comercializadora|comercialitzadora|farmacia|ferreteria|fruteria|gimnasio|hotel|market|mercado|merchant|pasteleria|pastisseria|peluqueria|perruqueria|restaurante?|supermercad[oa]s?|supermercats?|tienda|inmobiliarias?|immobiliari(?:a|es)|fincas|finques|propiedades|immobles|inmuebles|energia|energy|electricidad|electricitat|network|telecomunicaciones|telecomunicacions|internet|hosting|servicios|serveis|gestion|gestio|administracion|administracio)$/;
 let index;
-let shortNames;
+let shortBuckets;
+const shortMatches = new Map();
+const shortPrefixLength = 5;
 
 function merchantText(label) {
   return normalized(label).replace(bankPrefix, '').replace(bankPrefix, '');
@@ -93,34 +95,22 @@ function tradingName(text, ignoreName) {
   return lookupName(text, ignoreName) ?? lookupName(text.replace(legalSuffix, ''), ignoreName);
 }
 
-function buildShortNameIndex() {
-  const namesByAlias = new Map();
-  for (const [category, names] of Object.entries(directoryData)) {
-    for (const name of names) {
-      const words = name.split(' ');
-      const [first, second] = words;
-      const aliases = [];
-      const compact = words.join('');
-      if (words.length <= 5 && name.length >= 6) aliases.push(name);
-      if (words.length > 1) {
-        if (compact.length >= 9) aliases.push(compact);
-        if (words.length > 2 && !genericLead.test(first) && !branchCode.test(first)) {
-          if (/^\p{L}{6,}$/u.test(first)) aliases.push(first);
-          if (first.length + second.length >= 10) {
-            for (let length = 2; length < Math.min(words.length, 6); length++) {
-              const prefix = words.slice(0, length);
-              aliases.push(prefix.join(' '), prefix.join(''));
-            }
-          }
-        }
-      }
-      for (const alias of aliases) {
-        if (!namesByAlias.has(alias)) namesByAlias.set(alias, category);
-        else if (namesByAlias.get(alias) !== category) namesByAlias.set(alias, null);
-      }
+function shortAliases(name) {
+  const words = name.split(' ');
+  const [first, second] = words;
+  const aliases = [];
+  const compact = words.join('');
+  if (words.length <= 5 && name.length >= 6) aliases.push(name);
+  if (words.length > 1 && compact.length >= 9) aliases.push(compact);
+  if (words.length <= 2 || genericLead.test(first) || branchCode.test(first)) return aliases;
+  if (/^\p{L}{6,}$/u.test(first)) aliases.push(first);
+  if (first.length + second.length >= 10) {
+    for (let length = 2; length < Math.min(words.length, 6); length++) {
+      const prefix = words.slice(0, length);
+      aliases.push(prefix.join(' '), prefix.join(''));
     }
   }
-  return namesByAlias;
+  return aliases;
 }
 
 function matchShortName(label) {
@@ -129,17 +119,31 @@ function matchShortName(label) {
   words = words.join(' ').replace(legalSuffix, '').split(' ');
   const compact = words.join('');
   if (words.length > 5 || compact.length < 6 || branchCode.test(words[0]) || genericLead.test(words[0])) return undefined;
-  shortNames ??= buildShortNameIndex();
-  const spaced = shortNames.get(words.join(' '));
-  const joined = compact.length >= 9 ? shortNames.get(compact) : undefined;
-  if (spaced === null || joined === null || (spaced && joined && spaced !== joined)) return undefined;
-  return spaced ?? joined;
+  const spaced = words.join(' ');
+  if (shortMatches.has(spaced)) return shortMatches.get(spaced) ?? undefined;
+  // Full and contracted names share this prefix. Generate variants only for the matching bucket.
+  shortBuckets ??= Map.groupBy(index.keys(), name => name.replaceAll(' ', '').slice(0, shortPrefixLength));
+  const joined = compact.length >= 9 ? compact : undefined;
+  let winner;
+  for (const candidate of shortBuckets.get(compact.slice(0, shortPrefixLength)) ?? []) {
+    if (!shortAliases(candidate).some(alias => alias === spaced || alias === joined)) continue;
+    const category = index.get(candidate);
+    if (winner && winner !== category) {
+      winner = null;
+      break;
+    }
+    winner = category;
+  }
+  if (shortMatches.size >= 1024) shortMatches.delete(shortMatches.keys().next().value);
+  shortMatches.set(spaced, winner);
+  return winner ?? undefined;
 }
 
 export function findMerchantCategory(party, description, {ignoreName, allowShortNames = true} = {}) {
+  if (transferLabel(party, '')) party = '';
   const direct = matchLabel(party, ignoreName);
   if (direct !== undefined) return direct ?? undefined;
-  const notes = description.split(' | ');
+  const notes = description.split(' | ').filter(part => !transferLabel(part, ''));
   let category;
   for (const part of notes) {
     const candidate = matchLabel(part, ignoreName);

@@ -7,8 +7,17 @@ import re
 import unicodedata
 from collections import defaultdict
 from pathlib import Path
+from xml.etree import ElementTree
+from zipfile import ZipFile
 
 from service_registers import domain_companies, energy_companies, property_companies, telecom_companies
+
+PLACE_CONFIDENCE = 0.91
+HIGH_CONFIDENCE = 0.98
+GEOGRAPHIC_NAMES = {
+    'aravaca', 'canarias', 'cataluna', 'catalunya', 'el hierro', 'euskadi', 'fuerteventura', 'galicia',
+    'gran canaria', 'ibiza', 'la gomera', 'la graciosa', 'la palma', 'lanzarote', 'mallorca', 'menorca', 'tenerife',
+}
 
 BARCELONA_CODES = {
     'Groceries': '1000020 1002000 1003000 1005000 1007000',
@@ -72,6 +81,15 @@ ACTIVITY_CODES = {
     'Cinema': '5914',
     'Gyms & fitness': '9313',
     'Events, fairs & festivals': '9004',
+    'Recreation & games': '9321 9329',
+    'Medical & dental': '8621 8622 8623 8690',
+    'Veterinary care': '7500',
+    'Home services': '4321 4322 4332 8121',
+    'Professional services': '6910 6920 7111 7112',
+    'Travel services': '7711 7911 7912 7990',
+    'Shipping & postage': '5310 5320',
+    'Laundry & dry cleaning': '9601',
+    'Classes & tuition': '8551 8552 8559',
     'Insurance': '6511 6512 6520 6622',
     'Real state': '6831',
     'Property management': '6832',
@@ -80,24 +98,36 @@ ACTIVITY_CODES = {
     'Hosting & domains': '6311',
 }
 PLACE_TYPES = {
-    'Bars & cafés': 'restaurant bar cafe coffee_shop casual_eatery dance_club',
+    'Bars & cafés': 'restaurant bar cafe coffee_shop casual_eatery dance_club lounge brewery winery',
     'Takeaway & delivery': 'fast_food_restaurant',
     'Groceries': 'food_and_beverage_store convenience_store',
     'Bakeries': 'bakery',
     'Clothing & footwear': 'fashion_and_apparel_store',
-    'Beauty & personal care': 'personal_or_beauty_service personal_care_and_beauty_store',
+    'Beauty & personal care': 'personal_or_beauty_service personal_care_and_beauty_store wellness_service',
     'Home & DIY': 'hardware_home_and_garden_store',
-    'Stays & accommodation': 'hotel campground',
-    'Vehicle maintenance': 'automotive_service',
+    'Stays & accommodation': 'hotel campground bed_and_breakfast resort hostel motel',
+    'Vehicle maintenance': 'automotive_service vehicle_parts_store',
     'Pharmacy': 'pharmacy_and_drug_store',
     'Electronics & appliances': 'electronics_store',
     'Gyms & fitness': 'gym fitness_studio',
     'Sports & outdoors': 'sporting_goods_store',
-    'General merchandise': 'second_hand_store',
+    'General merchandise': 'second_hand_store discount_store warehouse_club_store',
     'Gas': 'gas_station',
     'Parking & tolls': 'parking parking_lot parking_garage',
     'Pet supplies': 'animal_and_pet_store',
     'Toys & games': 'toys_and_games_store',
+    'Flowers & gifts': 'flowers_and_gifts_store',
+    'Books & stationery': 'books_music_and_video_store office_supply_store arts_crafts_and_hobby_store printing_service',
+    'Medical & dental': 'dental_clinic physical_medicine_and_rehabilitation behavioral_or_mental_health_clinic specialized_health_care diagnostics_imaging_or_lab_service vision_or_eye_care_clinic reproductive_perinatal_and_womens_care outpatient_care_facility medical_service hospital surgery',
+    'Veterinary care': 'veterinary_care veterinary_clinic',
+    'Home services': 'home_service building_or_construction_service',
+    'Professional services': 'attorney_or_law_firm legal_service professional_service design_service',
+    'Events, fairs & festivals': 'event_or_party_service music_venue theatre_venue',
+    'Recreation & games': 'amusement_park',
+    'Travel services': 'travel_service',
+    'EV charging': 'ev_charging_station',
+    'Shipping & postage': 'shipping_or_delivery_service',
+    'Laundry & dry cleaning': 'laundry_service',
 }
 PLACE_DETAIL_TYPES = {
     'Bakeries': 'bakery patisserie_cake_shop custom_cakes_shop cupcake_shop donut_shop',
@@ -114,7 +144,7 @@ PLACE_DETAIL_TYPES = {
     'Opticians': 'optician eyewear_and_opticians eyewear_store',
     'Musical instruments': 'musical_instrument_store',
     'Events, fairs & festivals': 'concert_hall music_venue performing_arts_venue festival',
-    'Real state': 'real_estate_agent apartment_agent commercial_real_estate',
+    'Real state': 'real_estate_agency real_estate_agent apartment_agent commercial_real_estate',
     'Property management': 'property_management',
     'Phone & internet': 'telecommunications_company telecommunications_service',
     'Internet & fiber': 'internet_service_provider',
@@ -122,9 +152,21 @@ PLACE_DETAIL_TYPES = {
     'Water': 'water_utility_provider',
     'Web & IT services': 'web_designer software_development internet_marketing_service',
     'Hosting & domains': 'web_hosting_service',
+    'Recreation & games': 'arcade amusement_arcade billiards_hall billiards_and_pool_hall pool_hall bowling_alley escape_room miniature_golf_course kids_recreation_and_party indoor_playground go_kart_track trampoline_park laser_tag_center',
+    'Veterinary care': 'veterinarian veterinary_clinic veterinary_hospital animal_hospital',
+    'Pet supplies': 'pet_groomer pet_grooming pet_boarding_service pet_supply_store pet_store',
+    'Travel services': 'travel_agency tour_operator tour_agency tour_guide car_rental_service recreational_vehicle_rental_service bike_rental',
+    'Classes & tuition': 'language_school music_school private_tutor tutoring_service dance_school art_school cooking_school vocational_school',
+    'Professional services': 'accountant accounting_firm tax_preparation_service architect architecture_firm notary_public certified_public_accountant',
+    'Shipping & postage': 'courier_service delivery_service post_office',
+    'Laundry & dry cleaning': 'laundromat laundrette dry_cleaning laundry_service',
+    'Home services': 'electrician plumber locksmith roofing_service home_cleaning_service carpenter appliance_repair_service',
+    'Flowers & gifts': 'florist flower_shop gift_shop',
+    'Vehicle maintenance': 'vehicle_inspection_service motor_vehicle_inspection_station auto_repair_shop tire_shop auto_parts_store',
 }
 NON_MERCHANT_TYPES = {
-    'private_lodging', 'vacation_rental', 'vacation_home_rental', 'holiday_home', 'apartment_rental', 'tobacco_shop',
+    'private_lodging', 'vacation_rental', 'vacation_home_rental', 'holiday_home', 'holiday_rental_home', 'apartment_rental',
+    'tobacco_shop', 'betting_center', 'adult_entertainment', 'atm', 'automated_teller_machine',
 }
 LOCAL_ACTIVITY_LABELS = {
     'Bars & cafés': r'\b(?:restaurant(?:e|s|es)?|bar|cafeteria|orxateria|horchateria)\b',
@@ -154,8 +196,11 @@ GENERIC = set('''bar bars cafe cafeteria coffee restaurant restaurante restauran
     ferreteria bricolatge parking parquing public publico garatge gimnasio gimnas fitness crossfit entrenament
     studio estudio sport wellness club equipaments equipamiento wellness centre cultural esportiu poliesportiu
     municipal instalaciones instal lacions deporte esports sa sl slne slu scp sccp s l u no name sense nom
-    sn sz sin nombre actividad activitat buits oficina articulos generales varios altres merchant comercio comerc'''.split())
+    sn sz sin nombre actividad activitat buits oficina articulos generales varios altres merchant comercio comerc
+    consult consultant consulta consultorio consultori consultor consulting consultancy asesoria assessoria gestion gestio
+    compra tarjeta targeta cargo pago pagament datos dada dades identificado identificat desconocido desconegut'''.split())
 PLACEHOLDER = re.compile(r'^(?:s n|sn|s d|n d|nd|n a|na|sense nom|sin nombre|no consta|sense retol|sin rotulo|'
+                         r'sin datos|sense dades|'
                          r'vivienda(?: de uso)? turistic[ao]|habitatge(?: d us| us)? turistic|hut(?:b|g|l|t)?|'
                          r'comunitat de propietaris|comunidad de propietarios|parking privat|aparcament privat)\b')
 DRIVING = re.compile(r'\b(?:auto ?escol(?:a|es)|auto ?escuel(?:a|as)|escola de conduccio|escuela de conduccion)\b')
@@ -184,6 +229,28 @@ def normalized(value):
     characters = (character for character in unicodedata.normalize('NFD', value).lower()
                   if not unicodedata.category(character).startswith('M'))
     return ' '.join(''.join(character if character.isalnum() else ' ' for character in characters).split())
+
+
+def locality_names(path):
+    if path is None:
+        return set()
+    names = set()
+    with ZipFile(path) as workbook:
+        strings = [''.join(text.text or '' for text in entry.iterfind('.//{*}t'))
+                   for entry in ElementTree.fromstring(workbook.read('xl/sharedStrings.xml'))]
+        for sheet in workbook.namelist():
+            if not re.fullmatch(r'xl/worksheets/sheet\d+\.xml', sheet):
+                continue
+            for cell in ElementTree.fromstring(workbook.read(sheet)).iterfind('.//{*}c'):
+                value = cell.find('{*}v')
+                if not re.fullmatch(r'D\d+', cell.get('r', '')) or cell.get('t') != 's' or value is None:
+                    continue
+                for variant in strings[int(value.text)].split('/'):
+                    name, _, article = variant.partition(',')
+                    names.add(normalized(name))
+                    if article:
+                        names.add(normalized(f'{article.strip()} {name.strip()}'))
+    return names - {'', 'nombre'}
 
 
 def usable_name(name):
@@ -225,14 +292,17 @@ def code_lookup(groups):
 
 
 def build(barcelona, sports, terrassa, diba, madrid, tourism, insurers, places, confidence,
-          energy=None, telecom=None, property_register=None, domains=None):
+          energy=None, telecom=None, property_register=None, domains=None, municipalities=None):
     candidates = defaultdict(set)
+    localities = locality_names(municipalities) | GEOGRAPHIC_NAMES
 
-    def add(name, category):
+    def add(name, category, target=None):
         if category in SERVICE_CATEGORIES:
             name = service_name(name)
         if category and name and usable_name(name):
-            candidates[LEGAL_SUFFIX.sub('', name)].add(category)
+            name = LEGAL_SUFFIX.sub('', name)
+            if name not in localities:
+                (candidates if target is None else target)[name].add(category)
 
     categories = code_lookup(BARCELONA_CODES)
     for raw, code, active in rows(barcelona, ('Nom_Local', 'Codi_Activitat_2022', 'Codi_Principal_Activitat')):
@@ -280,6 +350,7 @@ def build(barcelona, sports, terrassa, diba, madrid, tourism, insurers, places, 
 
     vetted = dict(candidates)
     candidates.clear()
+    high_confidence = defaultdict(set)
     broad = code_lookup(PLACE_TYPES)
     specific = code_lookup(PLACE_DETAIL_TYPES)
     for raw, detail, kind, score in rows(places, ('name', 'category', 'basic_category', 'confidence')):
@@ -290,11 +361,14 @@ def build(barcelona, sports, terrassa, diba, madrid, tourism, insurers, places, 
         if not candidate and (detail not in PROPERTY_TYPES or score < 0.85):
             continue
         name = normalized(raw)
+        words = name.split()
+        if len(words) == 3 and words[-1] in {'es', 'espana', 'espanya', 'spain'} and words[-2] in localities:
+            continue
         category = named_property_service(name, detail, score) or candidate
         if category:
-            add(name, category)
+            add(name, category, high_confidence if score >= HIGH_CONFIDENCE else candidates)
 
-    combined = candidates | vetted
+    combined = candidates | high_confidence | vetted
     candidates = defaultdict(set)
     for source in (energy_companies(energy) if energy else (), telecom_companies(telecom) if telecom else (),
                    property_companies(property_register) if property_register else (), domain_companies(domains) if domains else ()):
@@ -329,15 +403,18 @@ if __name__ == '__main__':
     cli = argparse.ArgumentParser(description=__doc__)
     for name in ('barcelona', 'sports', 'terrassa', 'diba', 'madrid', 'tourism', 'insurers', 'places', 'output'):
         cli.add_argument(name, type=Path)
-    cli.add_argument('--confidence', type=float, default=0.98, help='Minimum Overture confidence (0 to 1).')
+    cli.add_argument('--confidence', type=float, default=PLACE_CONFIDENCE, help='Minimum Overture confidence (0 to 1).')
+    cli.add_argument('--min-names', type=int, default=500_000, help='Reject undersized release exports.')
     cli.add_argument('--energy', nargs=4, type=Path, metavar=('ELECTRICITY', 'GAS', 'ELECTRIC_NETWORK', 'GAS_NETWORK'))
     cli.add_argument('--telecom', type=Path, help='CNMC public telecom ZIP export.')
     cli.add_argument('--property-register', type=Path, help='Madrid RAIN CSV.')
     cli.add_argument('--domains', type=Path, help='Directory containing the public Red.es registrar pages.')
+    cli.add_argument('--municipalities', type=Path, help='INE municipal names workbook, 26codmun.xlsx.')
     args = cli.parse_args()
     directory = build(args.barcelona, args.sports, args.terrassa, args.diba, args.madrid, args.tourism,
-                      args.insurers, args.places, args.confidence, args.energy, args.telecom, args.property_register, args.domains)
-    if sum(map(len, directory.values())) < 150_000:
-        raise ValueError('The directory has fewer than 150,000 distinct categorized merchant names.')
+                      args.insurers, args.places, args.confidence, args.energy, args.telecom, args.property_register, args.domains,
+                      args.municipalities)
+    if sum(map(len, directory.values())) < args.min_names:
+        raise ValueError(f'The directory has fewer than {args.min_names:,} distinct categorized merchant names.')
     write(directory, args.output)
     print(f'{sum(map(len, directory.values())):,} unique names across {len(directory)} categories.')

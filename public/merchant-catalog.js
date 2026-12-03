@@ -252,6 +252,7 @@ const merchants = {
       'mobile world congress', 'barcelona beach festival', 'guitar bcn'],
     'Ticketing platforms': ['ticketmaster', 'entradas com', 'eventbrite', 'entradium', 'dice fm'],
   },
+  'Recreation & games': {Retruc: ['eskokat', '8 retruc', 'retruc bcn', 'retruc barcelona']},
   'Clothing & footwear': {
     Mango: ['mango'], Desigual: ['desigual'], 'Massimo Dutti': ['massimo dutti'], Munich: ['munich sports'], Zara: ['zara'],
     Zeeman: ['zeeman'], 'Ràpid Regidor': ['rapid regidor', 'rapidregidor'],
@@ -295,6 +296,8 @@ const merchants = {
   'Home & DIY': {
     'Servei Estació': ['servei estació'], 'FesMés': ['fesmés', 'fes més'], 'Casa Viva': ['casa viva'],
     'Leroy Merlin': ['leroy merlin'], IKEA: ['ikea'], Textura: ['textura interiors'],
+    'Ferreteria AnWal': ['ferreteria anwal', 'anwal ferreteria', 'ferreteria menaje anwal', 'anwal menaje',
+      'anwal hospitalet', 'anwal l hospitalet', 'anwal lhospitalet'],
   },
   'Books & stationery': {
     Abacus: ['abacus'], Laie: ['laie'], 'La Central': ['llibreria la central'], 'Casa del Libro': ['casa del libro'],

@@ -83,6 +83,15 @@ test('every spending category has equivalent Spanish and Catalan statement fixtu
     ['Software & cloud', 'Suscripción de software', 'Subscripció de programari'],
     ['Gaming subscriptions', 'Suscripción de videojuegos', 'Subscripció de videojocs'],
     ['Video games', 'Compra de videojuegos', 'Compra de videojocs'],
+    ['Recreation & games', 'Salón recreativo', 'Saló recreatiu'],
+    ['Flowers & gifts', 'Flores y regalos', 'Flors i regals'],
+    ['Veterinary care', 'Clínica veterinaria', 'Clínica veterinària'],
+    ['Home services', 'Servicio de fontanería', 'Servei de lampisteria'],
+    ['Professional services', 'Asesoría fiscal', 'Assessoria fiscal'],
+    ['Travel services', 'Agencia de viajes', 'Agència de viatges'],
+    ['Shipping & postage', 'Servicio de mensajería', 'Servei de missatgeria'],
+    ['Laundry & dry cleaning', 'Lavandería', 'Bugaderia'],
+    ['Classes & tuition', 'Clases de idiomas', 'Classes d’idiomes'],
     ['Gyms & fitness', 'Cuota de gimnasio', 'Quota de gimnàs'],
     ['Real state', 'Intermediación inmobiliaria', 'Intermediació immobiliària'],
     ['Property management', 'Administración de fincas', 'Administració de finques'],
@@ -118,6 +127,7 @@ test('every spending category has equivalent Spanish and Catalan statement fixtu
 test('every directory name resolves as an exact label and within bank metadata', t => {
   const names = new Map(Object.entries(directoryData).flatMap(([category, entries]) =>
     entries.map(entry => [entry, category])));
+  assert.ok(names.size >= 500_000, 'Distinct merchant names');
   let collisions = 0;
   for (const [name, category] of names) {
     assert.equal(findMerchantCategory(name, ''), category, `Trading name ${name}`);
@@ -131,6 +141,25 @@ test('every directory name resolves as an exact label and within bank metadata',
       ambiguous ? undefined : category, `Branch label ${name}`);
   }
   t.diagnostic(`${(names.size * 5).toLocaleString('en')} combinations across ${names.size.toLocaleString('en')} names, including ${collisions} ambiguous branch matches`);
+});
+
+test('AnWal in Hospitalet, Eskokat and vehicle inspections match distinct statement labels', () => {
+  const expected = [
+    ['PAGAMENT TPV 576 ANWAL HOSPITALET PRESENCIAL', 'Home & DIY'],
+    ['FERRETERÍA MENAJE ANWAL 33779 BCN', 'Home & DIY'],
+    ['ANWAL ALIMENTACIÓN ÁRABE', 'Groceries'],
+    ['OP 456 COMERCIO ESKOKAT S.L. BCN ES', 'Recreation & games'],
+    ['COMPRA 8 RETRUC BCN', 'Recreation & games'],
+    ['ITV', 'Vehicle maintenance'],
+    ['CÀRREC 524 I.T.V. TRAÇA 55', 'Vehicle maintenance'],
+    ['INSPECCIÓ TÈCNICA DE VEHICLES', 'Vehicle maintenance'],
+    ['ITVX', 'Needs review'],
+    ['ITV PLAYER', 'Needs review'],
+  ];
+  const {transactions} = summarize(expected.map(([label]) => purchase(label)));
+  for (const [index, [label, category]] of expected.entries()) {
+    assert.equal(transactions[index].category, category, label);
+  }
 });
 
 test('catalog matches in both bank text fields work at any position and keep word boundaries', () => {

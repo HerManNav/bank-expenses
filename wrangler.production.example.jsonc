@@ -7,6 +7,7 @@
   "preview_urls": false,
   "observability": {"enabled": false},
   "build": {"command": "node tools/build-assets.mjs"},
+  "assets": {"directory": "./public/static"},
   "triggers": {"crons": []},
   "routes": [{"pattern": "expenses.example.com", "custom_domain": true}],
   "vars": {"APP_ORIGIN": "https://expenses.example.com"},
