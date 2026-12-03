@@ -16,6 +16,7 @@ import { reportRows, transferEvidence } from '../worker/transfers.js';
 import { checkTransferConcepts, importTransferConcepts } from '../worker/transfer-concepts.js';
 import { banking } from '../worker/banking.js';
 import { listWorkspaces, workspace } from '../worker/workspace.js';
+import { assignBankAccounts, bankAssignments } from '../worker/bank-connect.js';
 import { parseReceiptMail } from '../public/receipt-content.js';
 import { matchEmailReceipts } from '../worker/receipt-matches.js';
 import { paypalWalletReceipts } from '../worker/paypal.js';
@@ -897,6 +898,38 @@ test('one bank approval renews an existing ING account and assigns a second with
   assert.deepEqual((await DB.prepare('SELECT payload FROM months WHERE month=?').bind(month).first()).payload, payload);
 });
 
+test('ING renewals prefer the primary account hash when linked accounts share alternate hashes', async () => {
+  const {env, DB} = fixture();
+  const primary = workspace(DB, await vaultKey(env));
+  const pisoId = crypto.randomUUID();
+  const pisoScope = `workspace:${pisoId}`;
+  const piso = workspace(DB, await vaultKey(env, pisoScope), pisoScope);
+  await DB.prepare('INSERT INTO account_workspaces (id, user_id, name) VALUES (?, ?, ?)').bind(pisoId, 'owner', 'Piso').run();
+  const expires = '9998-12-31T23:59:59Z';
+  const linked = {account: 'main-legacy', hashes: ['main-primary', 'shared-alternate'], uid: 'old-main', bank: 'ING', expires};
+  const other = {account: 'piso-primary', hashes: ['piso-primary', 'shared-alternate'], uid: 'current-piso', bank: 'ING', expires};
+  await primary.write('connection', linked);
+  await piso.write('connection', other);
+  const saveApproval = async account => {
+    const approved = {account, hashes: [account, 'shared-alternate'], uid: 'fresh-main', bank: 'ING Direct', expires};
+    await primary.write('bank-assignment', {bank: 'ING', nonce: 'matching-approval', created: Date.now(),
+      accounts: [{connection: approved, label: 'Account ending in 1111'}]});
+    return (await bankAssignments(env, primary, 'owner')).assignment;
+  };
+  const assign = destination => assignBankAccounts(env, primary, 'owner', {nonce: 'matching-approval', assignments: [{index: 0, destination}]});
+  const ambiguous = await saveApproval('unknown-primary');
+  assert.deepEqual(ambiguous.accounts.map(({blocked, existing}) => ({blocked, existing})), [{blocked: true, existing: null}]);
+  await assert.rejects(assign(''), /different destination/);
+  const exact = await saveApproval('main-primary');
+  assert.deepEqual(exact.accounts.map(({blocked, existing}) => ({blocked, existing})),
+    [{blocked: false, existing: {id: '', name: 'Main account'}}]);
+  await assert.rejects(assign(pisoId), /current account/);
+  await assign('');
+  assert.equal((await primary.read('connection')).uid, 'fresh-main');
+  assert.equal((await primary.read('connection')).account, 'main-legacy');
+  assert.deepEqual(await piso.read('connection'), other);
+});
+
 test('public passkey signup and existing invitations keep bank credentials and data isolated', async t => {
   const {env, DB} = fixture();
   const address = '192.0.2.1';
@@ -1154,6 +1187,62 @@ test('a transfer concept is preserved beside the bank description and does not c
   assert.equal(transactions[0].category, 'Internal transfer');
   assert.equal(total, 0);
   assert.equal(internalTotal, 2649);
+});
+
+test('bank sync reads exact transfer memos from the list or verified details and safely refreshes older history', async () => {
+  const {env, DB} = fixture();
+  const key = await vaultKey(env);
+  const store = workspace(DB, key);
+  const day = ago => new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10);
+  const older = day(180);
+  const recent = day(2);
+  const label = 'Traspaso interno emitido';
+  const transfer = (date, id, fields) => row(date, {entry_reference: id, creditor: {name: 'Cuenta destino'},
+    remittance_information: [label], ...fields});
+  const old = transfer(older, 'old', {note: 'Lloguer d’agost | plaça 2'});
+  const booked = [transfer(recent, 'detail', {transaction_id: 'details'}),
+    transfer(recent, 'generic', {note: 'Traspaso emitido a CUENTA DESTINO'}),
+    transfer(recent, 'unavailable', {transaction_id: 'unavailable'}),
+    transfer(recent, 'labeled', {remittance_information: [`${label} | Concepto: Ático | plaza 4`], note: 'Sin concepto'}),
+    transfer(recent, 'conflicting', {remittance_information: [label, 'Texto uno'], note: 'Texto dos'}),
+    transfer(recent, 'ref-only', {remittance_information: [label, 'ABCD-123-456'], reference_number: 'ABCD-123-456'})];
+  await store.write('connection', {uid: 'test', bank: 'ING', extendedHistory: true, expires: '9998-12-31T23:59:59Z'});
+  let limited = false;
+  const windows = [];
+  const details = [];
+  const client = async () => ({check: async () => {},
+    async *pages(uid, from, until) {
+      assert.equal(uid, 'test');
+      windows.push({from, until});
+      if (limited && !until) throw new Error('Older history is no longer available');
+      yield until ? booked : [old, ...booked];
+    },
+    async transactionDetails(_uid, id) {
+      details.push(id);
+      if (id === 'unavailable') throw new Error('Bank has no details');
+      return {booking_date: recent, credit_debit_indicator: 'DBIT', remittance_information: [label, 'Concepte:  Lloguer — àtic'],
+        transaction_amount: {currency: 'EUR', amount: '26.49'}};
+    },
+  });
+  const {message} = await sync(env, key, null, client, {refreshHistory: true});
+  assert.match(message, new RegExp(older));
+  assert.deepEqual(windows, [{from: day(365), until: null}]);
+  const monthly = async date => {
+    const month = date.slice(0, 7);
+    const snapshot = await store.snapshot(month);
+    return reportRows(store, month, snapshot.payload);
+  };
+  assert.deepEqual((await monthly(recent)).map(record => record[4]?.transferConcept),
+    ['Lloguer — àtic', undefined, undefined, 'Ático | plaza 4', undefined, undefined]);
+  assert.equal((await monthly(older))[0][4].transferConcept, 'Lloguer d’agost | plaça 2');
+  assert.deepEqual(details, ['details', 'unavailable']);
+  limited = true;
+  const fallback = await sync(env, key, null, client, {refreshHistory: true});
+  assert.match(fallback.message, /limited the refresh to recent history/);
+  assert.equal(windows.at(-1).from, day(90));
+  assert.equal((await monthly(older))[0][4].transferConcept, 'Lloguer d’agost | plaça 2');
+  assert.deepEqual(details, ['details', 'unavailable', 'unavailable']);
+  assert.equal(summarize(await monthly(recent)).internalTotal, 6 * 2649);
 });
 
 test('checking archived transfer concepts uses exact bank records and preserves categories and exclusions', async () => {

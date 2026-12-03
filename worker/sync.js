@@ -1,10 +1,10 @@
 import { banking } from './banking.js';
 import { AppError } from './vault.js';
 import { workspace } from './workspace.js';
-import { transferEvidence } from './transfers.js';
+import { bankTransferConcept, transferConceptFromDetails, transferEvidence } from './transfers.js';
 import { paypalReferences } from './paypal.js';
 import { collectReceiptReferences } from './receipt-matches.js';
-import { isPaypalBank, transferCandidate } from '../public/transaction-text.js';
+import { isPaypalBank, transferCandidate, transferStatus } from '../public/transaction-text.js';
 
 const local = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Europe/Madrid', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23',
@@ -46,9 +46,8 @@ export function collect(pages, start, end, collected = new Map(), repeated = new
     const references = paypalReferences(row, record, paypalWallet);
     const extraPaypalNote = paypalWallet && typeof row.note === 'string' && !description.includes(row.note) ?
       row.note.slice(0, 512) : undefined;
-    const note = typeof row.note === 'string' ? row.note.trim() : '';
-    const transferConcept = !paypalWallet && note && !description.includes(note) &&
-      (flags || transferCandidate(description)) ? note.slice(0, 512) : undefined;
+    const transfer = !paypalWallet && (flags || transferCandidate(description));
+    const transferConcept = transfer ? bankTransferConcept(row, party) : undefined;
     const receiptReferences = captureReceipts && amount < 0 ? collectReceiptReferences(row, description) : [];
     const evidence = references.length || extraPaypalNote || receiptReferences.length || transferConcept ?
       {...flags, ...(references.length ? {paypalReferences: references} : {}), ...(extraPaypalNote ? {paypalNote: extraPaypalNote} : {}),
@@ -93,14 +92,16 @@ export async function sync(env, key, scheduledTime = null, clientFactory = banki
       const now = new Date();
       const recent = importWindow(state.last_sync, options, now);
       const focus = paypalWallet && paypalMonth ? paypalMonth : undefined;
-      let window = paypalWallet && paypalHistory ? importWindow(state.last_sync,
+      const bankHistory = !paypalWallet && refreshHistory && connection.extendedHistory === true;
+      let window = bankHistory ? importWindow(state.last_sync, {extendedHistory: true}, now) :
+        paypalWallet && paypalHistory ? importWindow(state.last_sync,
         {refreshHistory: true, extendedHistory: connection.extendedHistory === true}, now) :
         focus ? importWindow(state.last_sync, {...options, paypalMonth: focus}, now) : recent;
       let historyLimited = focus && focus < window.from.slice(0, 7);
       const readTransactions = async ({from, today, until}) => {
         const collected = new Map();
         const repeated = new Map();
-        const details = paypalWallet && client.transactionDetails ? new Map() : undefined;
+        const details = client.transactionDetails ? new Map() : undefined;
         for await (const page of client.pages(connection.uid, from, until))
           collect(page, from, today, collected, repeated, paypalWallet, details, true);
         return {collected, details};
@@ -113,8 +114,12 @@ export async function sync(env, key, scheduledTime = null, clientFactory = banki
       });
 
       const months = await store.readRange(window.from.slice(0, 7), window.today.slice(0, 7));
-      if (details?.size) await fetchPaypalOverviews(client, connection.uid, details, collected, months, focus);
-      const result = await mergeTransactions(store, token, collected, months, period.day, extendedHistory);
+      if (details?.size) {
+        if (paypalWallet) await fetchPaypalOverviews(client, connection.uid, details, collected, months, focus);
+        else await fillBankTransferConcepts(client, connection.uid, details, collected, months);
+      }
+      const result = await mergeTransactions(store, token, collected, months, period.day, extendedHistory || bankHistory);
+      if (bankHistory && historyLimited) return {message: `The bank limited the refresh to recent history. ${result.message}`};
       return historyLimited ? {...result, paypalHistoryLimited: true} : result;
     } catch (error) {
       const message = error instanceof AppError ? error.message : 'Sync failed. The previous report is still available.';
@@ -133,6 +138,29 @@ export function importWindow(lastSync, {refreshHistory, extendedHistory, paypalM
   if (validMonth(paypalMonth))
     start = Math.min(start, Math.max(historyStart, Date.parse(`${paypalMonth}-01`) - 7 * dayMs));
   return {from: new Date(start).toISOString().slice(0, 10), today, until: previous && !extendedHistory ? today : null};
+}
+
+async function fillBankTransferConcepts(client, uid, details, collected, months) {
+  const lookups = [];
+  for (const [id, detailId] of details) {
+    const record = collected.get(id);
+    const [date, amount, party, description, evidence] = record;
+    if (!transferStatus(party, description, evidence).internal || evidence?.transferConcept) continue;
+    const saved = months.get(date.slice(0, 7))?.get(id);
+    if (saved?.[1] === amount && saved[4]?.transferConcept) continue;
+    lookups.push({record, detailId});
+    if (lookups.length === 8) break;
+  }
+  for (let index = 0; index < lookups.length; index += 4) {
+    await Promise.all(lookups.slice(index, index + 4).map(async ({record, detailId}) => {
+      try {
+        const concept = transferConceptFromDetails(await client.transactionDetails(uid, detailId), record);
+        if (concept) record[4] = {...record[4], transferConcept: concept};
+      } catch {
+        // A missing detail response should not prevent the bank history from syncing.
+      }
+    }));
+  }
 }
 
 async function fetchPaypalOverviews(client, uid, details, collected, months, focus) {

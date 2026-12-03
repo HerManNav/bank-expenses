@@ -60,7 +60,11 @@ async function bankAssignment(env, primary, userId) {
   const accounts = saved.accounts.map(({connection, label}, index) => {
     const hashes = new Set(identities(connection));
     const occupied = workspaces.filter(slot => slot.connection && identities(slot.connection).some(hash => hashes.has(hash)));
-    const existing = occupied.length === 1 && sameBank(connection.bank, occupied[0].connection.bank ?? 'ING') ? occupied[0] : null;
+    // Alternate hashes can be shared by different accounts. Prefer a stable primary hash when present.
+    const primaryMatches = occupied.filter(({connection: linked}) =>
+      connection.account === linked.account || connection.account === linked.hashes?.[0]);
+    const candidates = primaryMatches.length ? primaryMatches : occupied;
+    const existing = candidates.length === 1 && sameBank(connection.bank, candidates[0].connection.bank ?? 'ING') ? candidates[0] : null;
     return {label, index, connection, existing, blocked: !existing && occupied.length > 0};
   });
   return {bank: saved.bank, nonce: saved.nonce, accounts, workspaces};

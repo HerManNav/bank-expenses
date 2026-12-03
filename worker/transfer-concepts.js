@@ -1,37 +1,12 @@
-import { isPaypalBank, normalized, transferStatus } from '../public/transaction-text.js';
+import { isPaypalBank, transferStatus } from '../public/transaction-text.js';
 import { collect } from './sync.js';
-import { transferDecisions } from './transfers.js';
+import { bankTransferConcept, transferConceptFromDetails, transferDecisions } from './transfers.js';
 import { AppError } from './vault.js';
 
-const genericMemo = /^(?:traspaso|traspas|transferencia|transfer|pago|pagament|sepa)(?: (?:intern[oa]|emitid[oa]|recibid[oa]|enviad[oa]|emes[ao]?|rebut|rebuda|sent|received|sepa))*$/;
-const referenceOnly = /^(?:(?:ref|referencia|id) [a-z0-9 ]+|[a-z]{0,4}\d{5,}[a-z0-9]*|(?:\d+ )+\d+)$/;
 const maximumDetails = 16;
 
 function confirmedTransfer([id, [, cents, party, description, evidence]], decisions) {
   return cents < 0 && transferStatus(party, description, {...evidence, decision: decisions[id]}).internal;
-}
-
-function providerConcept(values, party, description) {
-  const alreadyShown = new Set([party, ...description.split(' | ')].map(normalized));
-  for (const value of values) {
-    if (typeof value !== 'string') continue;
-    for (const part of value.split(/[|\r\n]/)) {
-      const memo = part.trim().replace(/^(?:concepto|concepte|purpose|memo)\s*:\s*/iu, '').trim();
-      const key = normalized(memo);
-      if (key && /\p{L}/u.test(key) && !alreadyShown.has(key) &&
-          !genericMemo.test(key) && !referenceOnly.test(key) && !/^(?:n a|not provided|sin concepto|sense concepte)$/.test(key))
-        return memo.slice(0, 512);
-    }
-  }
-}
-
-function fromDetails(detail, [date, cents, party, description]) {
-  const amount = detail?.transaction_amount;
-  if (!detail || (detail.booking_date && detail.booking_date !== date) ||
-      (detail.credit_debit_indicator && detail.credit_debit_indicator !== 'DBIT') ||
-      (amount && (amount.currency !== 'EUR' || Math.round(Number(amount.amount) * 100) !== -cents))) return undefined;
-  const remittance = Array.isArray(detail.remittance_information) ? detail.remittance_information : [];
-  return providerConcept([...remittance, detail.note], party, description);
 }
 
 export async function checkTransferConcepts(store, {month, revision, offset = 0}, clientFactory) {
@@ -79,7 +54,8 @@ export async function checkTransferConcepts(store, {month, revision, offset = 0}
         result.notMatched++;
         continue;
       }
-      let concept = providerConcept([listed[4]?.transferConcept, listed[3]], record[2], record[3]);
+      let concept = listed[4]?.transferConcept ?? bankTransferConcept({remittance_information: listed[3].split(' | ')},
+        record[2], record[3].split(' | '));
       if (!concept) {
         const detailId = detailIds.get(id);
         if (!detailId) {
@@ -88,7 +64,7 @@ export async function checkTransferConcepts(store, {month, revision, offset = 0}
         }
         result.detailReads++;
         try {
-          concept = fromDetails(await client.transactionDetails(connection.uid, detailId), record);
+          concept = transferConceptFromDetails(await client.transactionDetails(connection.uid, detailId), record);
           if (concept) result.fromDetails++;
         } catch { result.failures++; }
       }

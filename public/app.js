@@ -1096,7 +1096,7 @@ byId('open-review').addEventListener('click', () => openReview());
 byId('open-paypal-review').addEventListener('click', () => openReview('paypal'));
 byId('review-filter').addEventListener('change', () => { reviewLimit = pageSize; renderReview(); });
 byId('show-review-rows').addEventListener('click', () => { reviewLimit += pageSize; renderReview(); });
-byId('refresh-history').addEventListener('click', () => work('Refreshing recent bank history…', async () => {
+byId('refresh-history').addEventListener('click', () => work('Refreshing bank history…', async () => {
   const result = await request('/api/sync', {refreshHistory: true});
   await load();
   show(result.message, false, 'review-status');

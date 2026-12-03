@@ -1,5 +1,41 @@
 import { AppError } from './vault.js';
-import { transferCandidate, transferLabel } from '../public/transaction-text.js';
+import { normalized, transferCandidate, transferLabel } from '../public/transaction-text.js';
+
+const genericTransfer = /^(?:traspaso|traspas|transferencia|transfer|pago|pagament|sepa|bizum)(?: (?:intern[oa]?|emitid[oa]|recibid[oa]|enviad[oa]|enviat|emes[ao]?|rebut|rebuda|sent|received|sepa))*$/;
+const transferWithRecipient = /^(?:traspaso|traspas|transferencia|transfer|bizum) (?:intern[oa] )?(?:emitid[oa]|recibid[oa]|enviad[oa]|enviat|emes|rebut|sent|received) (?:a|al|de|desde|from|to) /;
+const referenceOnly = /^(?:(?:ref|referencia|id) [a-z0-9 ]+|[a-z]{0,4}\d{5,}[a-z0-9]*|(?:\d+ )+\d+)$/;
+const conceptLabel = /(?:^|[|\n:–—-]\s*)(?:concepto|concepte|purpose|memo)\s*:\s*/iu;
+
+export function bankTransferConcept(row, party, alreadyShown = []) {
+  const remittance = Array.isArray(row.remittance_information) ? row.remittance_information : [];
+  const values = [...remittance, row.note].filter(value => typeof value === 'string').map(value => value.trim());
+  const excluded = new Set([party, row.reference_number, ...alreadyShown]
+    .filter(value => typeof value === 'string').map(normalized));
+  const concepts = values.flatMap(value => {
+    const label = conceptLabel.exec(value);
+    const header = /^(.*?)(?:\s+\|\s+|\r?\n)/u.exec(value);
+    const start = label ? label.index + label[0].length :
+      header && genericTransfer.test(normalized(header[1])) ? header[0].length : 0;
+    const memo = value.slice(start).trim();
+    if (!memo || memo.length > 512 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(memo)) return [];
+    const key = normalized(memo);
+    if (!/\p{L}/u.test(key) || excluded.has(key) || genericTransfer.test(key) ||
+        (!label && transferWithRecipient.test(key)) || referenceOnly.test(key) ||
+        /^(?:n a|not provided|notprovided|sin concepto|sense concepte)$/.test(key)) return [];
+    return [{memo, explicit: Boolean(label)}];
+  });
+  const labeled = concepts.filter(concept => concept.explicit);
+  const candidates = new Set((labeled.length ? labeled : concepts).map(({memo}) => memo));
+  if (candidates.size === 1) return candidates.values().next().value;
+}
+
+export function transferConceptFromDetails(detail, [date, cents, party, description]) {
+  const amount = detail?.transaction_amount;
+  if (!detail || (detail.booking_date && detail.booking_date !== date) ||
+      (detail.credit_debit_indicator && detail.credit_debit_indicator !== 'DBIT') ||
+      (amount && (amount.currency !== 'EUR' || Math.round(Number(amount.amount) * 100) !== -cents))) return undefined;
+  return bankTransferConcept(detail, party, description.split(' | '));
+}
 
 export function transferEvidence(row) {
   const {code, sub_code: subCode, description} = row.bank_transaction_code ?? {};
