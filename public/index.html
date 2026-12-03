@@ -183,7 +183,7 @@
     </details>
     <details id="receipt-setup" class="connection-setup">
       <summary>Forward purchase receipts</summary>
-      <p>Optional. Set up a filter in your email account to forward purchase receipts to your private BankExpenses address. Resend receives the forwarded messages. BankExpenses uses the purchase fields to identify synced charges.</p>
+      <p>Optional. Set up a filter in your email account to forward purchase receipts to your private BankExpenses address. Resend stores forwarded emails in the United States for 30 days on its free plan. BankExpenses uses the purchase fields to identify synced charges.</p>
       <p id="receipt-status" role="status" aria-live="polite"></p>
       <button id="receipt-enable" type="button" hidden>Create receipt address</button>
       <div id="receipt-fields" hidden>
@@ -191,7 +191,7 @@
         <div class="field-row"><input id="receipt-address" readonly spellcheck="false"><button id="receipt-copy" type="button">Copy</button></div>
         <ol class="connect-steps">
           <li>Add this as a forwarding address in your email settings. If Gmail sends a confirmation code, return here and select <strong>Check receipts</strong>.</li>
-          <li>Create a filter for purchase confirmations from the senders you choose. Set the filter to forward to this address.</li>
+          <li>Keep whole-mailbox forwarding disabled. Create a filter that forwards only purchase confirmations from the senders you choose.</li>
           <li>Use <strong>Sync now</strong> to update transactions and their receipt matches.</li>
         </ol>
         <p id="receipt-code" hidden></p>

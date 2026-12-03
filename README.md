@@ -83,7 +83,7 @@ Each sign-in has its own transactions and Enable Banking application. BankExpens
 2. Add the address in your email settings. If Gmail sends a confirmation code, select **Check receipts** in BankExpenses and enter the code in Gmail. Set up a filter that forwards only purchase confirmations from the senders you choose. [Gmail forwarding instructions](https://support.google.com/mail/answer/10957?hl=en)
 3. Use **Sync now** to update the bank or wallet transactions. BankExpenses can extract details from supported PayPal email formats and from merchant emails with structured order data. It first looks for a unique transaction reference and matching euro amount. For a single linked PayPal account, it can also pair a uniquely matching merchant, amount and purchase date. The receipt adds details to the existing debit on the dashboard and in Excel. Ambiguous charges remain in review.
 
-Use **Disable receipt address** and remove the email filter to stop new imports. Previously extracted purchase details stay with your history. Resend receives the original emails and retains them for 30 days on its free plan. BankExpenses stores the extracted purchase fields encrypted in D1. [Resend retention](https://resend.com/security/gdpr)
+Use **Disable receipt address** and remove the email filter to stop new imports. Previously extracted purchase details stay with your history. Resend stores forwarded emails in the United States for 30 days on its free plan. BankExpenses stores the extracted purchase fields encrypted in D1. [Resend storage and retention](https://resend.com/security/gdpr)
 
 ### Enable receipt forwarding on a deployment
 
