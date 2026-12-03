@@ -1,6 +1,6 @@
 import { DEFAULT_RULES, categoryRule, gymMembershipTerms } from './categories.js';
 import { findMerchantCategory } from './merchant-directory.js';
-import { genericGoogleMerchant, isPaypalCharge, normalized, transferLabel, transferWords, unconfirmedTraspaso } from './transaction-text.js';
+import { genericGoogleMerchant, isPaypalCharge, normalized, transferStatus, transferWords } from './transaction-text.js';
 import { emptyReport, reviewCategory } from './spending-view.js';
 
 export { DEFAULT_RULES } from './categories.js';
@@ -160,10 +160,7 @@ function classifyTransaction([date, cents, party, description, evidence], index)
       return hasTerm(term);
     });
   };
-  const explicitInternal = transferLabel(party, description);
-  const ambiguousTraspaso = !explicitInternal && unconfirmedTraspaso(party, description);
-  const automatic = explicitInternal || Boolean(evidence?.internal && !ambiguousTraspaso);
-  const internal = evidence?.decision ?? automatic;
+  const {internal, explicitInternal, ambiguousTraspaso} = transferStatus(party, description, evidence);
   const manual = cents < 0 ? categoryRule(evidence?.category) : undefined;
   const candidate = Boolean(evidence?.transfer || transferWords.test(text));
   const investmentTransfer = cents < 0 && candidate &&

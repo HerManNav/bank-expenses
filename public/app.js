@@ -76,6 +76,7 @@ function updateButtons() {
   byId('open-review').disabled = busy || !currentRecords.length;
   byId('download').disabled = busy || !state?.lastSync;
   byId('refresh-history').disabled = busy || !approved;
+  byId('check-transfer-concepts').disabled = busy || !approved;
   for (const id of ['generate-invite', 'prepare-certificate', 'save-application']) byId(id).disabled = busy;
   byId('review-filter').disabled = busy || !currentRecords.length;
   byId('authorize').disabled = busy || !state?.bankReady || !byId('bank-name').value;
@@ -661,6 +662,8 @@ function renderReview() {
   const selected = byId('review-filter').value;
   const paypal = selected === 'paypal';
   renderPaypalBreakdown(paypal);
+  byId('check-transfer-concepts').hidden = (selected !== 'all' && selected !== 'internal') ||
+    !state.bank || isPaypalBank(state.bank);
   const rows = report.transactions.filter(item => item.cents < 0 && (
     paypal ? item.paypal : (item.category === reviewCategory && selected !== 'internal') ||
       (item.kind === 'internal' && selected !== 'uncategorized')
@@ -1095,6 +1098,28 @@ byId('refresh-history').addEventListener('click', () => work('Refreshing recent 
   const result = await request('/api/sync', {refreshHistory: true});
   await load();
   show(result.message, false, 'review-status');
+}, 'review-status'));
+byId('check-transfer-concepts').addEventListener('click', () => work('Checking bank concepts…', async () => {
+  const months = [...state.months].sort();
+  const totals = {checked: 0, available: 0, fromDetails: 0, detailReads: 0, noDetailId: 0,
+    notMatched: 0, failures: 0};
+  for (const [index, month] of months.entries()) {
+    show(`Checking bank concepts • ${index + 1} of ${months.length} months…`, false, 'review-status');
+    let offset = 0;
+    do {
+      const result = await request('/api/transfer-concepts', {month, revision: state.lastSync, offset});
+      for (const key of Object.keys(totals)) totals[key] += result[key];
+      if (result.available) invalidateReports(month);
+      offset = result.nextOffset;
+    } while (offset !== undefined);
+  }
+  await loadMonth();
+  const details = [`${totals.available} concepts available for ${totals.checked} internal transfers across ${months.length} months.`];
+  if (totals.detailReads) details.push(`${totals.fromDetails} found in ${totals.detailReads} detail requests.`);
+  if (totals.noDetailId) details.push(`${totals.noDetailId} transfers had no detail ID.`);
+  if (totals.notMatched) details.push(`${totals.notMatched} transfers were missing from the bank’s current history.`);
+  if (totals.failures) details.push(`The bank could not finish ${totals.failures} checks.`);
+  show(details.join(' '), false, 'review-status');
 }, 'review-status'));
 
 async function showPaypalSyncResults(targets) {

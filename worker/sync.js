@@ -183,7 +183,7 @@ async function mergeTransactions(store, token, collected, months, day, extendedH
       if (!record || record[0].startsWith(month)) continue;
       const previousCategory = archived[4]?.category;
       if (previousCategory) movedCategories.set(id, previousCategory);
-      keepPaypalReceipt(archived, record);
+      keepSavedDetails(archived, record);
       entries.delete(id);
       changed.add(month);
     }
@@ -197,8 +197,6 @@ async function mergeTransactions(store, token, collected, months, day, extendedH
     if (previousEvidence && JSON.stringify(previousRecord.slice(0, 4)) === JSON.stringify(record.slice(0, 4))) {
       if (record[4]?.transfer === undefined && (previousEvidence.internal || previousEvidence.transfer))
         record[4] = {...record[4], internal: previousEvidence.internal, transfer: previousEvidence.transfer};
-      if (!record[4]?.transferConcept && previousEvidence.transferConcept)
-        record[4] = {...record[4], transferConcept: previousEvidence.transferConcept};
       if (!record[4]?.paypalReferences && previousEvidence.paypalReferences)
         record[4] = {...record[4], paypalReferences: previousEvidence.paypalReferences};
       if (!record[4]?.receiptReferences && previousEvidence.receiptReferences)
@@ -208,7 +206,7 @@ async function mergeTransactions(store, token, collected, months, day, extendedH
       if (!record[4]?.paypalOverview && previousEvidence.paypalOverview)
         record[4] = {...record[4], paypalOverview: previousEvidence.paypalOverview};
     }
-    keepPaypalReceipt(previousRecord, record);
+    keepSavedDetails(previousRecord, record);
     const category = previousEvidence?.category ?? movedCategories.get(id);
     if (category) record[4] = {...record[4], category};
     if (JSON.stringify(previousRecord) !== JSON.stringify(record)) {
@@ -228,9 +226,10 @@ async function mergeTransactions(store, token, collected, months, day, extendedH
   return {message: status};
 }
 
-function keepPaypalReceipt(previous, record) {
+function keepSavedDetails(previous, record) {
   if (previous?.[1] !== record[1]) return;
-  const {paypalReceiptName, paypalMonthlyExcluded, paypalDetailChecked} = previous[4] ?? {};
+  const {paypalReceiptName, paypalMonthlyExcluded, paypalDetailChecked, transferConcept} = previous[4] ?? {};
+  if (transferConcept && !record[4]?.transferConcept) record[4] = {...record[4], transferConcept};
   if (paypalDetailChecked && !record[4]?.paypalDetailChecked) record[4] = {...record[4], paypalDetailChecked};
   if (paypalReceiptName) record[4] = {...record[4], paypalReceiptName};
   else if (paypalMonthlyExcluded) record[4] = {...record[4], paypalMonthlyExcluded};

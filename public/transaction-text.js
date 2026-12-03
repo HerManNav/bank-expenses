@@ -18,3 +18,10 @@ export const transferWords = /(?:^| )(?:traspasos?|traspas|traspassos|transferen
 export const transferCandidate = value => transferWords.test(normalized(value));
 export const unconfirmedTraspaso = (party, description) => [party, ...description.split(' | ')].some(label =>
   /^(?:traspaso|traspas)(?:$| (?:emitido|recibido|enviado|emes|rebut|enviat|entre|a|al|desde|des de)\b)/.test(normalized(label)));
+
+export function transferStatus(party, description, evidence) {
+  const explicitInternal = transferLabel(party, description);
+  const ambiguousTraspaso = !explicitInternal && unconfirmedTraspaso(party, description);
+  const internal = evidence?.decision ?? (explicitInternal || Boolean(evidence?.internal && !ambiguousTraspaso));
+  return {internal, explicitInternal, ambiguousTraspaso};
+}

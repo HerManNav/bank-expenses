@@ -12,9 +12,10 @@ import { DEFAULT_RULES, spendingSegments, summarize } from '../public/spending.j
 import { directoryData } from '../public/merchant-directory-data.js';
 import { findMerchantCategory } from '../public/merchant-directory.js';
 import { lastTwelveMonths, summarizeTrend, trendScale } from '../public/trend.js';
-import { transferEvidence } from '../worker/transfers.js';
+import { reportRows, transferEvidence } from '../worker/transfers.js';
+import { checkTransferConcepts } from '../worker/transfer-concepts.js';
 import { banking } from '../worker/banking.js';
-import { listWorkspaces } from '../worker/workspace.js';
+import { listWorkspaces, workspace } from '../worker/workspace.js';
 import { parseReceiptMail } from '../public/receipt-content.js';
 import { matchEmailReceipts } from '../worker/receipt-matches.js';
 import { paypalWalletReceipts } from '../worker/paypal.js';
@@ -1153,6 +1154,68 @@ test('a transfer concept is preserved beside the bank description and does not c
   assert.equal(transactions[0].category, 'Internal transfer');
   assert.equal(total, 0);
   assert.equal(internalTotal, 2649);
+});
+
+test('checking archived transfer concepts uses exact bank records and preserves categories and exclusions', async () => {
+  const {env, DB} = fixture();
+  const key = await vaultKey(env);
+  const store = workspace(DB, key);
+  const date = '2026-01-30';
+  const month = '2026-01';
+  const revision = '2026-12-03T10:00:00Z';
+  const memo = 'Traspaso interno emitido';
+  const bankRow = (id, fields = {}) => row(date, {remittance_information: [memo], creditor: {name: 'Cuenta destino'},
+    entry_reference: id, ...fields});
+  const entries = [
+    ['ref:list', [date, -2649, 'Cuenta destino', memo]],
+    ['ref:details', [date, -2649, 'Cuenta destino', memo, {category: 'Rent'}]],
+    ['ref:no-id', [date, -2649, 'Cuenta destino', memo]],
+    ['ref:generic', [date, -2649, 'Cuenta destino', memo]],
+    ['ref:wrong', [date, -2649, 'Cuenta destino', memo]],
+    ['ref:archived', [date, -2649, 'Cuenta destino', memo]],
+    ['ref:count-spending', [date, -2649, 'Cuenta destino', memo, {category: 'Rent'}]],
+    ['ref:external', [date, -2649, 'Landlord', 'Transferencia emitida', {category: 'Rent'}]],
+  ];
+  await DB.prepare('INSERT INTO months (month, payload) VALUES (?, ?)')
+    .bind(month, await seal(key, `month:${month}`, entries)).run();
+  await DB.prepare('UPDATE sync_state SET last_sync = ? WHERE id = 1').bind(revision).run();
+  await store.write('connection', {uid: 'test', bank: 'ING', expires: '9998-12-31T23:59:59Z'});
+  const decisions = {'ref:count-spending': false};
+  await store.write(`transfer-review:${month}`, decisions);
+  const requests = [];
+  const clientFactory = async () => ({
+    async *pages(uid, from, until) {
+      assert.deepEqual([uid, from, until], ['test', date, date]);
+      yield [bankRow('list', {note: 'Alquiler desde listado'}),
+        bankRow('details', {transaction_id: 'details'}), bankRow('no-id'),
+        bankRow('generic', {transaction_id: 'generic'}), bankRow('wrong', {transaction_id: 'wrong'}),
+        bankRow('external', {transaction_id: 'external'}), bankRow('count-spending', {transaction_id: 'count-spending'})];
+    },
+    async transactionDetails(_uid, id) {
+      requests.push(id);
+      if (id === 'generic') return {remittance_information: [memo, 'REF 123456789']};
+      if (id === 'wrong') return {transaction_amount: {currency: 'EUR', amount: '1.00'}, note: 'Wrong transfer'};
+      return {remittance_information: [memo, 'Concepto: Lloguer gener']};
+    },
+  });
+  await assert.rejects(checkTransferConcepts(store, {month, revision: 'stale'}, clientFactory), /history changed/);
+  const result = await checkTransferConcepts(store, {month, revision}, clientFactory);
+  assert.deepEqual(result, {checked: 6, available: 2, fromDetails: 1, detailReads: 3, noDetailId: 1,
+    notMatched: 1, failures: 0});
+  assert.deepEqual(requests, ['details', 'generic', 'wrong']);
+  const snapshot = await store.snapshot(month);
+  assert.equal(snapshot.last_sync, revision);
+  assert.deepEqual(await store.read(`transfer-review:${month}`), decisions);
+  const updated = await reportRows(store, month, snapshot.payload);
+  assert.deepEqual(updated.map(record => record.slice(0, 4)), entries.map(([, record]) => record.slice(0, 4)));
+  const report = summarize(updated);
+  assert.equal(report.internalTotal, 6 * 2649);
+  assert.equal(report.total, 2 * 2649);
+  assert.deepEqual(report.transactions.slice(0, 2).map(item =>
+    [item.transferConcept, item.category, item.manualCategory]), [
+    ['Alquiler desde listado', 'Internal transfer', undefined],
+    ['Lloguer gener', 'Internal transfer', 'Rent'],
+  ]);
 });
 
 test('PayPal imports retain payment references and leave other account currency checks intact', () => {
