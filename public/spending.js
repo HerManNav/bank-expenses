@@ -55,6 +55,7 @@ const sorted = (a, b) => b.cents - a.cents || a.name.localeCompare(b.name);
 const compiledDefaults = DEFAULT_RULES.map(rule => ({rule, terms: [...new Set(rule.contains.map(normalized))]}));
 const authorities = compiledDefaults.filter(({rule}) => paymentCategories.has(rule.category) || rule.group === 'Taxes');
 const descriptions = compiledDefaults.filter(entry => !authorities.includes(entry));
+const investmentProducts = descriptions.filter(({rule, terms}) => rule.group === 'Investments' && terms.length > 0);
 const charging = descriptions.find(({rule}) => rule.category === 'EV charging');
 const aliasIndex = Map.groupBy(DEFAULT_RULES.flatMap(rule => rule.aliases.map(alias => {
   const term = normalized(alias);
@@ -63,6 +64,9 @@ const aliasIndex = Map.groupBy(DEFAULT_RULES.flatMap(rule => rule.aliases.map(al
 const branchNumber = /^(\p{L}{3,})\d{2,8}$/u;
 const otherFoodRule = categoryRule('Other food & drink');
 const pensionMovement = /\b(?:aportacion (?:a |al )?plan de pensiones|aportacio (?:a |al )?pla de pensions|rescate (?:de |del )?plan de pensiones|rescat (?:de |del )?pla de pensions)\b/;
+const investmentMemo = /\b(?:inver(?:s(?:i|io|ion|ione|ions|iones)?)?|inves(?:t(?:m|me|men|ment|ments|ing|ed|s)?)?|invert(?:ir|id[oa]s?|int|it[sa]?))\b/;
+const abbreviatedInvestmentMemo = /\binv$/;
+const invoiceMemo = /\b(?:invoice|factura|facturacion|facturacio|albaran|albara)\b/;
 
 function findAlias(fields, eligible) {
   let merchant;
@@ -162,13 +166,24 @@ function classifyTransaction([date, cents, party, description, evidence], index)
   const internal = evidence?.decision ?? automatic;
   const manual = cents < 0 ? categoryRule(evidence?.category) : undefined;
   const candidate = Boolean(evidence?.transfer || transferWords.test(text));
+  const investmentTransfer = cents < 0 && candidate &&
+    (!ambiguousTraspaso || !evidence?.internal || evidence.decision === false) &&
+    fields.slice(1).some(field => investmentMemo.test(field) ||
+      (abbreviatedInvestmentMemo.test(field) && !invoiceMemo.test(text)));
   const unresolved = cents < 0 && !internal && !manual && evidence?.decision === undefined && candidate;
   let inferred = manual;
   let merchant;
   let descriptionRule;
   if (!inferred && !internal) {
-    inferred = authorities.find(matches)?.rule ?? (fuelStation ? categoryRule('Gas') : undefined) ??
-      (pensionMovement.test(text) ? categoryRule('Pensions') : undefined) ?? (matches(charging) ? charging.rule : undefined);
+    const pension = pensionMovement.test(text) ? categoryRule('Pensions') : undefined;
+    inferred = authorities.find(matches)?.rule;
+    if (!inferred && investmentTransfer) {
+      const broker = findAlias(fields, eligible);
+      inferred = pension ?? investmentProducts.find(matches)?.rule ??
+        (broker?.group === 'Investments' ? broker : categoryRule('Investment transfers'));
+    }
+    inferred ??= (fuelStation ? categoryRule('Gas') : undefined) ?? pension ??
+      (matches(charging) ? charging.rule : undefined);
     if (inferred === undefined) {
       merchant = findAlias(fields, eligible);
       if (merchant === undefined && hasTerm('repsol') && (lightBill.test(text) || gasBill.test(text)))
@@ -177,7 +192,8 @@ function classifyTransaction([date, cents, party, description, evidence], index)
       inferred = merchant === undefined ? descriptionRule : merchant;
     }
   }
-  const knownTransfer = !ambiguousTraspaso && (paymentCategories.has(inferred?.category) || inferred?.group === 'Investments');
+  const knownTransfer = (!ambiguousTraspaso && paymentCategories.has(inferred?.category)) ||
+    (inferred?.group === 'Investments' && (!ambiguousTraspaso || investmentTransfer));
   const possible = unresolved && !knownTransfer;
   const genericDescription = descriptionRule && descriptionRule.group !== 'Investments' && descriptionRule.category !== 'Rent' &&
     !merchantPatterns.get(descriptionRule.category)?.test(text) && !heatingFuel.test(text);

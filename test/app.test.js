@@ -1751,6 +1751,46 @@ test('investments show bank cash flows separately from spending, review and inte
   assert.deepEqual(report.needsReview, []);
 });
 
+test('outgoing transfer memos identify investments and preserve ownership and review decisions', () => {
+  const date = '2026-12-01';
+  const cases = [
+    ['', 'Transferencia emitida a beneficiario Inversión diciembre', undefined, 'Investment transfers'],
+    ['', 'Investment', {transfer: true}, 'Investment transfers'],
+    ['', 'Transferència emesa | Inversió desembre', undefined, 'Investment transfers'],
+    ['', 'Traspaso emitido a beneficiario | INVERS.', undefined, 'Investment transfers'],
+    ['', 'Transfer sent | INVESTMEN', undefined, 'Investment transfers'],
+    ['', 'Transfer sent | INVER', undefined, 'Investment transfers'],
+    ['', 'Transfer sent | INV.', undefined, 'Investment transfers'],
+    ['', 'Transferencia emitida | Inversiones', undefined, 'Investment transfers'],
+    ['', 'Transferència emesa | Inversions', undefined, 'Investment transfers'],
+    ['', 'Transfer sent | Investing', undefined, 'Investment transfers'],
+    ['', 'Transferència emesa | Invertir', undefined, 'Investment transfers'],
+    ['', 'Traspaso emitido | Fondo de inversión', undefined, 'Brokerage & funds'],
+    ['DEGIRO', 'Transferencia emitida | Inversión', undefined, 'Brokerage & funds'],
+    ['', 'Transferencia emitida | Inversión | Aportación al plan de pensiones', undefined, 'Pensions'],
+    ['', 'Traspaso entre mis cuentas propias | Inversión diciembre', undefined, 'Internal transfer'],
+    ['', 'Transferència entre comptes propis | Inversió', undefined, 'Internal transfer'],
+    ['', 'Transferencia emitida | Investment', {internal: true, transfer: true}, 'Internal transfer'],
+    ['', 'Traspaso emitido | Inversión', {decision: true}, 'Internal transfer'],
+    ['', 'Traspaso emitido | Inversión', {internal: true, transfer: true}, 'Needs review'],
+    ['', 'Traspaso emitido | Inversión', {internal: true, transfer: true, decision: false}, 'Investment transfers'],
+    ['', 'Transferencia emitida | Inversión', {category: 'Rent'}, 'Rent'],
+    ['Inversiones Faro', 'Transferencia emitida', undefined, 'Needs review'],
+    ['', 'Transfer sent | Invoice INV 12345', undefined, 'Needs review'],
+    ['', 'Transfer sent | Investigation', undefined, 'Needs review'],
+    ['Mercadona', 'Compra tarjeta | Inversión', undefined, 'Groceries'],
+    ['', 'Transfer sent | Investment', {transfer: true}, 'Credit or zero', 500],
+  ];
+  const report = summarize(cases.map(([party, note, evidence, , cents = -100]) =>
+    [date, cents, party, note, evidence]));
+  for (const [index, [party, note, , category]] of cases.entries())
+    assert.equal(report.transactions[index].category, category, `${party} / ${note}`);
+  assert.equal(report.investments.length, 15);
+  assert.equal(report.invested, 1500);
+  assert.equal(report.internalTotal, 400);
+  assert.equal(report.reviewTotal, 400);
+});
+
 test('PayPal purchases use their spending category and incoming or internal transfers do not inflate totals', () => {
   const date = '2026-11-18';
   const report = summarize([

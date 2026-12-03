@@ -78,6 +78,7 @@ test('every spending category has equivalent Spanish and Catalan statement fixtu
     ['Cinema', 'Entradas de cine', 'Entrades de cinema'],
     ['Other food & drink', 'Alimentación', 'Alimentació'],
     ['Brokerage & funds', 'Fondo de inversión', 'Fons d’inversió'],
+    ['Investment transfers', 'Transferencia emitida: inversión', 'Transferència emesa: inversió'],
     ['Pensions', 'Aportación al plan de pensiones', 'Aportació al pla de pensions'],
     ['Crypto investments', 'Compra de criptomonedas', 'Compra de criptomonedes'],
     ['Software & cloud', 'Suscripción de software', 'Subscripció de programari'],

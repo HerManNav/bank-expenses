@@ -201,6 +201,7 @@ const additionalCategories = [
     contains: ['aportación plan de pensiones', 'aportación a plan de pensiones', 'aportació pla de pensions',
       'aportació a pla de pensions', 'aportació al pla de pensions', 'rescate plan de pensiones', 'rescat pla de pensions']},
   {group: 'Investments', category: 'Crypto investments', contains: ['compra de criptomonedas', 'compra de criptomonedes']},
+  {group: 'Investments', category: 'Investment transfers', contains: []},
 ];
 const priorityCategories = [
   {group: 'Payment services', category: 'PayPal', contains: ['paypal', 'pay pal']},
