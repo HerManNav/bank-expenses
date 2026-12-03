@@ -99,8 +99,9 @@ export function workbook(months, synced) {
     for (const group of groups)
       for (const category of group.categories) summary.push([monthDate, category.name, category.cents / 100, group.name]);
     transactions.sort((a, b) => b.date.localeCompare(a.date));
-    for (const {date, party, description, category, cents, group, tags} of transactions)
-      detail.push([serialDate(date), party, description, category, cents / 100, group, tags.join(', ')]);
+    for (const {date, party, description, transferConcept, category, cents, group, tags} of transactions)
+      detail.push([serialDate(date), party, [description, transferConcept].filter(Boolean).join(' | '),
+        category, cents / 100, group, tags.join(', ')]);
   }
   const parts = {...sheets};
   const first = 'xl/worksheets/sheet1.xml';

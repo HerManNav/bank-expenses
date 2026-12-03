@@ -4,7 +4,7 @@ import { workspace } from './workspace.js';
 import { transferEvidence } from './transfers.js';
 import { paypalReferences } from './paypal.js';
 import { collectReceiptReferences } from './receipt-matches.js';
-import { isPaypalBank } from '../public/transaction-text.js';
+import { isPaypalBank, transferCandidate } from '../public/transaction-text.js';
 
 const local = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Europe/Madrid', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23',
@@ -46,9 +46,13 @@ export function collect(pages, start, end, collected = new Map(), repeated = new
     const references = paypalReferences(row, record, paypalWallet);
     const extraPaypalNote = paypalWallet && typeof row.note === 'string' && !description.includes(row.note) ?
       row.note.slice(0, 512) : undefined;
+    const note = typeof row.note === 'string' ? row.note.trim() : '';
+    const transferConcept = !paypalWallet && note && !description.includes(note) &&
+      (flags || transferCandidate(description)) ? note.slice(0, 512) : undefined;
     const receiptReferences = captureReceipts && amount < 0 ? collectReceiptReferences(row, description) : [];
-    const evidence = references.length || extraPaypalNote || receiptReferences.length ?
+    const evidence = references.length || extraPaypalNote || receiptReferences.length || transferConcept ?
       {...flags, ...(references.length ? {paypalReferences: references} : {}), ...(extraPaypalNote ? {paypalNote: extraPaypalNote} : {}),
+        ...(transferConcept ? {transferConcept} : {}),
         ...(receiptReferences.length ? {receiptReferences} : {})} : flags;
     let key;
     if (row.entry_reference) {
@@ -193,6 +197,8 @@ async function mergeTransactions(store, token, collected, months, day, extendedH
     if (previousEvidence && JSON.stringify(previousRecord.slice(0, 4)) === JSON.stringify(record.slice(0, 4))) {
       if (record[4]?.transfer === undefined && (previousEvidence.internal || previousEvidence.transfer))
         record[4] = {...record[4], internal: previousEvidence.internal, transfer: previousEvidence.transfer};
+      if (!record[4]?.transferConcept && previousEvidence.transferConcept)
+        record[4] = {...record[4], transferConcept: previousEvidence.transferConcept};
       if (!record[4]?.paypalReferences && previousEvidence.paypalReferences)
         record[4] = {...record[4], paypalReferences: previousEvidence.paypalReferences};
       if (!record[4]?.receiptReferences && previousEvidence.receiptReferences)

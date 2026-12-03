@@ -87,7 +87,7 @@ function updateButtons() {
   for (const id of ['receipt-enable', 'receipt-copy', 'receipt-check', 'receipt-disable']) byId(id).disabled = busy;
   byId('month').disabled = busy || !state?.months.length;
   byId('trend-hide-excluded').disabled = busy;
-  for (const control of byId('review-rows').querySelectorAll('button, select')) {
+  for (const control of document.querySelectorAll('#review-rows button, #review-rows select, #category-transactions button')) {
     if (!control.closest('.paypal-controls')) control.disabled = busy;
   }
   for (const control of byId('review-rows').querySelectorAll('fieldset')) control.disabled = busy;
@@ -395,7 +395,15 @@ function renderCategoryRows(category, rows) {
   if (opening) {
     panel.hidden = false;
     byId('category-title').textContent = category;
-    byId('category-transactions').replaceChildren(...rows.slice(0, categoryLimit).map(transactionRow));
+    byId('category-transactions').replaceChildren(...rows.slice(0, categoryLimit).map(item => {
+      const row = transactionRow(item);
+      if (!item.paypal && (item.transfer || item.decision !== undefined)) {
+        const controls = element('div', undefined, 'transaction-actions');
+        controls.append(transferReviewButton(item));
+        row.append(controls);
+      }
+      return row;
+    }));
     byId('show-category-rows').hidden = rows.length <= categoryLimit;
   }
   const to = opening ? byId('category-content').getBoundingClientRect().height : 0;
@@ -493,8 +501,15 @@ function byDate(a, b) { return b.date.localeCompare(a.date); }
 function transactionRow(item) {
   const row = element('li', undefined, 'transaction-row');
   const description = element('div', undefined, 'transaction-description');
-  description.append(element('strong', item.party || item.description || 'Bank transaction'));
-  if (item.party && item.description && item.description !== item.party) description.append(element('p', item.description));
+  if (!item.paypal && item.cents < 0 && (item.transfer || item.kind === 'internal')) {
+    description.append(element('strong', item.party ? `Recipient: ${item.party}` : 'Bank transfer'));
+    if (item.transferConcept) description.append(element('p', `Concept: ${item.transferConcept}`));
+    if (item.description && item.description !== item.party)
+      description.append(element('p', `Bank description: ${item.description}`));
+  } else {
+    description.append(element('strong', item.party || item.description || 'Bank transaction'));
+    if (item.party && item.description && item.description !== item.party) description.append(element('p', item.description));
+  }
   const secondary = element('div', undefined, 'transaction-meta');
   secondary.append(element('span', monthDay(item.date)));
   for (const tag of item.tags) secondary.append(element('span', tag, 'tag'));
@@ -502,6 +517,13 @@ function transactionRow(item) {
   description.append(secondary);
   row.append(description, element('strong', amount(item.kind === 'investment' ? item.cents : Math.abs(item.cents)), 'transaction-amount'));
   return row;
+}
+
+function transferReviewButton(item) {
+  const internal = item.kind === 'internal';
+  const button = element('button', internal ? 'Count as spending' : 'Mark as internal');
+  button.addEventListener('click', () => saveReview('/api/transfer-review', item.index, {decision: !internal}));
+  return button;
 }
 
 function monthDay(date) {
@@ -652,27 +674,23 @@ function renderReview() {
     const internal = item.kind === 'internal';
     if (item.category === reviewCategory) controls.append(element('span', 'Needs review', 'review-badge awaiting-category'));
     if (internal || item.possible) controls.append(element('span', internal ? 'Internal transfer' : 'Possible transfer', 'review-badge'));
-    if (!internal) {
-      const select = element('select', undefined, 'charge-category');
-      select.setAttribute('aria-label', `Category for ${item.party || item.description || 'bank transaction'}`);
-      select.add(new Option(item.manualCategory ? 'Use automatic category' : `Automatic · ${item.category}`, ''));
-      for (const [group, rules] of categoryOptions) {
-        const options = element('optgroup');
-        options.label = group;
-        for (const {category} of rules) options.append(new Option(category, category));
-        select.append(options);
-      }
-      select.value = item.manualCategory ?? '';
-      select.addEventListener('change', () => {
-        const category = select.value || null;
-        select.value = item.manualCategory ?? '';
-        saveReview('/api/category-review', item.index, {category});
-      });
-      controls.append(select);
+    const select = element('select', undefined, 'charge-category');
+    select.setAttribute('aria-label', `${internal ? 'Purpose' : 'Category'} for ${item.party || item.description || 'bank transaction'}`);
+    const automatic = item.manualCategory ? 'Use automatic category' : `Automatic · ${item.category}`;
+    select.add(new Option(internal ? 'No purpose selected' : automatic, ''));
+    for (const [group, rules] of categoryOptions) {
+      const options = element('optgroup');
+      options.label = group;
+      for (const {category} of rules) options.append(new Option(category, category));
+      select.append(options);
     }
-    const toggle = element('button', internal ? 'Count as spending' : 'Mark as internal');
-    toggle.addEventListener('click', () => saveReview('/api/transfer-review', item.index, {decision: !internal}));
-    controls.append(toggle);
+    select.value = item.manualCategory ?? '';
+    select.addEventListener('change', () => {
+      const category = select.value || null;
+      select.value = item.manualCategory ?? '';
+      saveReview('/api/category-review', item.index, {category});
+    });
+    controls.append(select, transferReviewButton(item));
     if (item.decision !== undefined) {
       const reset = element('button', 'Reset transfer decision', 'subtle');
       reset.addEventListener('click', () => saveReview('/api/transfer-review', item.index, {decision: null}));
@@ -722,13 +740,14 @@ function render(monthChanged) {
 
 function saveReview(path, index, change) {
   const month = byId('month').value;
+  const status = byId('review-dialog').open ? 'review-status' : 'status';
   return work('Saving charge review…', async () => {
     const result = await request(path, {month, revision: state.lastSync, index, ...change});
     invalidateReports(month);
     await loadMonth();
-    show(result.message, false, 'review-status');
+    show(result.message, false, status);
     updateTrend();
-  }, 'review-status').then(() => {
+  }, status).then(() => {
     if (byId('review-dialog').open && document.activeElement === document.body)
       (byId('review-rows').querySelector('select, button') ?? byId('close-review')).focus();
   });

@@ -1140,6 +1140,21 @@ test('retries deduplicate references while preserving identical unreferenced pur
   assert.throws(() => collect([ref, {...ref, remittance_information: ['Cafe']}], date, date));
 });
 
+test('a transfer concept is preserved beside the bank description and does not change its identity', () => {
+  const date = '2026-12-01';
+  const movement = row(date, {creditor: {name: 'Cuenta destino'}, remittance_information: ['Traspaso interno emitido']});
+  const original = collect([movement], date, date);
+  const withConcept = collect([{...movement, note: 'Alquiler diciembre'}], date, date);
+  assert.deepEqual([...withConcept.keys()], [...original.keys()]);
+  const [record] = withConcept.values();
+  assert.deepEqual(record.slice(2, 4), ['Cuenta destino', 'Traspaso interno emitido']);
+  const {transactions, total, internalTotal} = summarize([record]);
+  assert.equal(transactions[0].transferConcept, 'Alquiler diciembre');
+  assert.equal(transactions[0].category, 'Internal transfer');
+  assert.equal(total, 0);
+  assert.equal(internalTotal, 2649);
+});
+
 test('PayPal imports retain payment references and leave other account currency checks intact', () => {
   const date = '2026-11-18';
   const bank = row(date, {creditor: {name: 'PAYPAL'}, entry_reference: 'bank-private-id',
@@ -1898,10 +1913,16 @@ test('charge review validates input and preserves manual categories across a ban
   assert.equal((await post('/api/category-review', change)).status, 200);
   assert.equal(summarize(await getMonth()).transactions[0].category, 'Groceries');
   assert.equal((await post('/api/transfer-review', {...target, decision: true})).status, 200);
-  assert.equal(summarize(await getMonth()).total, 0);
+  assert.equal((await post('/api/category-review', {...target, category: 'Rent'})).status, 200);
+  const annotated = summarize(await getMonth());
+  assert.equal(annotated.total, 0);
+  assert.equal(annotated.internalTotal, 2649);
+  assert.equal(annotated.transactions[0].category, 'Internal transfer');
+  assert.equal(annotated.transactions[0].manualCategory, 'Rent');
+  assert.deepEqual(annotated.transactions[0].tags, ['Rent']);
 
   const providerRow = row(date, {remittance_information: ['Transferencia emitida'], entry_reference: 'legacy',
-    bank_transaction_code: {description: 'Transferència emesa'}});
+    bank_transaction_code: {description: 'Transferència emesa'}, note: 'Lloguer'});
   const factory = async () => ({check: async () => {}, pages: async function* (_uid, from) {
     assert.ok(from <= date);
     yield [providerRow];
@@ -1909,7 +1930,8 @@ test('charge review validates input and preserves manual categories across a ban
   await sync(env, key, null, factory, {refreshHistory: true});
   const refreshed = await getMonth();
   assert.equal(refreshed[0][4].decision, true);
-  assert.equal(refreshed[0][4].category, 'Groceries');
+  assert.equal(refreshed[0][4].category, 'Rent');
+  assert.equal(refreshed[0][4].transferConcept, 'Lloguer');
   assert.equal(summarize(refreshed).total, 0);
   const latest = (await DB.prepare('SELECT last_sync FROM sync_state WHERE id = 1').first()).last_sync;
   assert.equal((await post('/api/transfer-review', {...target, revision: latest, decision: false})).status, 200);

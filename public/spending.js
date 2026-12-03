@@ -221,11 +221,12 @@ function classifyTransaction([date, cents, party, description, evidence], index)
     (rule?.category ?? reviewCategory);
   const group = kind === 'spending' || kind === 'investment' || (kind === 'credit' && category !== 'Credit or zero')
     ? (rule?.group ?? reviewCategory) : '';
-  let tags = kind === 'spending' ? rule?.tags ?? [] : [];
+  let tags = kind === 'internal' && manual ? [manual.category] : kind === 'spending' ? rule?.tags ?? [] : [];
   if (category === 'Gyms & fitness' && gymMembershipTerms.some(hasTerm)) tags = [...tags, 'Subscription'];
   if (category === 'Amazon' && amazonPrime.test(text) && !tags.includes('Subscription')) tags = [...tags, 'Subscription'];
   if (kind === 'spending' && paidServicePlans.get(category)?.test(text)) tags = [...tags, 'Subscription'];
   return {date, cents, party, description, index, group, category, tags, kind, possible,
+    transfer: candidate || explicitInternal, transferConcept: evidence?.transferConcept,
     manualCategory: manual?.category, decision: evidence?.decision};
 }
 
