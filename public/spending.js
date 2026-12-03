@@ -221,8 +221,12 @@ function classifyPaypalPurchase(date, cents, index, evidence) {
     const text = normalized(part);
     return !paymentMemo.test(text) && !genericGoogleMerchant.test(text);
   }).join(' | ') : note;
-  const purchase = classifyTransaction([date, cents, product ?? (genericMerchant ? '' : merchant), purchaseNote], index);
-  if (purchase.kind !== 'spending' || purchase.category === reviewCategory || paymentCategories.has(purchase.category)) return null;
+  const known = row => row?.kind === 'spending' && row.category !== reviewCategory && !paymentCategories.has(row.category);
+  const receiptItem = (evidence.source === 'PayPal' || evidence.provider) && purchaseNote
+    ? classifyTransaction([date, cents, '', purchaseNote], index) : null;
+  const purchase = known(receiptItem) ? receiptItem
+    : classifyTransaction([date, cents, product ?? (genericMerchant ? '' : merchant), purchaseNote], index);
+  if (!known(purchase)) return null;
   return {...purchase, party: product ?? evidence.merchant, description: evidence.description};
 }
 

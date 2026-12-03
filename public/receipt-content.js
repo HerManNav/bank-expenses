@@ -4,9 +4,23 @@ const dayMs = 86_400_000;
 const paypalAddress = /@(?:[a-z0-9-]+\.)*paypal\.(?:com|es)$/i;
 const transactionLabels = ['transaction id', 'paypal transaction id', 'id de transaccion', 'id de la transaccion', 'identificador de transaccion', 'id de la transaccio', 'identificador de la transaccio'];
 const orderLabels = ['order id', 'order number', 'id de pedido', 'id del pedido', 'numero de pedido', 'id de comanda', 'numero de comanda'];
+const invoiceLabels = ['invoice id', 'invoice number', 'numero de factura', 'id de factura', 'numero de la factura'];
+const purchaseDateLabels = ['transaction date', 'date of transaction', 'payment date', 'date of payment',
+  'fecha de la transaccion', 'fecha de transaccion', 'fecha del pago', 'data de la transaccio', 'data del pagament'];
 const merchantLabels = ['payment to', 'paid to', 'merchant', 'seller', 'pago a', 'pagado a', 'comercio', 'vendedor', 'pagament a', 'comerc', 'venedor'];
 const amountLabels = ['total paid', 'payment total', 'payment amount', 'amount paid', 'total amount', 'total', 'importe total', 'importe del pago', 'importe', 'total pagat', 'import total'];
 const itemLabels = ['item title', 'item name', 'item description', 'product name', 'description', 'nombre del articulo', 'nombre del articulo o producto', 'descripcion', 'nom de l article', 'descripcio'];
+const paymentDetailsLabels = new Set(['view payment details', 'see payment details', 'ver detalles del pago',
+  'ver los detalles del pago', 'veure els detalls del pagament', 'mostra els detalls del pagament']);
+const compactQuantity = /^(?:(?<title>.+?)\s+)?(?:qty\.?|quantity|cant\.?|cantidad|quant\.?|quantitat)\s*:?\s*[1-9]\d{0,4}(?:\s+(?<price>.{1,80}))?$/iu;
+const mailLines = text => text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+const monthNames = [
+  'jan january ene enero gen gener', 'feb february febrero febrer', 'mar march marzo marc', 'apr april abr abril',
+  'may mayo maig', 'jun june junio juny', 'jul july julio juliol', 'aug august ago agosto agost',
+  'sep sept september septiembre set setembre', 'oct october octubre', 'nov november noviembre novembre',
+  'dec december dic diciembre des desembre',
+];
+const receiptMonths = new Map(monthNames.flatMap((names, index) => names.split(' ').map(name => [name, index + 1])));
 
 const display = value => {
   if (typeof value !== 'string') return '';
@@ -75,10 +89,26 @@ export function gmailForwardingCode(mail) {
   return /^\d{6,12}$/.test(code ?? '') ? code : undefined;
 }
 
-function paypalItem(mail, lines) {
-  const explicit = display(field(lines, itemLabels));
-  if (explicit && !/^(?:unit price|qty|amount|precio (?:por unidad|unitario)|cantidad|importe|preu unitari|quantitat)$/.test(normalized(explicit))) return explicit;
-  const html = typeof mail.html === 'string' ? mail.html : '';
+function compactPaypalItem(lines) {
+  const start = lines.findIndex(line => paymentDetailsLabels.has(normalized(line)));
+  if (start < 0) return '';
+  const section = lines.slice(start + 1, start + 13);
+  const total = section.findIndex(line => /^(?:subtotal|total|importe total|import total)(?:$| \d)/.test(normalized(line)));
+  if (total < 0) return '';
+  const purchase = section.slice(0, total);
+  const quantities = purchase.flatMap((line, index) => {
+    const match = compactQuantity.exec(line);
+    return match ? [{index, ...match.groups}] : [];
+  });
+  if (quantities.length !== 1) return '';
+  const [{index, title, price}] = quantities;
+  const afterQuantity = purchase.slice(index + 1);
+  if (price && afterQuantity.length || !paymentTotal(price ?? afterQuantity.join(' '))) return '';
+  const label = [...purchase.slice(0, index), title].filter(Boolean).join(' ').replace(/\(\s+/g, '(').replace(/\s+\)/g, ')');
+  return display(label);
+}
+
+function paypalTableItem(html) {
   const rows = html.split(/<tr\b[^>]*>/i).slice(1).map(fragment => {
     const row = fragment.split(/<\/tr\s*>/i, 1)[0];
     return [...row.matchAll(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]\s*>/gi)].map(([, text]) => htmlText(text).trim());
@@ -96,28 +126,56 @@ function paypalItem(mail, lines) {
   return items[0] ?? '';
 }
 
+function paypalItem(mail, lines) {
+  const explicit = display(field(lines, itemLabels));
+  if (explicit && !/^(?:unit price|qty|amount|precio (?:por unidad|unitario)|cantidad|importe|preu unitari|quantitat)$/.test(normalized(explicit))) return explicit;
+  const html = typeof mail.html === 'string' ? mail.html : '';
+  return paypalTableItem(html) || compactPaypalItem(lines) || (html ? compactPaypalItem(mailLines(htmlText(html))) : '');
+}
+
 function documentDate(value, receivedAt, now) {
   const date = Date.parse(value ?? receivedAt);
   if (!Number.isFinite(date) || date > now + dayMs || date < now - 400 * dayMs) return '';
   return new Date(date).toISOString().slice(0, 10);
 }
 
+function purchaseDate(value, messageDate) {
+  if (!value || !messageDate) return undefined;
+  let date = /^\d{4}-\d{2}-\d{2}(?=$|T|\s)/.exec(value)?.[0];
+  if (!date) {
+    const text = normalized(value).replace(/\b(?:de|del)\s+/g, '');
+    const parts = /^(?<day>\d{1,2}) (?<month>[a-z]+) (?<year>\d{4})(?: |$)/.exec(text) ??
+      /^(?<month>[a-z]+) (?<day>\d{1,2}) (?<year>\d{4})(?: |$)/.exec(text);
+    if (!parts) return undefined;
+    const {day, month, year} = parts.groups;
+    const number = receiptMonths.get(month);
+    if (!number) return undefined;
+    date = `${year}-${String(number).padStart(2, '0')}-${day.padStart(2, '0')}`;
+  }
+  const parsed = Date.parse(date);
+  const delay = Date.parse(messageDate) - parsed;
+  return delay >= -dayMs && delay <= 14 * dayMs && new Date(parsed).toISOString().slice(0, 10) === date ? date : undefined;
+}
+
 function paypalReceipt(mail, now) {
-  const text = emailText(mail);
-  const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const lines = mailLines(emailText(mail));
   const payment = [...lines, typeof mail.subject === 'string' ? mail.subject : ''].map(line =>
     /^(?:you (?:sent (?:a payment of )?|paid )(?<amount>.+?) to |(?:(?:ha|has) (?:enviado|realizado) (?:un pago de )?|(?:ha|has) pagado )(?<amountEs>.+?) a |(?:(?:has|heu) enviat (?:un pagament de )?|(?:has|heu) pagat )(?<amountCa>.+?) a )(?<merchant>.{1,160}?)[.!]?$/iu.exec(line.slice(0, 512)))
     .find(Boolean)?.groups;
   const subject = normalized(typeof mail.subject === 'string' ? mail.subject : '');
   const orderReference = receiptReference(field(lines, orderLabels));
+  const invoiceReference = receiptReference(field(lines, invoiceLabels));
   const transactionReference = receiptReference(field(lines, transactionLabels));
   const reference = transactionReference || (/\b(?:recibo de su pago a|rebut del pagament|receipt for your paypal payment)\b/.test(subject) ? orderReference : '');
   const merchant = display(field(lines, merchantLabels) ?? payment?.merchant);
   const cents = paymentTotal(field(lines, amountLabels) ?? payment?.amount ?? payment?.amountEs ?? payment?.amountCa);
   const date = documentDate(mail.date, mail.receivedAt, now);
   if (!reference || !merchant || !cents || !date) return null;
+  const purchased = purchaseDate(field(lines, purchaseDateLabels), date);
   return {source: 'PayPal', reference, merchant, cents, date, item: paypalItem(mail, lines),
-    ...(orderReference && orderReference !== reference ? {orderReference} : {})};
+    ...(orderReference && orderReference !== reference ? {orderReference} : {}),
+    ...(invoiceReference && invoiceReference !== reference && invoiceReference !== orderReference ? {invoiceReference} : {}),
+    ...(purchased && purchased !== date ? {purchaseDate: purchased} : {})};
 }
 
 export function importedPaypalReceipt(value, now = Date.now()) {
@@ -125,10 +183,15 @@ export function importedPaypalReceipt(value, now = Date.now()) {
       !Number.isSafeInteger(value.cents) || value.cents <= 0 || value.cents > 99_999_999_999) return null;
   const reference = receiptReference(value.reference);
   const orderReference = receiptReference(value.orderReference);
+  const invoiceReference = receiptReference(value.invoiceReference);
+  const purchased = typeof value.purchaseDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.purchaseDate)
+    ? purchaseDate(value.purchaseDate, value.date) : undefined;
   const merchant = display(value.merchant);
   if (!reference || !merchant) return null;
   return {source: 'PayPal', reference, merchant, date: value.date, cents: value.cents, item: display(value.item),
-    ...(orderReference && orderReference !== reference ? {orderReference} : {}), ...(value.exactOnly === true ? {exactOnly: true} : {})};
+    ...(orderReference && orderReference !== reference ? {orderReference} : {}),
+    ...(invoiceReference && invoiceReference !== reference && invoiceReference !== orderReference ? {invoiceReference} : {}),
+    ...(purchased && purchased !== value.date ? {purchaseDate: purchased} : {}), ...(value.exactOnly === true ? {exactOnly: true} : {})};
 }
 
 function structuredReceipt(mail, now) {
@@ -157,6 +220,9 @@ function structuredReceipt(mail, now) {
 
 export function parseReceiptMail(mail, now = Date.now()) {
   const subject = normalized(typeof mail.subject === 'string' ? mail.subject : '');
-  if (!mailbox(mail.from) || /\b(?:refund|refunded|reembolso|reemborsament|request for money|solicitud de dinero|payment received|pago recibido|pagament rebut)\b/.test(subject)) return null;
-  return paypalAddress.test(mailbox(mail.from)) ? paypalReceipt(mail, now) ?? structuredReceipt(mail, now) : structuredReceipt(mail, now);
+  const sender = mailbox(mail.from);
+  if (!sender || /\b(?:refund|refunded|reembolso|reemborsament|request for money|solicitud de dinero|payment received|pago recibido|pagament rebut)\b/.test(subject)) return null;
+  if (!paypalAddress.test(sender)) return structuredReceipt(mail, now);
+  if (/^(?:payment (?:authorization|request|pending)|authorization (?:of|for)|pending payment|invoice (?:from|reminder)|autorizacion de pago|pago pendiente|solicitud de pago|recordatorio de factura|autoritzacio de pagament|pagament pendent|sol licitud de pagament)\b/.test(subject)) return null;
+  return paypalReceipt(mail, now) ?? structuredReceipt(mail, now);
 }

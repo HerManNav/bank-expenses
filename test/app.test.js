@@ -84,11 +84,78 @@ test('forwarded receipt formats extract only purchase fields and leave ambiguous
   assert.equal(matchEmailReceipts([...archive, ...nextDay], [receipt], true).size, 0);
 });
 
+test('compact PayPal receipts retain one item name across Spanish, Catalan and English layouts', () => {
+  const mail = {from: 'PayPal <servicio@paypal.es>', subject: 'Recibo de su pago a Google', date: '2026-09-24',
+    text: 'Ha pagado 10,99 € EUR a Google\nVendedor\nGoogle\nId. de transacción\nA1122334455667788'};
+  const now = Date.parse('2026-10-01');
+  const spanish = 'Ver detalles del pago\nYouTube Premium\nCant.: 1\n10,99 €\nSubtotal\n10,99 €';
+  assert.equal(parseReceiptMail({...mail, text: `${mail.text}\n${spanish}`}, now).item, 'YouTube Premium');
+  const html = '<div>Ver detalles del pago</div><table><tr><td>100 GB (<br>Google<br>One)<br>' +
+    'Cant.: 1</td><td>10,99 &euro;</td></tr></table><div>Subtotal</div><div>10,99 &euro;</div>';
+  assert.equal(parseReceiptMail({...mail, html}, now).item, '100 GB (Google One)');
+  const variants = [
+    ['View payment details\nVideo game code Qty: 1 10.99 EUR\nTotal: 10.99 EUR', 'Video game code'],
+    ['Veure els detalls del pagament\nServei digital\nQuantitat: 1\n10,99 €\nTotal\n10,99 €', 'Servei digital'],
+    ['Ver detalles del pago\nFirst item\nCant.: 1\n5,99 €\nSecond item\nCant.: 1\n5,00 €\nSubtotal\n10,99 €', ''],
+    ['Ver detalles del pago\nYouTube Premium\nCant.: 1\nSubtotal\n10,99 €', ''],
+    ['Unrelated item\nCant.: 1\n10,99 €\nSubtotal\n10,99 €', ''],
+  ];
+  for (const [body, item] of variants) assert.equal(parseReceiptMail({...mail, text: `${mail.text}\n${body}`}, now).item, item);
+});
+
+test('uses a receipt’s localized purchase date and merchant-scoped invoice to resolve delayed email', () => {
+  const mail = {from: 'PayPal <servicio@paypal.es>', subject: 'Recibo de su pago a seller', date: '2026-10-04',
+    text: 'Pago a: Taller del Río\nId. de transacción: TRANSACTION629003\nNúmero de factura: INV-20260929\n' +
+      'Fecha de la transacción: 29 de septiembre de 2026\nTotal: 18,50 EUR\nDescripción: Revisión bicicleta'};
+  const now = Date.parse('2026-10-05');
+  const receipt = parseReceiptMail(mail, now);
+  assert.equal(receipt.purchaseDate, '2026-09-29');
+  assert.equal(receipt.invoiceReference, 'INV-20260929');
+  for (const date of ['29 set. 2026', 'September 29, 2026', '2026-09-29T23:59:00+02:00']) {
+    assert.equal(parseReceiptMail({...mail, text: mail.text.replace('29 de septiembre de 2026', date)}, now).purchaseDate, '2026-09-29');
+  }
+  for (const date of ['31 sept 2026', '2 October 2025', '12/09/2026']) {
+    assert.equal(parseReceiptMail({...mail, text: mail.text.replace('29 de septiembre de 2026', date)}, now).purchaseDate, undefined);
+  }
+  for (const subject of ['Payment authorization', 'Autorización de pago', 'Invoice reminder', 'Pagament pendent', 'Pago recibido', 'Refund']) {
+    assert.equal(parseReceiptMail({...mail, subject}, now), null);
+  }
+  assert.equal(parseReceiptMail({...mail, text: mail.text.replace('18,50 EUR', '18.50 USD')}, now), null);
+
+  const wallet = (date, merchant, amount = -1850, note = '') => [date, amount, merchant, note];
+  const onDate = ['same-day', wallet('2026-09-29', 'PAYPAL *TALLER DEL RIO S.L.')];
+  assert.equal(matchEmailReceipts([onDate], [receipt], true).get('same-day').description, 'Revisión bicicleta');
+  const datedWrong = ['received-later', wallet('2026-10-04', 'Taller del Río')];
+  assert.equal(matchEmailReceipts([onDate, datedWrong], [receipt], true).has('received-later'), false);
+  const invoice = ['delayed', wallet('2026-10-02', 'Opaque label', -1850, 'Comercio: Taller del Río | Invoice number: INV-20260929')];
+  assert.equal(matchEmailReceipts([onDate, invoice], [receipt], true).has('delayed'), true);
+  assert.equal(matchEmailReceipts([invoice], [{...receipt, exactOnly: true}], true).size, 0);
+  assert.equal(matchEmailReceipts([invoice], [receipt], false).size, 0);
+  const conflicting = ['other', wallet('2026-10-02', 'Furniture Store', -1850, 'Invoice number: INV-20260929')];
+  assert.equal(matchEmailReceipts([conflicting], [receipt], true).size, 0);
+  assert.equal(matchEmailReceipts([['wrong-amount', wallet('2026-09-29', 'Taller del Río', -1800)]], [receipt], true).size, 0);
+  assert.equal(matchEmailReceipts([['income', wallet('2026-09-29', 'Taller del Río', 1850)]], [receipt], true).size, 0);
+  assert.equal(matchEmailReceipts([['ref:TRANSACTION629003', wallet('2026-09-29', 'Taller del Río', -1850,
+    'Transferencia entre mis cuentas propias')]], [receipt], true).size, 0);
+});
+
+test('distinguishes captures behind a single order and leaves an order-only match ambiguous', () => {
+  const base = {source: 'PayPal', merchant: 'Retailer', cents: 1099, date: '2026-09-24', orderReference: 'ORDER1112345'};
+  const receipts = [{...base, reference: 'CAPTURE100001', item: 'First item'}, {...base, reference: 'CAPTURE200001', item: 'Second item'}];
+  const row = value => [base.date, -base.cents, 'Retailer', value];
+  assert.equal(matchEmailReceipts([['one', row('Order ID: ORDER1112345')]], receipts, true).size, 0);
+  const exact = matchEmailReceipts([['a', row('Order ID: ORDER1112345 | Transaction ID: CAPTURE100001')],
+    ['b', row('Order ID: ORDER1112345 | Transaction ID: CAPTURE200001')]], receipts, true);
+  assert.equal(exact.get('a').description, 'First item');
+  assert.equal(exact.get('b').description, 'Second item');
+});
+
 test('Gmail history searches pages once and saves only matching PayPal purchase fields', async () => {
   assert.equal(gmailScope, 'https://www.googleapis.com/auth/gmail.readonly');
   const now = Date.parse('2026-10-01');
   const body = 'Ha pagado 29,99 € EUR a Google\nVendedor: Google\nId. de pedido: GPA.3333-1234-5678-98765\n' +
-    'Id. de transacción: A1122334455667788\nDescripción: YouTube Premium\nPrivate content unrelated to the purchase.';
+    'Id. de transacción: A1122334455667788\nVer detalles del pago\nYouTube Premium\nCant.: 1\n29,99 €\nSubtotal\n29,99 €\n' +
+    'Private content unrelated to the purchase.';
   const part = text => ({mimeType: 'text/plain', body: {data: Buffer.from(text).toString('base64url')}});
   const message = (from, subject, verified) => ({internalDate: String(Date.parse('2026-09-24T11:00:00Z')), payload: {
     mimeType: 'multipart/mixed', headers: [{name: 'From', value: from}, {name: 'Subject', value: subject},
@@ -258,9 +325,14 @@ test('Resend receipt webhook keeps aliases private and updates existing bank and
   assert.equal((await (await request(gmailUrl)).json()).clientId, env.GMAIL_OAUTH_TEST_CLIENT_ID);
   assert.deepEqual(await (await request(gmailUrl, {action: 'skip'})).json(), {status: 'skipped'});
   assert.deepEqual((await (await request('/api/sync-targets')).json()).gmailHistory, {status: 'skipped'});
+  const previous = {status: 'complete', matched: 1, oversized: 0};
+  await writeVault(DB, await vaultKey(env, 'owner'), 'gmail-receipt-history', previous);
+  assert.deepEqual((await (await request('/api/sync-targets')).json()).gmailHistory, {status: 'available'});
+  assert.deepEqual(await (await request(gmailUrl, {action: 'save', receipts: [{...item, item: ''}]})).json(), {imported: 1});
+  assert.equal((await oldReport()).needsReview.length, 2);
   assert.deepEqual(await (await request(gmailUrl, {action: 'save', receipts: [item]})).json(), {imported: 1});
   assert.deepEqual(await (await request(gmailUrl, {action: 'save', receipts: [item]})).json(), {imported: 0});
-  const state = {status: 'complete', matched: 1, oversized: 0};
+  const state = {...previous, version: 2};
   assert.deepEqual(await (await request(gmailUrl, {action: 'complete', matched: 1, oversized: 0})).json(), state);
   assert.deepEqual(await (await request(gmailUrl, {action: 'skip'})).json(), state);
   assert.deepEqual((await (await request('/api/sync-targets')).json()).gmailHistory, state);
@@ -273,6 +345,22 @@ test('Resend receipt webhook keeps aliases private and updates existing bank and
   assert.equal(breakdown.rows[0].method, 'reference');
   assert.equal((await oldReport(`/api/workspace/${wallet}`)).transactions[0].party, 'YouTube Premium');
   assert.equal((await oldReport('/api', guestSession)).needsReview.length, 2);
+
+  const guestWallet = crypto.randomUUID();
+  const guestScope = `workspace:${guestWallet}`;
+  await DB.prepare('INSERT INTO account_workspaces (id, user_id, name) VALUES (?, ?, ?)').bind(guestWallet, guest, 'Wallet').run();
+  await writeVault(DB, await vaultKey(env, guestScope), `${guestScope}:connection`, {bank: 'PayPal', uid: crypto.randomUUID()});
+  env.GMAIL_OAUTH_CLIENT_ID = '1234567890-production.apps.googleusercontent.com';
+  assert.equal((await (await request(gmailUrl, undefined, guestSession)).json()).clientId, env.GMAIL_OAUTH_CLIENT_ID);
+  assert.deepEqual((await (await request('/api/sync-targets', undefined, guestSession)).json()).gmailHistory, {status: 'available'});
+  const guestItem = {...item, item: 'Google One'};
+  const secondCapture = {...guestItem, reference: 'T701X619204551223', item: 'Steam wallet'};
+  assert.deepEqual(await (await request(gmailUrl, {action: 'save', receipts: [guestItem, secondCapture]}, guestSession)).json(), {imported: 2});
+  assert.deepEqual(await (await request(gmailUrl, {action: 'save', receipts: [guestItem, secondCapture]}, guestSession)).json(), {imported: 0});
+  assert.deepEqual(await (await request(gmailUrl, {action: 'complete', matched: 2, oversized: 0}, guestSession)).json(), {...state, matched: 2});
+  assert.equal((await oldReport('/api', guestSession)).transactions[0].category, 'Cloud storage');
+  assert.equal((await oldReport()).transactions[0].category, 'Streaming & music');
+  assert.equal((await (await request(gmailUrl)).json()).state.matched, 1);
 });
 
 test('PayPal categorization uses known merchants and keeps evidence across sources', () => {

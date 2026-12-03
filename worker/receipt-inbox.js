@@ -2,11 +2,11 @@ import { digest } from './auth.js';
 import { AppError, readVault, vaultKey, vaultWrite } from './vault.js';
 import { workspace } from './workspace.js';
 import { gmailForwardingCode, importedPaypalReceipt, parseReceiptMail } from '../public/receipt-content.js';
-import { receiptReferences } from './receipt-matches.js';
 
 const inboxKey = 'receipt-inbox';
 const receiptPrefix = 'purchase-receipts:';
 const gmailHistoryKey = 'gmail-receipt-history';
+const gmailHistoryVersion = 2;
 const encoder = new TextEncoder();
 const emailId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const routeName = async address => `receipt-route:${await digest(address)}`;
@@ -56,8 +56,13 @@ export async function readPurchaseReceipts(primary, month) {
 }
 
 function saveReceipt(records, receipt, verified = false) {
-  const refs = receiptReferences(receipt);
-  const matches = records.filter(saved => saved.source === receipt.source && receiptReferences(saved).some(ref => refs.includes(ref)));
+  const sameSource = records.filter(saved => saved.source === receipt.source);
+  const exact = sameSource.filter(saved => saved.reference === receipt.reference &&
+    (receipt.source === 'PayPal' || saved.merchant === receipt.merchant));
+  // An order-only receipt can become a transaction receipt. Different transaction IDs can share an order.
+  const matches = exact.length || receipt.source !== 'PayPal' ? exact : sameSource.filter(saved =>
+    (!saved.orderReference && saved.reference === receipt.orderReference) ||
+    (!receipt.orderReference && saved.orderReference === receipt.reference));
   if (matches.length > 1) return false;
   if (!matches.length) {
     if (records.length >= 500) return false;
@@ -66,11 +71,14 @@ function saveReceipt(records, receipt, verified = false) {
   }
   const [saved] = matches;
   if (saved.merchant !== receipt.merchant || saved.cents !== receipt.cents || saved.date !== receipt.date) return false;
-  const canAddItem = !receipt.exactOnly || saved.exactOnly;
-  const item = !canAddItem ? saved.item : verified && saved.imported ? receipt.item || saved.item : saved.item || receipt.item;
-  const orderReference = [saved.orderReference, receipt.orderReference, receipt.reference]
-    .find(ref => ref && ref !== saved.reference);
-  const updated = {...saved, item, ...(orderReference ? {orderReference} : {})};
+  const canEnrich = !receipt.exactOnly || saved.exactOnly;
+  const item = !canEnrich ? saved.item : verified && saved.imported ? receipt.item || saved.item : saved.item || receipt.item;
+  const reference = canEnrich && saved.reference === receipt.orderReference ? receipt.reference : saved.reference;
+  const orderReference = [saved.orderReference, canEnrich ? receipt.orderReference : undefined].find(ref => ref && ref !== reference);
+  const invoiceReference = saved.invoiceReference ?? (canEnrich ? receipt.invoiceReference : undefined);
+  const purchaseDate = saved.purchaseDate ?? (canEnrich ? receipt.purchaseDate : undefined);
+  const updated = {...saved, reference, item, ...(orderReference ? {orderReference} : {}),
+    ...(invoiceReference ? {invoiceReference} : {}), ...(purchaseDate ? {purchaseDate} : {})};
   if (verified) delete updated.imported;
   if (verified || receipt.imported && !receipt.exactOnly) delete updated.exactOnly;
   if (JSON.stringify(updated) === JSON.stringify(saved)) return false;
@@ -106,7 +114,9 @@ export function gmailClientId(env, owner) {
 
 export async function gmailHistoryStatus(env, primary) {
   const clientId = gmailClientId(env, primary.owner);
-  return {clientId, state: clientId ? await primary.read(gmailHistoryKey, null) : null};
+  const saved = clientId ? await primary.read(gmailHistoryKey, null) : null;
+  const previousParser = saved?.status === 'complete' && saved.version !== gmailHistoryVersion;
+  return {clientId, state: previousParser ? null : saved};
 }
 
 export function finishGmailHistory(primary, input) {
@@ -116,8 +126,9 @@ export function finishGmailHistory(primary, input) {
   if (completed && (!count('matched') || !count('oversized'))) throw new AppError('Gmail returned an invalid receipt count.');
   return primary.lease(async () => {
     const previous = await primary.read(gmailHistoryKey);
-    if (previous?.status === 'complete') return previous;
-    const result = completed ? {status: 'complete', matched: input.matched, oversized: input.oversized} : {status: 'skipped'};
+    if (previous?.status === 'complete' && previous.version === gmailHistoryVersion) return previous;
+    const result = completed ? {status: 'complete', matched: input.matched, oversized: input.oversized, version: gmailHistoryVersion}
+      : {status: 'skipped'};
     await primary.write(gmailHistoryKey, result);
     return result;
   });
