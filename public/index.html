@@ -198,6 +198,14 @@
         <button id="receipt-check" type="button">Check receipts</button>
         <button id="receipt-disable" type="button">Disable receipt address</button>
       </div>
+      <details class="connection-setup">
+        <summary>Import older PayPal receipts</summary>
+        <p>Choose original EML receipts or a Gmail MBOX export containing the receipts you want to import. BankExpenses reads the files here in your browser and saves only the purchase details needed for matching.</p>
+        <label for="receipt-history-file" class="field-label">Receipt files</label>
+        <input id="receipt-history-file" type="file" accept=".eml,.mbox" multiple>
+        <p id="receipt-history-status" role="status" aria-live="polite"></p>
+        <button id="receipt-history-save" type="button" disabled>Save receipt details</button>
+      </details>
     </details>
     <p id="connect-status" role="status" aria-live="polite"></p>
     <div class="dialog-actions">

@@ -43,6 +43,7 @@ let trendVisible = false;
 let trendGeneration = 0;
 let trendData;
 let bankAssignment;
+let receiptHistory = [];
 const selectedLeaf = () => chartView.selectedCategory ?? chartView.category;
 
 function show(message, error = false, target = 'status') {
@@ -84,6 +85,8 @@ function updateButtons() {
   byId('choose-other-bank').disabled = busy;
   byId('copy-callback').disabled = !state;
   for (const id of ['receipt-enable', 'receipt-copy', 'receipt-check', 'receipt-disable']) byId(id).disabled = busy;
+  byId('receipt-history-file').disabled = busy;
+  byId('receipt-history-save').disabled = busy || !receiptHistory.length;
   byId('month').disabled = busy || !state?.months.length;
   byId('trend-hide-excluded').disabled = busy;
   for (const control of byId('review-rows').querySelectorAll('button, select')) {
@@ -518,14 +521,15 @@ function renderPaypalBreakdown(visible) {
   }
   const {source, synced, matched, pending, unmatched, error} = paypalBreakdown;
   byId('connect-paypal').hidden = source !== false;
+  const uncategorized = report.transactions.filter(row => row.paypal && row.category === reviewCategory).length;
   show(error || (source === undefined ? 'Checking PayPal matches…' :
     !source ? 'Link PayPal to your Enable Banking application, then connect it as a separate account.' :
     !synced ? 'Sync your PayPal account to look for matching purchases.' :
-    paypalMatchCounts({matched, pending, unmatched})), Boolean(error), 'paypal-status');
+    `${paypalMatchCounts({matched, pending, unmatched})} · ${uncategorized} still need a category`), Boolean(error), 'paypal-status');
 }
 
 function paypalMatchCounts({matched, pending, unmatched}) {
-  return `${matched} matched · ${pending} to review · ${unmatched} unmatched`;
+  return `${matched} linked to PayPal activity · ${pending} uncertain matches · ${unmatched} unmatched`;
 }
 
 function savePaypalMatch(index, choice, receipt) {
@@ -894,6 +898,32 @@ async function checkReceipts() {
 byId('receipt-setup').addEventListener('toggle', event => { if (event.currentTarget.open) checkReceipts(); });
 byId('receipt-check').addEventListener('click', checkReceipts);
 byId('receipt-copy').addEventListener('click', () => copyField('receipt-address', 'receipt-status', 'Receipt address'));
+byId('receipt-history-file').addEventListener('change', event => {
+  receiptHistory = [];
+  const files = [...event.currentTarget.files];
+  if (!files.length) { updateButtons(); show('', false, 'receipt-history-status'); return; }
+  work('Reading receipt files in your browser…', async () => {
+    const [{collectPaypalReceiptHistory}, {default: PostalMime}] = await Promise.all([
+      import('./receipt-history.js'), import('./mail-parser/postal-mime.js'),
+    ]);
+    const {receipts, scanned} = await collectPaypalReceiptHistory(files, message => PostalMime.parse(message,
+      {maxNestingDepth: 12, maxHeadersSize: 32_768, maxRfc822NestingDepth: 0}));
+    receiptHistory = receipts;
+    const names = receipts.filter(receipt => receipt.item).length;
+    const dates = receipts.map(receipt => receipt.date).sort();
+    const period = receipts.length ? ` · ${dates[0]} to ${dates.at(-1)}` : '';
+    show(`${receipts.length} PayPal receipts found in ${scanned} emails · ${names} with item details${period}.`,
+      false, 'receipt-history-status');
+  }, 'receipt-history-status');
+});
+byId('receipt-history-save').addEventListener('click', () => work('Saving receipt details…', async () => {
+  const {imported} = await request('/api/receipt-history', receiptHistory, '');
+  receiptHistory = [];
+  byId('receipt-history-file').value = '';
+  await load();
+  show(imported ? `${imported} receipt details saved. Use Sync now to refresh your bank and PayPal activity.` :
+    'These receipt details are already available for matching.', false, 'receipt-history-status');
+}, 'receipt-history-status'));
 for (const [id, enabled] of [['receipt-enable', true], ['receipt-disable', false]]) {
   byId(id).addEventListener('click', () => work('Updating the receipt address…', async () => {
     renderReceiptInbox(await request('/api/receipt-inbox', {enabled}, ''));
@@ -1093,7 +1123,10 @@ async function syncFromBank({extendedHistory = false, includePaypal = false} = {
       if (targets.length > 1) button.textContent = `Syncing ${bank}…`;
       try {
         const options = extendedHistory ? {extendedHistory: true} : {};
-        if (includePaypal && month && isPaypalBank(bank)) options.paypalMonth = month;
+        if (includePaypal && isPaypalBank(bank)) {
+          options.paypalHistory = true;
+          if (month) options.paypalMonth = month;
+        }
         const result = await request('/api/sync', options, id);
         if (result.paypalHistoryLimited)
           notices.push(`Couldn’t refresh ${name} (${bank}) for the selected month. Saved transactions are still available.`);

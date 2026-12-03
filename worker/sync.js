@@ -3,7 +3,6 @@ import { AppError } from './vault.js';
 import { workspace } from './workspace.js';
 import { transferEvidence } from './transfers.js';
 import { paypalReferences } from './paypal.js';
-import { receiptDomain } from './receipt-inbox.js';
 import { collectReceiptReferences } from './receipt-matches.js';
 import { isPaypalBank } from '../public/transaction-text.js';
 
@@ -72,7 +71,7 @@ export function collect(pages, start, end, collected = new Map(), repeated = new
 }
 
 export async function sync(env, key, scheduledTime = null, clientFactory = banking,
-  {refreshHistory, extendedHistory, paypalMonth} = {}, store = workspace(env.DB, key)) {
+  {refreshHistory, extendedHistory, paypalMonth, paypalHistory} = {}, store = workspace(env.DB, key)) {
   const period = madrid(scheduledTime ?? Date.now());
   if (scheduledTime !== null && period.hour !== 1) return;
   return store.lease(async token => {
@@ -86,19 +85,20 @@ export async function sync(env, key, scheduledTime = null, clientFactory = banki
       const client = await clientFactory(env);
       await client.check();
       const paypalWallet = isPaypalBank(connection.bank);
-      const captureReceipts = Boolean(receiptDomain(env));
       const options = {refreshHistory, extendedHistory};
       const now = new Date();
       const recent = importWindow(state.last_sync, options, now);
       const focus = paypalWallet && paypalMonth ? paypalMonth : undefined;
-      let window = focus ? importWindow(state.last_sync, {...options, paypalMonth: focus}, now) : recent;
+      let window = paypalWallet && paypalHistory ? importWindow(state.last_sync,
+        {refreshHistory: true, extendedHistory: connection.extendedHistory === true}, now) :
+        focus ? importWindow(state.last_sync, {...options, paypalMonth: focus}, now) : recent;
       let historyLimited = focus && focus < window.from.slice(0, 7);
       const readTransactions = async ({from, today, until}) => {
         const collected = new Map();
         const repeated = new Map();
         const details = paypalWallet && client.transactionDetails ? new Map() : undefined;
         for await (const page of client.pages(connection.uid, from, until))
-          collect(page, from, today, collected, repeated, paypalWallet, details, captureReceipts);
+          collect(page, from, today, collected, repeated, paypalWallet, details, true);
         return {collected, details};
       };
       const {collected, details} = await readTransactions(window).catch(error => {
@@ -132,14 +132,15 @@ export function importWindow(lastSync, {refreshHistory, extendedHistory, paypalM
 }
 
 async function fetchPaypalOverviews(client, uid, details, collected, months, focus) {
-  const saved = new Map([...months.values()].flatMap(month => [...month])
-    .filter(([, record]) => record[4]?.paypalOverview));
+  const saved = new Map([...months.values()].flatMap(month => [...month]));
   const lookups = [];
   const inFocus = date => Number(date.slice(0, 7) === focus);
-  const datedEntries = [...collected].sort(([, [a]], [, [b]]) => inFocus(b) - inFocus(a) || b.localeCompare(a));
+  const attemptDate = id => saved.get(id)?.[4]?.paypalDetailChecked ?? '';
+  const datedEntries = [...collected].sort(([idA, [a]], [idB, [b]]) =>
+    attemptDate(idA).localeCompare(attemptDate(idB)) || inFocus(b) - inFocus(a) || b.localeCompare(a));
   for (const [id, record] of datedEntries) {
     const previous = saved.get(id);
-    if (previous?.[1] === record[1]) {
+    if (previous?.[1] === record[1] && previous[4]?.paypalOverview) {
       record[4] = {...record[4], paypalOverview: previous[4].paypalOverview};
     } else if (details.has(id) && lookups.length < 12) {
       lookups.push([id, record]);
@@ -147,6 +148,7 @@ async function fetchPaypalOverviews(client, uid, details, collected, months, foc
   }
   for (let index = 0; index < lookups.length; index += 4) {
     await Promise.all(lookups.slice(index, index + 4).map(async ([id, record]) => {
+      record[4] = {...record[4], paypalDetailChecked: new Date().toISOString()};
       try {
         const detail = await client.transactionDetails(uid, details.get(id));
         if (detail.credit_debit_indicator && detail.credit_debit_indicator !== 'DBIT') return;
@@ -156,8 +158,10 @@ async function fetchPaypalOverviews(client, uid, details, collected, months, foc
         const text = [...new Set([detail.summary, detail.description, detail.note, ...remittance]
           .filter(value => typeof value === 'string' && value.trim()).map(value => value.trim().slice(0, 512)))].slice(0, 4);
         const references = paypalReferences(detail, [record[0], record[1], merchant, text.join(' | ')], true);
+        const receiptReferences = [...new Set([...(record[4].receiptReferences ?? []), ...collectReceiptReferences(detail, text.join(' | '))])].slice(0, 12);
         if (merchant || text.length || references.length)
           record[4] = {...record[4], paypalOverview: {merchant, text, ...(references.length ? {references} : {})}};
+        if (receiptReferences.length) record[4].receiptReferences = receiptReferences;
       } catch {
         // The list entry is still usable during a temporary detail failure.
       }
@@ -220,7 +224,8 @@ async function mergeTransactions(store, token, collected, months, day, extendedH
 
 function keepPaypalReceipt(previous, record) {
   if (previous?.[1] !== record[1]) return;
-  const {paypalReceiptName, paypalMonthlyExcluded} = previous[4] ?? {};
+  const {paypalReceiptName, paypalMonthlyExcluded, paypalDetailChecked} = previous[4] ?? {};
+  if (paypalDetailChecked && !record[4]?.paypalDetailChecked) record[4] = {...record[4], paypalDetailChecked};
   if (paypalReceiptName) record[4] = {...record[4], paypalReceiptName};
   else if (paypalMonthlyExcluded) record[4] = {...record[4], paypalMonthlyExcluded};
 }

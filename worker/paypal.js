@@ -4,7 +4,7 @@ import { transferDecisions } from './transfers.js';
 import { AppError, vaultKey } from './vault.js';
 import { assignmentWorkspaces, workspace } from './workspace.js';
 import { readPurchaseReceipts } from './receipt-inbox.js';
-import { matchEmailReceipts } from './receipt-matches.js';
+import { collectReceiptReferences, matchEmailReceipts } from './receipt-matches.js';
 
 const dayMs = 86_400_000;
 const allowedDays = 7;
@@ -34,13 +34,13 @@ export function paypalReferences(row, record, wallet) {
     wallet ? row.entry_reference : undefined], record[3]);
 }
 
-function merchantPayment(record) {
+function merchantPayment(record, emailReceipt) {
   const [date, cents, party, description, flags] = record;
   const overview = flags?.paypalOverview;
   const remittance = [...new Set([...(overview?.text ?? []), ...description.split(' | '), flags?.paypalNote].filter(Boolean))];
   if (cents >= 0 || flags?.internal || transferLabel(party, description) ||
       remittance.some(part => funding.test(normalized(part)))) return null;
-  const merchant = [overview?.merchant, party, ...remittance].filter(Boolean).map(value =>
+  const merchant = [overview?.merchant, party, emailReceipt?.merchant, ...remittance].filter(Boolean).map(value =>
     value.trim().replace(/^pay\s?pal\s*\*\s*/i, '')
       .replace(/^(?:(?:payment|paid|purchase) (?:to|for|from)|(?:pago|pagament|compra) (?:a|al|de|por|per|en))\s+|^(?:merchant|comercio|comerç|beneficiario|beneficiari)\s*:\s*/i, '')).find(value => {
     const text = normalized(value);
@@ -58,10 +58,10 @@ function merchantPayment(record) {
     monthlyExcluded: flags?.paypalMonthlyExcluded};
 }
 
-function walletPurchases(entries, rules) {
+function walletPurchases(entries, rules, emailMatches = new Map()) {
   const purchases = new Map();
   for (const [id, record] of entries) {
-    const purchase = merchantPayment(record);
+    const purchase = merchantPayment(record, emailMatches.get(id));
     if (purchase) purchases.set(id, purchase);
   }
   if (!rules.length) return purchases;
@@ -83,11 +83,12 @@ function walletPurchases(entries, rules) {
 
 function purchaseLabels(payment, emailReceipt) {
   if (!emailReceipt || payment.receiptName) return {merchant: payment.merchant, description: payment.description};
-  return {merchant: emailReceipt.merchant, description: emailReceipt.description || payment.description};
+  if (!emailReceipt.description) return {merchant: payment.merchant, description: payment.description};
+  return {merchant: emailReceipt.merchant, description: emailReceipt.description};
 }
 
 export function paypalWalletReceipts(entries, rules, emailMatches) {
-  return new Map([...walletPurchases(entries, rules)].map(([id, payment]) => [id, purchaseLabels(payment, emailMatches.get(id))]));
+  return new Map([...walletPurchases(entries, rules, emailMatches)].map(([id, payment]) => [id, purchaseLabels(payment, emailMatches.get(id))]));
 }
 
 function monthWindow(month) {
@@ -149,7 +150,7 @@ async function matchingContext(env, primary, userId, store, month, revision, sna
     loadAccounts(env, primary, bankSlots.filter(slot => slot.id === store.accountId || slot.connection),
       months[0], months.at(-1)),
     Promise.all(months.map(async key => [key, new Map(await primary.read(reviewKey(key), []))])),
-    suppliedReceipts ?? readPurchaseReceipts(env, primary, month),
+    suppliedReceipts ?? readPurchaseReceipts(primary, month),
   ]);
   const reviewsByMonth = new Map(reviews);
   const reviewed = new Map(reviews.flatMap(([key, decisions]) =>
@@ -157,14 +158,16 @@ async function matchingContext(env, primary, userId, store, month, revision, sna
   const paymentById = new Map();
   for (const {slot, source, months: archive, rules} of walletAccounts) {
     const emailMatches = matchEmailReceipts(archive.values().flatMap(rows => rows.entries()), receipts, walletSlots.length === 1);
-    for (const rows of archive.values()) for (const [id, purchase] of walletPurchases(rows, rules)) {
+    for (const rows of archive.values()) for (const [id, purchase] of walletPurchases(rows, rules, emailMatches)) {
       const record = rows.get(id);
       const flags = record[4];
-      const refs = references([...(flags?.paypalReferences ?? []), ...(flags?.paypalOverview?.references ?? []),
-        id.startsWith('ref:') ? id.slice(4) : ''], record[3]);
+      const emailReceipt = emailMatches.get(id);
+      const refs = [...new Set([...references([...(flags?.paypalReferences ?? []), ...(flags?.paypalOverview?.references ?? []),
+        id.startsWith('ref:') ? id.slice(4) : ''], record[3]), ...(flags?.receiptReferences ?? []),
+        ...collectReceiptReferences({}, record[3]), ...(emailReceipt?.references ?? [])])];
       const paymentId = identity(slot.id, id);
       paymentById.set(paymentId, {...purchase, id: paymentId, day: day(purchase.date), refs, source, entryId: id,
-        emailReceipt: emailMatches.get(id)});
+        emailReceipt});
     }
   }
   const payments = [...paymentById.values()];
@@ -188,7 +191,9 @@ async function matchingContext(env, primary, userId, store, month, revision, sna
     for (const [entryId, [date, cents, party, description, flags]] of debits) {
       if (transfers[index][entryId] ?? (Boolean(flags?.internal) || transferLabel(party, description))) continue;
       const id = identity(slot.id, entryId);
-      const charge = {day: day(date), cents: -cents, refs: references(flags?.paypalReferences ?? [], description)};
+      const charge = {day: day(date), cents: -cents, refs: [...new Set([
+        ...references(flags?.paypalReferences ?? [], description), ...(flags?.receiptReferences ?? []), ...collectReceiptReferences({}, description),
+      ])]};
       const candidates = reviewed.has(id) ? [] : candidatesFor(charge, indexByAmount, indexByReference)
         .filter(payment => !claimed.has(payment.id));
       const exact = candidates.filter(payment => sharesReference(charge, payment));
@@ -242,7 +247,8 @@ async function saveReceiptName(payment, {receiptToken, receiptName, rememberMont
     const [{payload}, rules] = await Promise.all([source.snapshot(month), source.read(paypalMonthlyRules, [])]);
     if (!payload) throw changed();
     const entries = await source.decode(month, payload);
-    const purchase = walletPurchases(entries, rules).get(entryId);
+    const emailMatches = payment.emailReceipt ? new Map([[entryId, payment.emailReceipt]]) : undefined;
+    const purchase = walletPurchases(entries, rules, emailMatches).get(entryId);
     if (!purchase || await candidateToken({...purchase, id}) !== receiptToken) throw changed();
     const record = entries.find(([entry]) => entry === entryId)[1];
     const flags = {...record[4]};

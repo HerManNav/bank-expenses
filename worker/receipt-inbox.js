@@ -1,7 +1,8 @@
 import { digest } from './auth.js';
 import { AppError, readVault, vaultKey, vaultWrite } from './vault.js';
 import { workspace } from './workspace.js';
-import { gmailForwardingCode, parseReceiptMail } from './receipt-content.js';
+import { gmailForwardingCode, importedPaypalReceipt, parseReceiptMail } from '../public/receipt-content.js';
+import { receiptReferences } from './receipt-matches.js';
 
 const inboxKey = 'receipt-inbox';
 const receiptPrefix = 'purchase-receipts:';
@@ -44,14 +45,55 @@ export function setReceiptInbox(env, primary, userId, enabled) {
   });
 }
 
-export async function readPurchaseReceipts(env, primary, month) {
-  if (!receiptDomain(env)) return [];
+export async function readPurchaseReceipts(primary, month) {
   const date = new Date(`${month}-01T00:00:00Z`);
   date.setUTCMonth(date.getUTCMonth() - 1);
   const from = date.toISOString().slice(0, 7);
   date.setUTCMonth(date.getUTCMonth() + 2);
   const to = date.toISOString().slice(0, 7);
   return (await primary.readSeries(receiptPrefix, from, to)).flat();
+}
+
+function saveReceipt(records, receipt, verified = false) {
+  const refs = receiptReferences(receipt);
+  const matches = records.filter(saved => saved.source === receipt.source && receiptReferences(saved).some(ref => refs.includes(ref)));
+  if (matches.length > 1) return false;
+  if (!matches.length) {
+    if (records.length >= 500) return false;
+    records.push(receipt);
+    return true;
+  }
+  const [saved] = matches;
+  if (saved.merchant !== receipt.merchant || saved.cents !== receipt.cents || saved.date !== receipt.date) return false;
+  const item = verified && saved.imported ? receipt.item || saved.item : saved.item || receipt.item;
+  const orderReference = [saved.orderReference, receipt.orderReference, receipt.reference]
+    .find(ref => ref && ref !== saved.reference);
+  const updated = {...saved, item, ...(orderReference ? {orderReference} : {})};
+  if (verified) delete updated.imported;
+  if (JSON.stringify(updated) === JSON.stringify(saved)) return false;
+  records[records.indexOf(saved)] = updated;
+  return true;
+}
+
+export function importPurchaseReceipts(env, primary, input) {
+  if (!Array.isArray(input) || !input.length || input.length > 250)
+    throw new AppError('Choose up to 250 purchase receipts at a time.');
+  const receipts = input.map(value => importedPaypalReceipt(value));
+  if (receipts.some(receipt => !receipt)) throw new AppError('Some receipt details were invalid. No receipts were saved.');
+  return primary.lease(async () => {
+    const writes = [];
+    let imported = 0;
+    for (const [month, batch] of Map.groupBy(receipts, receipt => receipt.date.slice(0, 7))) {
+      const name = receiptPrefix + month;
+      const saved = await primary.read(name, []);
+      let changed = 0;
+      for (const receipt of batch) changed += Number(saveReceipt(saved, {...receipt, imported: true}));
+      if (changed) writes.push(await primary.put(name, saved));
+      imported += changed;
+    }
+    if (writes.length) await env.DB.batch(writes);
+    return {imported};
+  });
 }
 
 async function boundedBody(message, limit) {
@@ -116,15 +158,7 @@ async function saveIncoming(env, address, mail) {
     }
     const bucket = receiptPrefix + receipt.date.slice(0, 7);
     const records = await primary.read(bucket, []);
-    const duplicate = records.findIndex(item => item.source === receipt.source && item.reference === receipt.reference);
-    if (duplicate >= 0) {
-      const saved = records[duplicate];
-      if (saved.item || !receipt.item || saved.merchant !== receipt.merchant || saved.cents !== receipt.cents || saved.date !== receipt.date) return;
-      records[duplicate] = receipt;
-    } else {
-      if (records.length >= 500) return;
-      records.push(receipt);
-    }
+    if (!saveReceipt(records, receipt, true)) return;
     await env.DB.batch([await primary.put(bucket, records),
       await primary.put(inboxKey, {address, lastReceipt: new Date().toISOString()})]);
   });
@@ -153,7 +187,7 @@ export async function receiveResendEmail(request, env) {
     const authentication = mail.authentication;
     const authenticated = authentication?.dmarc === 'pass' || authentication?.dmarc === 'gray' && authentication.dkim === 'pass';
     if (mail.id !== id || !authenticated) return {status: 204};
-    const address = receiptRecipient(domain, event.data.to, mail.to, mail.received_for);
+    const address = receiptRecipient(domain, event.data.to, event.data.received_for, mail.to, mail.received_for);
     if (!address) return {status: 204};
     const date = Object.entries(mail.headers ?? {}).find(([name]) => name.toLowerCase() === 'date')?.[1];
     step = 'store';

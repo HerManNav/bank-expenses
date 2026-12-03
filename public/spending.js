@@ -209,6 +209,22 @@ function classifyTransaction([date, cents, party, description, evidence], index)
     manualCategory: manual?.category, decision: evidence?.decision};
 }
 
+function classifyPaypalPurchase(date, cents, index, evidence) {
+  const withoutPaypal = value => value.replace(/\bpay\s?pal\b\s*[*:\-]?\s*/gi, '').trim();
+  const merchant = withoutPaypal(evidence.merchant);
+  const note = withoutPaypal(evidence.description);
+  const youtube = /\byou ?tube ?(music ?)?premium\b/.exec(normalized(`${merchant} ${note}`));
+  const product = youtube ? youtube[1] ? 'YouTube Music Premium' : 'YouTube Premium' : undefined;
+  const genericMerchant = genericGoogleMerchant.test(normalized(merchant));
+  const purchaseNote = genericMerchant ? note.split(' | ').filter(part => {
+    const text = normalized(part);
+    return !paymentMemo.test(text) && !genericGoogleMerchant.test(text);
+  }).join(' | ') : note;
+  const purchase = classifyTransaction([date, cents, product ?? (genericMerchant ? '' : merchant), purchaseNote], index);
+  if (purchase.kind !== 'spending' || purchase.category === reviewCategory || paymentCategories.has(purchase.category)) return null;
+  return {...purchase, party: product ?? evidence.merchant, description: evidence.description};
+}
+
 function classifyBankTransaction(record, index) {
   const original = classifyTransaction(record, index);
   const {date, cents, party, description, manualCategory} = original;
@@ -219,28 +235,22 @@ function classifyBankTransaction(record, index) {
     const purchase = classifyTransaction([date, cents, forwarded.merchant, forwarded.description], index);
     if (purchase.kind === 'spending' && purchase.category !== reviewCategory && !paymentCategories.has(purchase.category)) return purchase;
   }
-  const receipt = linked?.confirmed || forwarded?.source !== 'PayPal' ? linked : forwarded;
   if (cents >= 0 || original.kind === 'internal' || !viaPaypal) return original;
   // Classify the existing debit using PayPal's purchase details.
   if (manualCategory && manualCategory !== 'PayPal')
     return {...original, tags: [...new Set([...original.tags, 'PayPal'])], paypal: true};
 
-  const withoutPaypal = value => value.replace(/\bpay\s?pal\b\s*[*:\-]?\s*/gi, '').trim();
-  const merchant = withoutPaypal(receipt?.merchant ?? party);
-  const note = withoutPaypal(receipt?.description ?? description);
-  const youtube = /\byou ?tube ?(music ?)?premium\b/.exec(normalized(`${merchant} ${note} ${party} ${description}`));
-  const product = youtube ? youtube[1] ? 'YouTube Music Premium' : 'YouTube Premium' : undefined;
-  const genericMerchant = genericGoogleMerchant.test(normalized(merchant));
-  const purchaseNote = genericMerchant ? note.split(' | ').filter(part => {
-    const text = normalized(part);
-    return !paymentMemo.test(text) && !genericGoogleMerchant.test(text);
-  }).join(' | ') : note;
-  const purchase = classifyTransaction([date, cents, product ?? (genericMerchant ? '' : merchant), purchaseNote], index);
-  const known = purchase.kind === 'spending' && purchase.category !== reviewCategory && !paymentCategories.has(purchase.category);
-  return {...original, party: product ?? receipt?.merchant ?? party, description: receipt?.description ?? description,
-    category: known ? purchase.category : reviewCategory, group: known ? purchase.group : reviewCategory,
-    tags: [...new Set([...(known ? purchase.tags : []), 'PayPal'])], paypal: true, manualCategory: undefined,
-    possible: !known && original.possible};
+  const receipt = forwarded?.source === 'PayPal' ? forwarded : null;
+  const evidence = linked?.confirmed ? [linked] : [receipt?.description ? receipt : null, linked, receipt, {merchant: party, description}];
+  let purchase;
+  for (const item of new Set(evidence)) {
+    if (item && (purchase = classifyPaypalPurchase(date, cents, index, item))) break;
+  }
+  const details = purchase ?? linked ?? receipt;
+  return {...original, party: details?.party ?? details?.merchant ?? party, description: details?.description ?? description,
+    category: purchase?.category ?? reviewCategory, group: purchase?.group ?? reviewCategory,
+    tags: [...new Set([...(purchase?.tags ?? []), 'PayPal'])], paypal: true, manualCategory: undefined,
+    possible: !purchase && original.possible};
 }
 
 export function summarize(records) {

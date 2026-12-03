@@ -1,4 +1,4 @@
-import { normalized } from '../public/transaction-text.js';
+import { normalized } from './transaction-text.js';
 
 const dayMs = 86_400_000;
 const paypalAddress = /@(?:[a-z0-9-]+\.)*paypal\.(?:com|es)$/i;
@@ -109,14 +109,26 @@ function paypalReceipt(mail, now) {
     /^(?:you (?:sent (?:a payment of )?|paid )(?<amount>.+?) to |(?:(?:ha|has) (?:enviado|realizado) (?:un pago de )?|(?:ha|has) pagado )(?<amountEs>.+?) a |(?:(?:has|heu) enviat (?:un pagament de )?|(?:has|heu) pagat )(?<amountCa>.+?) a )(?<merchant>.{1,160}?)[.!]?$/iu.exec(line.slice(0, 512)))
     .find(Boolean)?.groups;
   const subject = normalized(typeof mail.subject === 'string' ? mail.subject : '');
-  const orderReference = /\b(?:recibo de su pago a|rebut del pagament|receipt for your paypal payment)\b/.test(subject) ?
-    receiptReference(field(lines, orderLabels)) : '';
-  const reference = receiptReference(field(lines, transactionLabels)) || orderReference;
+  const orderReference = receiptReference(field(lines, orderLabels));
+  const transactionReference = receiptReference(field(lines, transactionLabels));
+  const reference = transactionReference || (/\b(?:recibo de su pago a|rebut del pagament|receipt for your paypal payment)\b/.test(subject) ? orderReference : '');
   const merchant = display(field(lines, merchantLabels) ?? payment?.merchant);
   const cents = paymentTotal(field(lines, amountLabels) ?? payment?.amount ?? payment?.amountEs ?? payment?.amountCa);
   const date = documentDate(mail.date, mail.receivedAt, now);
   if (!reference || !merchant || !cents || !date) return null;
-  return {source: 'PayPal', reference, merchant, cents, date, item: paypalItem(mail, lines)};
+  return {source: 'PayPal', reference, merchant, cents, date, item: paypalItem(mail, lines),
+    ...(orderReference && orderReference !== reference ? {orderReference} : {})};
+}
+
+export function importedPaypalReceipt(value, now = Date.now()) {
+  if (value?.source !== 'PayPal' || typeof value.date !== 'string' || value.date !== documentDate(value.date, undefined, now) ||
+      !Number.isSafeInteger(value.cents) || value.cents <= 0 || value.cents > 99_999_999_999) return null;
+  const reference = receiptReference(value.reference);
+  const orderReference = receiptReference(value.orderReference);
+  const merchant = display(value.merchant);
+  if (!reference || !merchant) return null;
+  return {source: 'PayPal', reference, merchant, date: value.date, cents: value.cents, item: display(value.item),
+    ...(orderReference && orderReference !== reference ? {orderReference} : {})};
 }
 
 function structuredReceipt(mail, now) {

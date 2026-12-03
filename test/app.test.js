@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createHash, generateKeyPairSync, sign, verify, X509Certificate } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import PostalMime from 'postal-mime';
 import Worker from '../worker/index.js';
 import { lease, readVault, seal, unseal, vaultKey, writeVault } from '../worker/vault.js';
 import { collect, importWindow, madrid, sync } from '../worker/sync.js';
@@ -14,8 +15,9 @@ import { lastTwelveMonths, summarizeTrend, trendScale } from '../public/trend.js
 import { transferEvidence } from '../worker/transfers.js';
 import { banking } from '../worker/banking.js';
 import { listWorkspaces } from '../worker/workspace.js';
-import { parseReceiptMail } from '../worker/receipt-content.js';
+import { parseReceiptMail } from '../public/receipt-content.js';
 import { matchEmailReceipts } from '../worker/receipt-matches.js';
+import { collectPaypalReceiptHistory } from '../public/receipt-history.js';
 
 const origin = 'https://bank-expenses.test';
 const hash = value => createHash('sha256').update(value).digest();
@@ -75,6 +77,32 @@ test('forwarded receipt formats extract only purchase fields and leave ambiguous
   assert.equal(matchEmailReceipts(exact, [receipt], false).size, 1);
   const conflicting = [{...receipt, item: 'Other matching purchase', reference: 'OTHER1871261425'}, receipt];
   assert.equal(matchEmailReceipts(archive.slice(0, 1), conflicting, true).size, 0);
+  const nextDay = [['entry-c', ['2026-09-25', -2999, 'Google', 'General Payment']]];
+  assert.equal(matchEmailReceipts(nextDay, [receipt], true).get('entry-c').description, 'YouTube Premium');
+  assert.equal(matchEmailReceipts([...nextDay, ['entry-d', nextDay[0][1]]], [receipt], true).size, 0);
+  assert.equal(matchEmailReceipts([...archive, ...nextDay], [receipt], true).size, 0);
+});
+
+test('historical Gmail files disclose only recognized PayPal purchase fields', async () => {
+  const envelope = 'From synthetic@example.test Thu Sep 24 11:00:00 +0000 2026\r\n';
+  const mail = [
+    'From: PayPal <servicio@paypal.es>', 'To: Private <private@example.test>',
+    'Subject: Recibo de su pago a Google', 'Date: Thu, 24 Sep 2026 11:00:00 +0000',
+    'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: quoted-printable', '',
+    'Ha pagado 29,99 =E2=82=AC EUR a Google', 'Vendedor: Google', 'Id. de pedido: GPA.3333-1234-5678-98765',
+    'Id. de transacci=C3=B3n: A1122334455667788', 'Descripci=C3=B3n: YouTube Premium',
+    'Private content unrelated to the purchase.', '',
+  ].join('\r\n');
+  const irrelevant = mail.replace('servicio@paypal.es', 'other@example.test');
+  const credit = mail.replace('Recibo de su pago a Google', 'Reembolso del pago');
+  const archive = new File([envelope, mail, '\r\n', envelope, irrelevant, '\r\n', envelope, credit, '\r\n', envelope, mail], 'Receipts.mbox');
+  const {receipts, scanned} = await collectPaypalReceiptHistory([archive], raw => PostalMime.parse(raw), Date.parse('2026-10-01'));
+  assert.equal(scanned, 4);
+  assert.deepEqual(receipts, [{source: 'PayPal', merchant: 'Google', date: '2026-09-24', cents: 2999,
+    reference: 'A1122334455667788', orderReference: 'GPA.3333-1234-5678-98765', item: 'YouTube Premium'}]);
+  assert.deepEqual((await collectPaypalReceiptHistory([new File([mail], 'one.eml')], raw => PostalMime.parse(raw),
+    Date.parse('2026-10-01'))).receipts, receipts);
+  await assert.rejects(collectPaypalReceiptHistory([new File([mail], 'raw.zip')], raw => PostalMime.parse(raw)), /Choose EML or MBOX/);
 });
 
 test('Resend receipt webhook keeps aliases private and updates existing bank and wallet charges once', async t => {
@@ -105,6 +133,10 @@ test('Resend receipt webhook keeps aliases private and updates existing bank and
   const walletScope = `workspace:${wallet}`;
   const bankEntries = [['ref:ING902771823', [day, -2999, 'PayPal', 'PayPal debit']],
     ['ref:ORDERX129900', [day, -1780, 'Unknown processor', 'Card purchase']]];
+  const olderDay = new Date(Date.now() - 3_888_000_000).toISOString().slice(0, 10);
+  const olderMonth = olderDay.slice(0, 7);
+  const olderEntries = [['ref:BANK119448523', [olderDay, -999, 'PayPal', 'PayPal debit', {paypalReferences: ['T701X619204551222']}]],
+    ['ref:BANK119448524', [olderDay, -199, 'PayPal', 'PayPal debit']]];
   for (const [user, bank, entries] of [['owner', 'ING', bankEntries], [guest, 'Bank', bankEntries],
     [walletScope, 'PayPal', [['ref:wallet-opaque', [day, -2999, 'Google', 'General Payment']]]]]) {
     const key = await vaultKey(env, user);
@@ -112,8 +144,14 @@ test('Resend receipt webhook keeps aliases private and updates existing bank and
     await writeVault(DB, key, `${prefix}connection`, {bank, uid: crypto.randomUUID()});
     await DB.prepare('INSERT INTO months (month, payload) VALUES (?, ?)').bind(`${prefix}${month}`,
       await seal(key, `month:${prefix}${month}`, entries)).run();
+    const older = user !== walletScope ? olderEntries : [['ref:wallet-opaque-older',
+      [olderDay, -999, 'PayPal', 'General Payment | Id. de pedido: GPA.3333-1234-5678-98765']]];
+    await DB.prepare('INSERT INTO months (month, payload) VALUES (?, ?)').bind(`${prefix}${olderMonth}`,
+      await seal(key, `month:${prefix}${olderMonth}`, older)).run();
   }
   assert.equal((await request('/api/receipt-inbox', undefined, null)).status, 403);
+  assert.equal((await request('/mail-parser/postal-mime.js', undefined, null)).status, 403);
+  assert.match((await request('/mail-parser/postal-mime.js')).headers.get('content-type'), /text\/javascript/);
   const {address} = await (await request('/api/receipt-inbox', {enabled: true})).json();
   const guestInbox = await (await request('/api/receipt-inbox', {enabled: true}, guestSession)).json();
   assert.match(address, /^receipts-[a-f0-9]{48}@fixtures\.resend\.app$/);
@@ -178,6 +216,42 @@ test('Resend receipt webhook keeps aliases private and updates existing bank and
   await receive();
   assert.equal((await (await request('/api/receipt-inbox')).json()).gmailCode, null);
   assert.deepEqual((await report()).transactions.map(entry => entry.category), ['Streaming & music', 'Groceries']);
+  const oldReport = async (prefix = '/api', session = ownerSession) =>
+    summarize(await (await request(`${prefix}/month?month=${olderMonth}`, undefined, session)).json());
+  assert.equal((await oldReport()).needsReview.length, 2);
+  const item = {source: 'PayPal', reference: 'T701X619204551222', orderReference: 'GPA.3333-1234-5678-98765',
+    date: olderDay, cents: 999, merchant: 'Google', item: 'YouTube Premium'};
+  assert.equal((await request('/api/receipt-history', [item], null)).status, 403);
+  assert.equal((await request('/api/receipt-history', [item, {...item, cents: 0}])).status, 400);
+  assert.equal((await oldReport()).needsReview.length, 2);
+  assert.deepEqual(await (await request('/api/receipt-history', [item])).json(), {imported: 1});
+  assert.deepEqual(await (await request('/api/receipt-history', [item])).json(), {imported: 0});
+  const refreshed = await oldReport();
+  assert.equal(refreshed.needsReview.length, 1);
+  assert.equal(refreshed.transactions.length, 2);
+  assert.equal(refreshed.transactions[0].category, 'Streaming & music');
+  const breakdown = await (await request(`/api/paypal-breakdown?month=${olderMonth}`)).json();
+  assert.equal(breakdown.rows[0].method, 'reference');
+  assert.equal((await oldReport(`/api/workspace/${wallet}`)).transactions[0].party, 'YouTube Premium');
+  assert.equal((await oldReport('/api', guestSession)).needsReview.length, 2);
+});
+
+test('PayPal categorization uses known merchants and keeps evidence across sources', () => {
+  const day = '2026-06-30';
+  const payment = evidence => [day, -1234, 'PayPal', 'PAYPAL Payment', evidence];
+  const purchases = summarize([
+    payment({paypal: {merchant: 'Crazy Factory GmbH', description: 'General Payment'}}),
+    payment({paypal: {merchant: 'Izentit', description: 'General Payment'}}),
+    payment({receipt: {source: 'PayPal', merchant: 'Google', description: ''},
+      paypal: {merchant: 'Google Payment Ireland Limited', description: 'YouTube Music Premium'}}),
+    payment({paypal: {merchant: 'Google Payment Ireland Limited', description: 'General Payment'}}),
+    payment({receipt: {source: 'PayPal', merchant: 'Google', description: 'YouTube Premium'}, category: 'Pharmacy'}),
+  ]);
+  assert.deepEqual(purchases.transactions.map(row => row.category),
+    ['General merchandise', 'Vehicle maintenance', 'Streaming & music', 'Needs review', 'Pharmacy']);
+  assert.equal(purchases.transactions[2].party, 'YouTube Music Premium');
+  assert.equal(purchases.needsReview.length, 1);
+  assert.equal(purchases.total, 6170);
 });
 
 test('requires a fresh owner passkey, expected origin and a live session', async () => {
@@ -918,6 +992,7 @@ test('PayPal sync revisits the selected month, prioritizes its receipts and pres
   const key = await vaultKey(env);
   const dateAgo = days => new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
   const date = dateAgo(40);
+  const oldest = dateAgo(150);
   const month = date.slice(0, 7);
   const lastSync = `${dateAgo(1)}T07:00:00Z`;
   const old = ['ref:older-google', [date, -1299, 'PayPal', 'General Payment']];
@@ -935,7 +1010,8 @@ test('PayPal sync revisits the selected month, prioritizes its receipts and pres
       dates.push(from);
       if (from <= date && restrictHistory) throw new Error('Provider history limited');
       yield [...Array.from({length: 12}, (_, index) => payment(`recent-${index}`, dateAgo(0), '7.00')),
-        ...(from <= date ? [payment('older-google', date, '12.99')] : [])];
+        ...(from <= date ? [payment('older-google', date, '12.99')] : []),
+        ...(from <= oldest ? [payment('oldest', oldest, '6.00')] : [])];
     },
     async transactionDetails(uid, id) {
       details.push(id);
@@ -962,6 +1038,15 @@ test('PayPal sync revisits the selected month, prioritizes its receipts and pres
   assert.equal((await sync(env, key, null, client, {paypalMonth: month})).paypalHistoryLimited, true);
   assert.equal(dates.at(-1) > date, true);
   assert.deepEqual(await archived(), refreshed);
+  restrictHistory = false;
+  await sync(env, key, null, client, {paypalMonth: month, paypalHistory: true});
+  assert.ok(dates.at(-1) > oldest);
+  await writeVault(DB, key, 'connection', {uid: crypto.randomUUID(), bank: 'PayPal', expires: '9998-12-31T23:59:59Z', extendedHistory: true});
+  const before = details.length;
+  await sync(env, key, null, client, {paypalMonth: month, paypalHistory: true});
+  assert.ok(dates.at(-1) <= oldest);
+  assert.ok(details.slice(before).includes('oldest'));
+  assert.ok(details.length - before <= 12);
 });
 
 test('PayPal reconciles shared references, reviews uncertain payments once, and scopes both sides to the signed-in user', async () => {

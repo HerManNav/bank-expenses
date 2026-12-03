@@ -9,7 +9,7 @@ import { categoryRule } from '../public/categories.js';
 import { isPaypalBank } from '../public/transaction-text.js';
 import { reportRows, reviewCategory, reviewTransfer } from './transfers.js';
 import { attachPaypalPurchases, paypalBreakdown, paypalMonthlyRules, paypalWalletReceipts, reviewPaypal } from './paypal.js';
-import { readPurchaseReceipts, receiptInbox, receiveResendEmail, setReceiptInbox } from './receipt-inbox.js';
+import { importPurchaseReceipts, readPurchaseReceipts, receiptInbox, receiveResendEmail, setReceiptInbox } from './receipt-inbox.js';
 import { matchEmailReceipts } from './receipt-matches.js';
 import { assets } from './assets.generated.js';
 
@@ -104,6 +104,8 @@ async function api(request, env, url, userId) {
     if (typeof input?.enabled !== 'boolean') throw new AppError('Choose whether to receive purchase receipts.');
     return json(await setReceiptInbox(env, primary, userId, input.enabled));
   }
+  if (url.pathname === '/api/receipt-history' && method === 'POST')
+    return json(await importPurchaseReceipts(env, primary, await limitedJson(request, 256_000)));
   if (path.startsWith('/auth/')) {
     if (path !== primary.callbackPath || method !== 'GET') return text('Access required.', 403);
     const state = url.searchParams.get('state') ?? '';
@@ -148,13 +150,13 @@ async function api(request, env, url, userId) {
       return json({error: 'A new sync finished. Reload the page before downloading the workbook.'}, 409);
     if (!stored.payload) return json([]);
     const paypalWallet = isPaypalBank(connection?.bank);
-    const [rules, receipts] = await Promise.all([paypalWallet ? store.read(paypalMonthlyRules, []) : [], readPurchaseReceipts(env, primary, month)]);
+    const [rules, receipts] = await Promise.all([paypalWallet ? store.read(paypalMonthlyRules, []) : [], readPurchaseReceipts(primary, month)]);
     const walletFallback = paypalWallet && receipts.some(receipt => receipt.source === 'PayPal') &&
       (await assignmentWorkspaces(env, primary, userId)).filter(slot => isPaypalBank(slot.connection?.bank)).length === 1;
     const rows = await reportRows(store, month, stored.payload, entries => {
       const emailMatches = matchEmailReceipts(entries, receipts, walletFallback);
       if (paypalWallet) return new Map([...paypalWalletReceipts(entries, rules, emailMatches)].map(([id, paypal]) => [id, {paypal}]));
-      return new Map([...emailMatches].map(([id, receipt]) => [id, {receipt}]));
+      return new Map([...emailMatches].map(([id, {source, merchant, description}]) => [id, {receipt: {source, merchant, description}}]));
     });
     return json(paypalWallet ? rows : await attachPaypalPurchases(env, primary, userId, store, month, stored, rows, receipts));
   }
@@ -232,6 +234,7 @@ async function api(request, env, url, userId) {
     return json(await sync(env, key, null, () => bankClient(env, primary), {
       refreshHistory: input?.refreshHistory === true, extendedHistory: input?.extendedHistory === true,
       paypalMonth: typeof input?.paypalMonth === 'string' && validMonth(input.paypalMonth) ? input.paypalMonth : undefined,
+      paypalHistory: input?.paypalHistory === true,
     }, store));
   }
   if ((path === '/api/transfer-review' || path === '/api/category-review') && method === 'POST') {

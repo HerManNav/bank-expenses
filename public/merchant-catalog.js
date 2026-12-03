@@ -135,7 +135,11 @@ const merchants = {
   },
   Amazon: {Amazon: ['amazon', 'amzn', 'amznmktp', 'amznmktplace', 'amazonmktplace', 'amz prime', 'prime video']},
   Wallapop: {Wallapop: ['wallapop', 'walla pop', 'wallapop envios', 'wallapop payments']},
-  'General merchandise': {'Bazar Oriental': ['bazar oriental', 'bazaroriental', 'basar oriental']},
+  'General merchandise': {
+    'Bazar Oriental': ['bazar oriental', 'bazaroriental', 'basar oriental'],
+    'Crazy Factory': ['crazy factory', 'crazyfactory', 'crazy factory international'],
+  },
+  'Vehicle maintenance': {Izentit: ['izentit', 'microfiches net', 'catalogo recambios']},
   Cinema: {Mooby: ['mooby', 'mooby cinemas', 'moobycinemas', 'mooby cine', 'cine mooby'],
     Cinesa: ['cinesa'], Yelmo: ['yelmo cines', 'cines yelmo', 'cine yelmo', 'yelmocines']},
   Insurance: {
