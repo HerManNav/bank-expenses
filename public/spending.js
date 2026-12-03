@@ -175,6 +175,7 @@ function classifyTransaction([date, cents, party, description, evidence], index)
   const unresolved = cents < 0 && !internal && !manual && evidence?.decision === undefined && candidate;
   let inferred = manual;
   let merchant;
+  let descriptionRule;
   if (!inferred && !internal) {
     inferred = authorities.find(matches)?.rule ?? (fuelStation ? categoryRule('Gas') : undefined) ??
       (pensionMovement.test(text) ? categoryRule('Pensions') : undefined) ?? (matches(charging) ? charging.rule : undefined);
@@ -182,14 +183,26 @@ function classifyTransaction([date, cents, party, description, evidence], index)
       merchant = findAlias(fields, eligible);
       if (merchant === undefined && hasTerm('repsol') && (lightBill.test(text) || gasBill.test(text)))
         merchant = categoryRule('Electricity & gas');
-      inferred = merchant === undefined ? descriptions.find(matches)?.rule : merchant;
+      if (merchant === undefined) descriptionRule = descriptions.find(matches)?.rule;
+      inferred = merchant === undefined ? descriptionRule : merchant;
     }
   }
   const knownTransfer = !ambiguousTraspaso && (paymentCategories.has(inferred?.category) || inferred?.group === 'Investments');
   const possible = unresolved && !knownTransfer;
-  if (!possible && inferred === undefined && cents < 0 && !internal) {
-    merchant = categoryRule(findMerchantCategory(party, description));
-    inferred = merchant ?? (genericFood.test(text) ? otherFoodRule : undefined);
+  const genericDescription = descriptionRule && descriptionRule.group !== 'Investments' && descriptionRule.category !== 'Rent' &&
+    !merchantPatterns.get(descriptionRule.category)?.test(text) && !heatingFuel.test(text);
+  if (!possible && (inferred === undefined || genericDescription) && cents < 0 && !internal) {
+    const descriptivePhrases = genericDescription
+      ? descriptions.flatMap(({terms}) => terms.filter(hasTerm).map(term => ` ${term} `)) : [];
+    // Inside a field with a spending description, require the trading name to include that wording.
+    const ignoreName = descriptivePhrases.length ? (name, field) => {
+      const label = ` ${field} `;
+      const merchant = ` ${name} `;
+      const phrases = descriptivePhrases.filter(phrase => label.includes(phrase));
+      return phrases.length > 0 && !phrases.some(phrase => merchant !== phrase && merchant.includes(phrase));
+    } : undefined;
+    merchant = categoryRule(findMerchantCategory(party, description, {ignoreName, allowShortNames: inferred === undefined}));
+    inferred = merchant ?? inferred ?? (genericFood.test(text) ? otherFoodRule : undefined);
   }
   if (!possible && cents < 0 && !manual && !merchant && inferred?.category === 'Rent' && propertyListing.test(text)) {
     const property = categoryRule(findMerchantCategory(party, description));

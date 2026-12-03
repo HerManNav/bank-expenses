@@ -115,7 +115,7 @@ test('every spending category has equivalent Spanish and Catalan statement fixtu
   }
 });
 
-test('every directory name resolves as an exact label and with separate bank metadata', t => {
+test('every directory name resolves as an exact label and within bank metadata', t => {
   const names = new Map(Object.entries(directoryData).flatMap(([category, entries]) =>
     entries.map(entry => [entry, category])));
   let collisions = 0;
@@ -123,13 +123,40 @@ test('every directory name resolves as an exact label and with separate bank met
     assert.equal(findMerchantCategory(name, ''), category, `Trading name ${name}`);
     assert.equal(findMerchantCategory('', `PAGAMENT AMB TARGETA A ${name} 921978`), category, `Card label ${name}`);
     assert.equal(findMerchantCategory('', `TPV * ${name} S.L.U. 921978`), category, `Legal suffix on ${name}`);
+    assert.equal(findMerchantCategory(`OP 921978 / ${name} / TRAZA Q8Z92`, ''), category, `Embedded merchant ${name}`);
     const longerName = names.get(`${name} bcn es`) ?? names.get(`${name} bcn`);
     const ambiguous = longerName && longerName !== category;
     if (ambiguous) collisions++;
     assert.equal(findMerchantCategory('', `COMPRA CON TARJETA EN ${name} BCN ES 921978`),
       ambiguous ? undefined : category, `Branch label ${name}`);
   }
-  t.diagnostic(`${(names.size * 4).toLocaleString('en')} combinations across ${names.size.toLocaleString('en')} names, including ${collisions} ambiguous branch matches`);
+  t.diagnostic(`${(names.size * 5).toLocaleString('en')} combinations across ${names.size.toLocaleString('en')} names, including ${collisions} ambiguous branch matches`);
+});
+
+test('catalog matches in both bank text fields work at any position and keep word boundaries', () => {
+  const expected = [
+    ['UGÁRIT · CONTACTLESS RETALL', '', 'Bars & cafés'],
+    ['COMPTABILITZAT 21455 · UGARIT · TERMINAL A', '', 'Bars & cafés'],
+    ['Identificador d’operació AD31B', 'Dades del pagament: UGARIT; presencial', 'Bars & cafés'],
+    ['OP 56242 · UGARIT SANTS · AUTORITZACIO', '', 'Bars & cafés'],
+    ['CARGO NÚM. 4491 · UGARIT00421 · TRAZA X951', '', 'Bars & cafés'],
+    ['OP 921978 · UGARIT · TRAZA X951', 'Reserva de hotel', 'Bars & cafés'],
+    ['OP 921978 · BAKERY CAFE AUDREY · TRAZA X951', '', 'Bakeries'],
+    ['REBUT 22945 · PA ARTESÀ MACXIPA · OFICINA R', '', 'Bakeries'],
+    ['', 'NOTA 348 - APARTHOTEL RODELLAR - LOTE Q73A', 'Stays & accommodation'],
+    ['OPERACIO TPV 12345 · BODYLAB FITNESS BARCELONA · C4TAG', '', 'Gyms & fitness'],
+    ['CARGO MUGARITZTEST TERMINAL', '', 'Needs review'],
+    ['TARJETA PUGARIT TRAZA ZS123', '', 'Needs review'],
+    ['CARGO UGARITPLUS CONTACTLESS', '', 'Needs review'],
+    ['OP 7844 - UGARIT - AUMON - TRAZA X951', '', 'Needs review'],
+    ['OP CONTACTLESS', 'REBUT UGARIT TERMINAL | CARGO AUMON AUT', 'Needs review'],
+    ['OP 7785 LOCALIDAD GIRONA ES', '', 'Needs review'],
+    ['CARGO DEL DIA 30 TRAZA Z4K', '', 'Needs review'],
+  ];
+  const {transactions} = summarize(expected.map(([party, description]) => purchase(party, description)));
+  for (const [index, [party, description, category]] of expected.entries()) {
+    assert.equal(transactions[index].category, category, `${party} / ${description}`);
+  }
 });
 
 test('KFC, xurrerias, Elha and Barrabés use the requested categories across statement variants', () => {

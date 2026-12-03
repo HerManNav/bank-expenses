@@ -5,6 +5,11 @@ const bankPrefix = /^(?:(?:compra|pagament|pago)(?: (?:(?:(?:amb|con) )?(?:targe
 const branchCode = /^(?:bcn|barcelona|terrassa|madrid|espana|es|\d+)$/;
 const branchSuffix = / (?:bcn|barcelona|terrassa|madrid) (?:es|espana)(?: \d+)?$/;
 const legalSuffix = / (?:s l u|s l|s a u|s a|sl|slu|sa|sau|scp|sccp)$/;
+const nameWord = /[\p{L}\p{N}]+/gu;
+const numberedBranch = /^(\p{L}{3,})\d{2,8}$/u;
+const countryCode = /^(?:es|esp|espana|espanya|spain)$/;
+const locationField = /^(?:ciudad|ciutat|localidad|localitat|municipio|municipi|provincia|calle|carrer|avenida|avinguda|passeig|paseo|address|city)$/;
+const dateField = /^(?:del|el|al|fecha|data|cada)$/;
 const genericLead = /^(?:alimentacio|alimentacion|apartaments?|apartamentos?|barcelona|bocadillos|cafeteria|centre|centro|comerc|comercio|comercial|distribucio|distribuciones?|distribuidora|comercializadora|comercialitzadora|farmacia|ferreteria|fruteria|gimnasio|hotel|market|mercado|merchant|pasteleria|pastisseria|peluqueria|perruqueria|restaurante?|supermercad[oa]s?|supermercats?|tienda|inmobiliarias?|immobiliari(?:a|es)|fincas|finques|propiedades|immobles|inmuebles|energia|energy|electricidad|electricitat|network|telecomunicaciones|telecomunicacions|internet|hosting|servicios|serveis|gestion|gestio|administracion|administracio)$/;
 let index;
 let shortNames;
@@ -20,51 +25,72 @@ function buildIndex() {
   return namesByCategory;
 }
 
-function matchLabel(label) {
+function lookupName(name, ignoreName) {
+  const found = index.get(name);
+  return found && !ignoreName?.(name) ? found : undefined;
+}
+
+function matchLabel(label, ignoreName) {
   const raw = normalized(label);
   if (!raw) return undefined;
+  const ignoreInField = ignoreName && (name => ignoreName(name, raw));
   index ??= buildIndex();
   let text = raw;
   // Check each field before stripping another prefix. Some trading names start with "Compra", "Pago" or "TPV".
   for (let attempt = 0; attempt < 3; attempt++) {
-    const category = registeredName(text);
+    const category = registeredName(text, ignoreInField);
     if (category !== undefined) return category;
     const trimmed = text.replace(bankPrefix, '');
     if (text === trimmed) break;
     text = trimmed;
   }
-  if (!text) return undefined;
-  const words = text.split(' ');
-  let bestLength = 0;
-  let category;
-  for (let start = 0; start < words.length; start++) {
-    // The generator caps names at nine words. Single words need a merchant label or branch metadata.
-    for (let length = Math.max(1, bestLength); length <= Math.min(9, words.length - start); length++) {
-      if (length === 1 && (start > 0 || !words.slice(1).every(word => branchCode.test(word)))) continue;
-      const candidate = index.get(words.slice(start, start + length).join(' '));
-      if (!candidate) continue;
-      category = length === bestLength && candidate !== category ? undefined : candidate;
-      bestLength = length;
-    }
-  }
-  return category ?? (bestLength ? null : undefined);
+  return embeddedName(text, ignoreInField);
 }
 
-function registeredName(text) {
-  const exact = tradingName(text);
+function embeddedName(text, ignoreName) {
+  const words = [...text.matchAll(nameWord)].map(match => ({
+    word: match[0],
+    offset: match.index,
+    branch: numberedBranch.exec(match[0])?.[1],
+  }));
+  let coveredThrough = -1;
+  let category;
+  for (let start = 0; start < words.length; start++) {
+    // The generator caps names at nine words. At each position, prefer the full name over a name contained in it.
+    const from = words[start].offset;
+    const previous = words[start - 1]?.word ?? '';
+    const next = words[start + 1]?.word ?? '';
+    for (let end = Math.min(start + 8, words.length - 1); end >= start && end > coveredThrough; end--) {
+      const {word, offset, branch} = words[end];
+      if (end === start && (locationField.test(previous) || (branchCode.test(word) && countryCode.test(next)) ||
+          (word === 'dia' && dateField.test(previous) && /^\d{1,2}$/.test(next)))) continue;
+      const candidate = lookupName(text.slice(from, offset + word.length), ignoreName) ??
+        (branch ? lookupName(text.slice(from, offset + branch.length), ignoreName) : undefined);
+      if (!candidate) continue;
+      if (category && category !== candidate) return null;
+      category = candidate;
+      coveredThrough = end;
+      break;
+    }
+  }
+  return category;
+}
+
+function registeredName(text, ignoreName) {
+  const exact = tradingName(text, ignoreName);
   if (exact) return exact;
-  const withoutBranch = tradingName(text.replace(branchSuffix, ''));
+  const withoutBranch = tradingName(text.replace(branchSuffix, ''), ignoreName);
   let end = text.lastIndexOf(' ');
   while (end >= 0 && branchCode.test(text.slice(end + 1))) {
     text = text.slice(0, end);
-    const candidate = tradingName(text);
+    const candidate = tradingName(text, ignoreName);
     if (candidate) return withoutBranch && withoutBranch !== candidate ? null : candidate;
     end = text.lastIndexOf(' ');
   }
 }
 
-function tradingName(text) {
-  return index.get(text) ?? index.get(text.replace(legalSuffix, ''));
+function tradingName(text, ignoreName) {
+  return lookupName(text, ignoreName) ?? lookupName(text.replace(legalSuffix, ''), ignoreName);
 }
 
 function buildShortNameIndex() {
@@ -110,19 +136,19 @@ function matchShortName(label) {
   return spaced ?? joined;
 }
 
-export function findMerchantCategory(party, description) {
-  const direct = matchLabel(party);
+export function findMerchantCategory(party, description, {ignoreName, allowShortNames = true} = {}) {
+  const direct = matchLabel(party, ignoreName);
   if (direct !== undefined) return direct ?? undefined;
   const notes = description.split(' | ');
   let category;
   for (const part of notes) {
-    const candidate = matchLabel(part);
+    const candidate = matchLabel(part, ignoreName);
     if (candidate === null) return undefined;
     if (!candidate) continue;
     if (category && candidate !== category) return undefined;
     category = candidate;
   }
-  if (category) return category;
+  if (category || !allowShortNames) return category;
   const shortened = new Set([party, ...notes].map(matchShortName).filter(Boolean));
   return shortened.size === 1 ? shortened.values().next().value : undefined;
 }
