@@ -123,10 +123,10 @@ test('Resend receipt webhook keeps aliases private and updates existing bank and
   const providerId = crypto.randomUUID();
   let fetches = 0;
   let upstreamRedirect = false;
-  let mail = {id: providerId, to: ['original@example.test'], received_for: [address], from: 'PayPal <service@intl.paypal.com>',
+  let mail = {id: providerId, to: ['original@example.test'], received_for: [address], from: 'PayPal <servicio@paypal.es>',
     created_at: revision, headers: {date: `${day}T08:00:00Z`, 'Authentication-Results': 'dmarc=pass'},
-    authentication: {dmarc: 'fail'}, subject: 'Receipt for your PayPal payment',
-    text: 'Payment to: Google\nTransaction ID: T701X619204551222\nTotal paid: EUR 29.99\nItem name: YouTube Premium'};
+    authentication: {dmarc: 'fail', dkim: 'pass', spf: 'fail'}, subject: 'Recibo de su pago a Google',
+    text: 'Ha pagado 29,99 € EUR a Google\nVendedor\nGoogle\nId. de pedido\nGPA.3333-1234-5678-98765\nDescripción: YouTube Premium'};
   t.mock.method(globalThis, 'fetch', async request => {
     fetches++;
     assert.equal(request.url, `https://api.resend.com/emails/receiving/${providerId}?html_format=cid`);
@@ -154,11 +154,13 @@ test('Resend receipt webhook keeps aliases private and updates existing bank and
   upstreamRedirect = false;
   assert.equal((await receive()).status, 204);
   assert.equal((await report()).needsReview.length, 2);
-  mail.authentication.dmarc = 'pass';
+  assert.equal((await (await request('/api/receipt-inbox')).json()).lastReceipt, null);
+  mail.authentication.dmarc = 'gray';
   assert.equal((await receive()).status, 204);
   assert.equal((await receive()).status, 204);
   assert.equal((await report()).transactions[0].party, 'YouTube Premium');
   assert.equal((await report(`/api/workspace/${wallet}`)).transactions[0].category, 'Streaming & music');
+  assert.equal((await report()).needsReview.length, 1);
   assert.equal((await report('/api', guestSession)).needsReview.length, 2);
   assert.equal((await report()).transactions.length, 2);
 
