@@ -82,13 +82,18 @@ function walletPurchases(entries, rules, emailMatches = new Map()) {
 }
 
 function purchaseLabels(payment, emailReceipt) {
-  if (!emailReceipt || payment.receiptName) return {merchant: payment.merchant, description: payment.description};
-  if (!emailReceipt.description) return {merchant: payment.merchant, description: payment.description};
+  if (!emailReceipt?.description || payment.receiptName) return {merchant: payment.merchant, description: payment.description};
   return {merchant: emailReceipt.merchant, description: emailReceipt.description};
 }
 
+function purchaseEvidence(payment, emailReceipt) {
+  const labels = purchaseLabels(payment, emailReceipt);
+  if (labels.merchant === payment.merchant && labels.description === payment.description) return labels;
+  return {...labels, provider: {merchant: payment.merchant, description: payment.description}};
+}
+
 export function paypalWalletReceipts(entries, rules, emailMatches) {
-  return new Map([...walletPurchases(entries, rules, emailMatches)].map(([id, payment]) => [id, purchaseLabels(payment, emailMatches.get(id))]));
+  return new Map([...walletPurchases(entries, rules, emailMatches)].map(([id, payment]) => [id, purchaseEvidence(payment, emailMatches.get(id))]));
 }
 
 function monthWindow(month) {
@@ -282,7 +287,7 @@ export async function attachPaypalPurchases(env, primary, userId, store, month, 
   for (const {index, match} of rows) {
     if (!match) continue;
     const record = bankRows[index];
-    record[4] = {...record[4], paypal: {...purchaseLabels(match, match.emailReceipt),
+    record[4] = {...record[4], paypal: {...purchaseEvidence(match, match.emailReceipt),
       ...(match.receiptName ? {confirmed: true} : {})}};
   }
   return bankRows;

@@ -74,6 +74,7 @@ const regionalTerms = {
   'Events, fairs & festivals': ['evento', 'eventos', 'entrada para concierto', 'entrades per a concert'],
   'Software & cloud': ['subscripció de programari', 'suscripción de software'],
   'Gaming subscriptions': ['subscripció de videojocs', 'suscripción de videojuegos'],
+  'Video games': ['compra de videojocs', 'compra de videojuegos', 'video game purchase'],
 };
 
 const additionalCategories = [
@@ -207,6 +208,7 @@ export const gymMembershipTerms = membershipTerms.map(normalized);
 const subscriptionDefaults = [
   {group: 'Technology', category: 'Software & cloud', tags: ['Subscription'], contains: []},
   {group: 'Entertainment', category: 'Gaming subscriptions', tags: ['Subscription'], contains: []},
+  {group: 'Entertainment', category: 'Video games', contains: []},
   {group: 'Health', category: 'Gyms & fitness', tags: ['Fitness'],
     contains: [...membershipTerms, 'gimnàs', 'gimnasos', 'gimnasio', 'gimnasios', 'rocòdrom', 'rocódromo',
       'rocòdroms', 'centre esportiu', 'centro deportivo', 'crossfit', 'fitness center', 'climbing gym']},

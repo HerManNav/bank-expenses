@@ -5,6 +5,7 @@ __pycache__/
 .env*
 .dev.vars*
 .bankexpenses-url
+wrangler.production.local.jsonc
 node_modules/
 worker/assets.generated.js
 *.dpapi

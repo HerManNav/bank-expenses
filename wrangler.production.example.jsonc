@@ -1,0 +1,15 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "bank-expenses-production",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-11-25",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {"enabled": false},
+  "build": {"command": "node tools/build-assets.mjs"},
+  "triggers": {"crons": []},
+  "routes": [{"pattern": "expenses.example.com", "custom_domain": true}],
+  "vars": {"APP_ORIGIN": "https://expenses.example.com"},
+  "ratelimits": [{"name": "SIGNUP_LIMITER", "namespace_id": "45091632", "simple": {"limit": 10, "period": 60}}],
+  "d1_databases": [{"binding": "DB", "database_name": "bank-expenses-production", "database_id": "00000000-0000-0000-0000-000000000000"}]
+}

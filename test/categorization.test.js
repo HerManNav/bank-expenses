@@ -82,6 +82,7 @@ test('every spending category has equivalent Spanish and Catalan statement fixtu
     ['Crypto investments', 'Compra de criptomonedas', 'Compra de criptomonedes'],
     ['Software & cloud', 'Suscripción de software', 'Subscripció de programari'],
     ['Gaming subscriptions', 'Suscripción de videojuegos', 'Subscripció de videojocs'],
+    ['Video games', 'Compra de videojuegos', 'Compra de videojocs'],
     ['Gyms & fitness', 'Cuota de gimnasio', 'Quota de gimnàs'],
     ['Real state', 'Intermediación inmobiliaria', 'Intermediació immobiliària'],
     ['Property management', 'Administración de fincas', 'Administració de finques'],

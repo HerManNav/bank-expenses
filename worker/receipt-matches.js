@@ -1,4 +1,4 @@
-import { normalized } from '../public/transaction-text.js';
+import { genericGoogleMerchant, normalized } from '../public/transaction-text.js';
 import { receiptReference } from '../public/receipt-content.js';
 
 const labeledReference = /\b(?:payment reference|transaction id|reference(?: id)?|order (?:number|id)|id\.? (?:de |del )(?:pedido|comanda)|id\.? de (?:la )?transacci[oó]n?|n[uú]mero de (?:pedido|comanda))\s*[:#]?\s*([a-z0-9][a-z0-9./_-]{7,79})(?![a-z0-9./_-])/giu;
@@ -19,7 +19,8 @@ function entryReferences(id, record) {
 }
 
 function merchantKey(value) {
-  return normalized(value).replace(/^google (?:payments?(?: ireland)?|commerce)(?: (?:ltd|limited|llc))?$/, 'google');
+  const merchant = normalized(value);
+  return genericGoogleMerchant.test(merchant) ? 'google' : merchant;
 }
 
 export function matchEmailReceipts(entries, receipts, paypalWallet = false) {

@@ -1,6 +1,6 @@
 import { DEFAULT_RULES, categoryRule, gymMembershipTerms } from './categories.js';
 import { findMerchantCategory } from './merchant-directory.js';
-import { isPaypalCharge, normalized, transferLabel, transferWords, unconfirmedTraspaso } from './transaction-text.js';
+import { genericGoogleMerchant, isPaypalCharge, normalized, transferLabel, transferWords, unconfirmedTraspaso } from './transaction-text.js';
 
 export { DEFAULT_RULES } from './categories.js';
 
@@ -36,6 +36,7 @@ const stationWords = /\b(?:estacion|estacio|estac|est) ?(?:(?:de|del) ?)?(?:serv
 const genericFood = /\b(?:food|foods|comida|alimentacio|alimentacion|queviures)\b/;
 const charterTravel = /\b(?:vuelo|voli?|flight|boat|yacht|jet|aereo|bus) charter\b|\bcharter (?:vuelo|voli?|flight|boat|yacht|jet|aereo|bus)\b/;
 const insurerNameOnly = /^(?:(?:recibo|rebut|cargo) (?:de )?)?(?:zurich|reale|pelayo|ocaso|sanitas|santa ?lucia|mgs|amv|imq)(?: (?:es|\d{3,}))*$/;
+const gameMerchantNameOnly = /^(?:steam|valve)(?: (?:es|esp|us|usa|gb|uk|lux|ltd|limited|inc|llc|\d{3,}))*$/;
 const merchantPatterns = new Map([
   ['Groceries', /\b(?:super(?:mercats?|mercados?)? ?charter|bon ?area|corporacio alimentaria (?:de )?guissona)\b/],
   ['Bars & cafés', /\b(?:horchaterias?|orxateries?|horchatas?|orxates?|orxata|(?:frankfurt )?bon ?profit ?gava|casa ?nancy|la ?rambleta)\b/],
@@ -47,7 +48,6 @@ const merchantPatterns = new Map([
   ['Insurance', /\b(?:(?:recibo|rebut|prima|poliza|polissa|cuota|quota|renovacion|renovacio) (?:(?:de|del|d) )?(?:(?:la|l) )?(?:seguros?|asseguranc(?:a|es))|(?:seguros?|asseguranc(?:a|es)) (?:(?:de|del|d) )?(?:(?:la|l) )?(?:auto|automovil|cotxe|coche|moto|hogar|llar|salud|salut|vida|decesos|viatge|viaje|accidents?|accidentes|mascotes|mascotas|dental|caucion|caucio|lloguer|impago|impagament|multirriesgo|multirisc))\b/],
 ]);
 const paymentCategories = new Set(['PayPal', 'Bizum']);
-const genericGoogleMerchant = /^google(?: (?:payments?(?: ireland)?|commerce)(?: (?:ltd|limited|llc))?)?$/;
 const paymentMemo = /^(?:(?:general |automatic |recurring )?payment|(?:pago|pagament|compra)(?: automatic[oa])?|direct debit|domiciliacion(?: bancaria)?)$/;
 const sorted = (a, b) => b.cents - a.cents || a.name.localeCompare(b.name);
 const compiledDefaults = DEFAULT_RULES.map(rule => ({rule, terms: [...new Set(rule.contains.map(normalized))]}));
@@ -155,6 +155,7 @@ function classifyTransaction([date, cents, party, description, evidence], index)
   };
   const matches = ({rule, terms}) => {
     if (rule.category === 'Insurance' && standaloneInsurer) return true;
+    if (rule.category === 'Video games' && fields.some(part => gameMerchantNameOnly.test(part))) return true;
     if (rule.category === 'Electricity & gas' && heatingFuel.test(text)) return true;
     if (eligible(rule) && merchantPatterns.get(rule.category)?.test(text)) return true;
     return terms.some(term => {
@@ -241,7 +242,8 @@ function classifyBankTransaction(record, index) {
     return {...original, tags: [...new Set([...original.tags, 'PayPal'])], paypal: true};
 
   const receipt = forwarded?.source === 'PayPal' ? forwarded : null;
-  const evidence = linked?.confirmed ? [linked] : [receipt?.description ? receipt : null, linked, receipt, {merchant: party, description}];
+  const evidence = linked?.confirmed ? [linked] : [receipt?.description ? receipt : null, linked, linked?.provider, receipt,
+    {merchant: party, description}];
   let purchase;
   for (const item of new Set(evidence)) {
     if (item && (purchase = classifyPaypalPurchase(date, cents, index, item))) break;

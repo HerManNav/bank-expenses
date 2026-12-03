@@ -13,20 +13,21 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def wrangler_secret(name, secret):
+def wrangler_secret(name, secret, config):
     package = ROOT / "node_modules" / "wrangler"
     node = shutil.which("node")
     if not node or not (package / "package.json").is_file():
         raise SystemExit("Install Wrangler in the project before creating secrets.")
     entry = json.loads((package / "package.json").read_text(encoding="utf-8"))["bin"]["wrangler"]
     command = [node, package / entry, "secret"]
-    existing = json.loads(subprocess.check_output([*command, "list", "--format", "json"], cwd=ROOT))
+    target = ["--config", config] if config else []
+    existing = json.loads(subprocess.check_output([*command, "list", "--format", "json", *target], cwd=ROOT))
     if any(item["name"] == name for item in existing):
         raise SystemExit(f"Worker secret {name} already exists. It was preserved.")
-    subprocess.run([*command, "put", name], cwd=ROOT, input=secret, check=True)
+    subprocess.run([*command, "put", name, *target], cwd=ROOT, input=secret, check=True)
 
 
-def create_certificate():
+def create_certificate(config):
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
@@ -42,12 +43,12 @@ def create_certificate():
             .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(minutes=5))
             .not_valid_after(now + timedelta(days=365)).sign(private, hashes.SHA256()))
     secret = private.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
-    wrangler_secret("ENABLE_BANKING_PRIVATE_KEY", secret)
+    wrangler_secret("ENABLE_BANKING_PRIVATE_KEY", secret, config)
     path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     print(f"Upload this public certificate in Enable Banking: {path}")
 
 
-def create_owner_setup():
+def create_owner_setup(config):
     path = ROOT / ".bankexpenses-setup.dpapi"
     if path.exists():
         raise SystemExit("A protected setup code already exists. Open the Windows launcher to use it.")
@@ -68,7 +69,7 @@ def create_owner_setup():
         raise SystemExit("Windows could not protect the setup code.")
     expires = datetime.now(timezone.utc) + timedelta(days=2)
     hashed = hashlib.sha256(code.encode("ascii")).hexdigest()
-    wrangler_secret("OWNER_SETUP", f"{hashed}.{int(expires.timestamp() * 1000)}".encode("ascii"))
+    wrangler_secret("OWNER_SETUP", f"{hashed}.{int(expires.timestamp() * 1000)}".encode("ascii"), config)
     path.write_text(encrypted, encoding="ascii")
     print("Open BankExpenses.cmd to retrieve the one-time setup code. It expires in 48 hours.")
 
@@ -76,14 +77,18 @@ def create_owner_setup():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("key", choices=("bank", "data", "auth", "owner"))
+    parser.add_argument("--config", type=Path, help="Use this Wrangler configuration instead of the default.")
     args = parser.parse_args()
+    config = args.config.resolve() if args.config else None
+    if config and (not config.is_file() or config.name.endswith(".example.jsonc")):
+        parser.error("--config must point to an existing deployment configuration, not an example.")
     if args.key == "bank":
-        create_certificate()
+        create_certificate(config)
     elif args.key == "owner":
-        create_owner_setup()
+        create_owner_setup(config)
     else:
         name = "DATA_KEY" if args.key == "data" else "AUTH_KEY"
-        wrangler_secret(name, base64.b64encode(secrets.token_bytes(32)))
+        wrangler_secret(name, base64.b64encode(secrets.token_bytes(32)), config)
 
 
 if __name__ == "__main__":

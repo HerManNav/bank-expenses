@@ -219,11 +219,16 @@ const merchants = {
     'Adobe Creative Cloud': ['adobe creative cloud'], 'Canva Pro': ['canva pro'],
   },
   'Streaming & music': {
-    'YouTube Premium': ['youtube premium', 'youtube music premium'], 'Apple Music': ['apple music'],
+    'YouTube Premium': ['youtube premium', 'youtubepremium', 'youtube music premium', 'youtubemusicpremium'], 'Apple Music': ['apple music'],
   },
   'Gaming subscriptions': {
     'Game Pass': ['xbox game pass', 'pc game pass'], 'PlayStation Plus': ['playstation plus', 'ps plus'],
     'Nintendo Switch Online': ['nintendo switch online'], 'Apple Arcade': ['apple arcade'],
+  },
+  'Video games': {
+    Steam: ['steampowered', 'steam powered', 'steam games', 'steam wallet', 'steam store', 'steam purchase'],
+    Valve: ['valve corporation', 'valve corp', 'valve software', 'valvesoftware', 'valvecorp'],
+    Eneba: ['eneba', 'eneba games'],
   },
   'Gyms & fitness': {
     'Sharma Climbing': ['sharma climbing', 'sharmaclimbing', 'sharma bcn', 'sharma gavà'],

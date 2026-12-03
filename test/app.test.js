@@ -17,6 +17,7 @@ import { banking } from '../worker/banking.js';
 import { listWorkspaces } from '../worker/workspace.js';
 import { parseReceiptMail } from '../public/receipt-content.js';
 import { matchEmailReceipts } from '../worker/receipt-matches.js';
+import { paypalWalletReceipts } from '../worker/paypal.js';
 import { gmailScope, importGmailHistory } from '../public/gmail-history.js';
 
 const origin = 'https://bank-expenses.test';
@@ -290,6 +291,48 @@ test('PayPal categorization uses known merchants and keeps evidence across sourc
   assert.equal(purchases.transactions[2].party, 'YouTube Music Premium');
   assert.equal(purchases.needsReview.length, 1);
   assert.equal(purchases.total, 6170);
+});
+
+test('categorizes known PayPal game vendors across bank statements, wallet activity and receipts', () => {
+  const date = '2026-06-30';
+  const purchases = summarize([
+    [date, -675, 'PAYPAL *STEAM', 'Pago por PayPal'],
+    [date, -675, 'PayPal', 'Càrrec | VALVECORP'],
+    [date, -675, 'PayPal', 'General Payment', {paypal: {merchant: 'Valve', description: 'General Payment'}}],
+    [date, -675, 'PayPal', '', {receipt: {source: 'PayPal', merchant: 'Eneba', description: 'Game key'}}],
+    [date, -675, 'STEAMPOWERED.COM', 'Compra con tarjeta'],
+    [date, -675, 'Eneba Games', 'Pagament amb targeta'],
+    [date, -675, 'PAYPAL *STEAM SPA', 'General Payment'],
+    [date, -675, 'VALVE INDUSTRIAL CONTROLS', 'General Payment'],
+    [date, -675, 'Transfer recipient', 'Traspaso emitido a Valve Corporation'],
+    [date, -675, 'PAYPAL *STEAM', 'Pago por PayPal', {category: 'Groceries'}],
+  ]);
+  assert.deepEqual(purchases.transactions.map(row => row.category),
+    [...Array(6).fill('Video games'), 'Needs review', 'Needs review', 'Needs review', 'Groceries']);
+  assert.equal(purchases.transactions[8].possible, true);
+  assert.equal(purchases.total, 6750);
+  assert.deepEqual(purchases.groups.find(group => group.name === 'Entertainment').categories,
+    [{name: 'Video games', cents: 4050}]);
+});
+
+test('matched receipt text can fall back to the PayPal item and keep generic Google charges in review', () => {
+  const date = '2026-06-30';
+  const wallet = [date, -675, 'Google Payment Ireland Limited', 'General Payment',
+    {paypalOverview: {text: ['YouTube Music Premium']}}];
+  const receipt = {source: 'PayPal', merchant: 'Google', description: 'Order payment'};
+  const paypal = paypalWalletReceipts([['wallet-id', wallet]], [], new Map([['wallet-id', receipt]])).get('wallet-id');
+  const purchases = summarize([
+    [date, -675, 'PAYPAL *GOOGLE', 'General Payment', {paypal}],
+    [...wallet.slice(0, 4), {paypal}],
+    [date, -675, 'PAYPAL *GOOGLE', 'General Payment', {receipt}],
+    [date, -675, 'PAYPAL *GOOGLEONE', 'Google One'],
+    [date, -675, 'PAYPAL *GOOGLE', 'YOUTUBEPREMIUM'],
+    [date, -675, 'PAYPAL *GOOGLE', 'General Payment', {paypal: {merchant: 'Google Ireland Limited', description: 'Google Cloud'}}],
+  ]);
+  assert.deepEqual(purchases.transactions.map(row => row.category),
+    ['Streaming & music', 'Streaming & music', 'Needs review', 'Cloud storage', 'Streaming & music', 'Hosting & domains']);
+  assert.equal(purchases.transactions[0].party, 'YouTube Music Premium');
+  assert.equal(purchases.needsReview.length, 1);
 });
 
 test('requires a fresh owner passkey, expected origin and a live session', async () => {

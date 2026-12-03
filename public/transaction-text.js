@@ -4,6 +4,7 @@ export function normalized(value) {
 
 export const isPaypalBank = name => typeof name === 'string' && /^pay ?pal(?: |$)/.test(normalized(name));
 export const isPaypalCharge = (party, description) => /\bpay ?pal\b/.test(normalized(`${party} ${description}`));
+export const genericGoogleMerchant = /^google(?: (?:payments?(?: ireland| europe)?|commerce|ireland)(?: (?:ltd|limited|llc))?)?$/;
 
 export function transferLabel(party, description) {
   return [party, ...description.split(' | ')].some(label => {
