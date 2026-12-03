@@ -128,6 +128,10 @@ button.trend-segment:not(:disabled):hover{background:var(--segment-color);filter
 .trend-toggle[aria-pressed=mixed] .chart-swatch{background-image:linear-gradient(90deg,transparent 50%,#aab1b0 50%)}
 .trend-note{margin-top:.25rem}
 .charge-category{max-width:100%;font-size:.87rem}
+#transfer-concept-import{margin:.5rem 0;font-size:.87rem}
+#transfer-concept-import summary{cursor:pointer}
+#transfer-concept-form{display:grid;justify-items:start;gap:.45rem;margin-top:.5rem}
+#transfer-concept-text{width:100%;padding:.55rem;border:1px solid var(--line);border-radius:.4rem;font:inherit;resize:vertical}
 .review-actions{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem .8rem;margin-top:.7rem}
 .review-actions p{font-size:.88rem}.review-dialog{width:min(720px,calc(100vw - 2rem))}
 #review-count{margin-inline-start:.3rem;color:var(--accent)}#review-amount{font-variant-numeric:tabular-nums}.sync-note:empty{display:none}

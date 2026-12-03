@@ -13,7 +13,7 @@ import { directoryData } from '../public/merchant-directory-data.js';
 import { findMerchantCategory } from '../public/merchant-directory.js';
 import { lastTwelveMonths, summarizeTrend, trendScale } from '../public/trend.js';
 import { reportRows, transferEvidence } from '../worker/transfers.js';
-import { checkTransferConcepts } from '../worker/transfer-concepts.js';
+import { checkTransferConcepts, importTransferConcepts } from '../worker/transfer-concepts.js';
 import { banking } from '../worker/banking.js';
 import { listWorkspaces, workspace } from '../worker/workspace.js';
 import { parseReceiptMail } from '../public/receipt-content.js';
@@ -1216,6 +1216,46 @@ test('checking archived transfer concepts uses exact bank records and preserves 
     ['Alquiler desde listado', 'Internal transfer', undefined],
     ['Lloguer gener', 'Internal transfer', 'Rent'],
   ]);
+});
+
+test('importing concepts only updates unique archived internal debits and preserves purpose choices', async () => {
+  const {env, DB} = fixture();
+  const key = await vaultKey(env);
+  const store = workspace(DB, key);
+  const month = '2026-02';
+  const revision = '2026-12-03T10:00:00Z';
+  const label = 'Traspaso interno emitido';
+  const entries = [
+    ['ref:target', ['2026-02-01', -53500, '', label, {category: 'Rent'}]],
+    ['ref:duplicate-a', ['2026-02-02', -53500, '', label]],
+    ['ref:duplicate-b', ['2026-02-02', -53500, '', label]],
+    ['ref:external', ['2026-02-03', -53500, '', 'Transferencia emitida', {category: 'Rent'}]],
+    ['ref:incoming', ['2026-02-04', 53500, '', 'Traspaso interno recibido']],
+    ['ref:existing', ['2026-02-05', -53500, '', label, {transferConcept: 'Existing bank concept'}]],
+  ];
+  await DB.prepare('INSERT INTO months (month, payload) VALUES (?, ?)')
+    .bind(month, await seal(key, `month:${month}`, entries)).run();
+  await DB.prepare('UPDATE sync_state SET last_sync = ? WHERE id = 1').bind(revision).run();
+  await store.write(`transfer-review:${month}`, {'ref:external': false});
+  const input = concepts => importTransferConcepts(store, {month, revision, concepts});
+  const concept = (day, value = 'Lloguer de prova') => ({date: `${month}-0${day}`, cents: -53500, concept: value});
+  await assert.rejects(input([{...concept(1), date: '2026-02-31'}]), /valid date/);
+  await assert.rejects(input([{...concept(1), cents: 53500}]), /negative EUR/);
+  assert.deepEqual(await input([concept(1), concept(1), concept(2), concept(3), concept(4), concept(5)]),
+    {imported: 1, alreadySaved: 0, noMatch: 2, conflict: 2});
+  assert.deepEqual(await input([concept(1), concept(1, 'Conflicting memo')]),
+    {imported: 0, alreadySaved: 0, noMatch: 0, conflict: 1});
+  assert.deepEqual(await input([concept(1)]), {imported: 0, alreadySaved: 1, noMatch: 0, conflict: 0});
+  const snapshot = await store.snapshot(month);
+  assert.equal(snapshot.last_sync, revision);
+  const archived = await store.decode(month, snapshot.payload);
+  assert.equal(archived[0][1][4].category, 'Rent');
+  assert.equal(archived[0][1][4].transferConcept, 'Lloguer de prova');
+  assert.deepEqual(archived.slice(1), entries.slice(1));
+  assert.deepEqual(await store.read(`transfer-review:${month}`), {'ref:external': false});
+  const report = summarize(await reportRows(store, month, snapshot.payload));
+  assert.equal(report.internalTotal, 4 * 53500);
+  assert.equal(report.total, 53500);
 });
 
 test('PayPal imports retain payment references and leave other account currency checks intact', () => {

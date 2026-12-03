@@ -8,7 +8,7 @@ import { assignmentWorkspaces, createWorkspace, guestId, listWorkspaces, otherWo
 import { categoryRule } from '../public/categories.js';
 import { isPaypalBank } from '../public/transaction-text.js';
 import { reportRows, reviewCategory, reviewTransfer } from './transfers.js';
-import { checkTransferConcepts } from './transfer-concepts.js';
+import { checkTransferConcepts, importTransferConcepts } from './transfer-concepts.js';
 import { attachPaypalPurchases, paypalBreakdown, paypalMonthlyRules, paypalWalletReceipts, reviewPaypal } from './paypal.js';
 import { finishGmailHistory, gmailClientId, gmailHistoryStatus, importPurchaseReceipts, readPurchaseReceipts, receiptInbox, receiveResendEmail, setReceiptInbox } from './receipt-inbox.js';
 import { matchEmailReceipts } from './receipt-matches.js';
@@ -274,6 +274,12 @@ async function api(request, env, url, userId) {
         (input.offset !== undefined && (!Number.isSafeInteger(input.offset) || input.offset < 0)))
       throw new AppError('Choose an imported month.');
     return json(await checkTransferConcepts(store, input, () => bankClient(env, primary)));
+  }
+  if (path === '/api/transfer-concept-import' && method === 'POST') {
+    const input = await limitedJson(request, 192_000);
+    if (!validMonth(input?.month) || typeof input.revision !== 'string' || input.revision.length > 32)
+      throw new AppError('Choose an imported month.');
+    return json(await importTransferConcepts(store, input));
   }
   if (path === '/api/nightly' && method === 'POST' && store.owner && env.ENABLE_NIGHTLY_SYNC === 'true') {
     const {enabled} = await limitedJson(request, 512);

@@ -228,8 +228,9 @@ async function mergeTransactions(store, token, collected, months, day, extendedH
 
 function keepSavedDetails(previous, record) {
   if (previous?.[1] !== record[1]) return;
-  const {paypalReceiptName, paypalMonthlyExcluded, paypalDetailChecked, transferConcept} = previous[4] ?? {};
-  if (transferConcept && !record[4]?.transferConcept) record[4] = {...record[4], transferConcept};
+  const {paypalReceiptName, paypalMonthlyExcluded, paypalDetailChecked, transferConcept, transferConceptImported} = previous[4] ?? {};
+  if (transferConceptImported || (transferConcept && !record[4]?.transferConcept))
+    record[4] = {...record[4], transferConcept, ...(transferConceptImported ? {transferConceptImported: true} : {})};
   if (paypalDetailChecked && !record[4]?.paypalDetailChecked) record[4] = {...record[4], paypalDetailChecked};
   if (paypalReceiptName) record[4] = {...record[4], paypalReceiptName};
   else if (paypalMonthlyExcluded) record[4] = {...record[4], paypalMonthlyExcluded};

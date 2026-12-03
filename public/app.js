@@ -77,6 +77,7 @@ function updateButtons() {
   byId('download').disabled = busy || !state?.lastSync;
   byId('refresh-history').disabled = busy || !approved;
   byId('check-transfer-concepts').disabled = busy || !approved;
+  byId('import-transfer-concepts').disabled = busy || !state?.months.length;
   for (const id of ['generate-invite', 'prepare-certificate', 'save-application']) byId(id).disabled = busy;
   byId('review-filter').disabled = busy || !currentRecords.length;
   byId('authorize').disabled = busy || !state?.bankReady || !byId('bank-name').value;
@@ -664,6 +665,7 @@ function renderReview() {
   renderPaypalBreakdown(paypal);
   byId('check-transfer-concepts').hidden = (selected !== 'all' && selected !== 'internal') ||
     !state.bank || isPaypalBank(state.bank);
+  byId('transfer-concept-import').hidden = byId('check-transfer-concepts').hidden;
   const rows = report.transactions.filter(item => item.cents < 0 && (
     paypal ? item.paypal : (item.category === reviewCategory && selected !== 'internal') ||
       (item.kind === 'internal' && selected !== 'uncategorized')
@@ -1121,6 +1123,34 @@ byId('check-transfer-concepts').addEventListener('click', () => work('Checking b
   if (totals.failures) details.push(`The bank could not finish ${totals.failures} checks.`);
   show(details.join(' '), false, 'review-status');
 }, 'review-status'));
+byId('transfer-concept-form').addEventListener('submit', event => {
+  event.preventDefault();
+  work('Importing bank concepts…', async () => {
+    const field = byId('transfer-concept-text');
+    const rows = field.value.trim().split(/\r?\n/).filter(line => line.trim()).map(line => {
+      const match = /^(\d{4}-\d{2}-\d{2})\t(-\d{1,8})[.,](\d{2})\t([^\t]+)$/.exec(line);
+      if (!match) throw new Error('Use a date, a negative EUR amount and a concept separated by tabs.');
+      const [, date, euros, centDigits, concept] = match;
+      return {date, cents: -(Number(euros.slice(1)) * 100 + Number(centDigits)), concept: concept.trim()};
+    });
+    const months = Map.groupBy(rows, item => item.date.slice(0, 7));
+    if ([...months.keys()].some(month => !state.months.includes(month)))
+      throw new Error('Choose an account that has imported every month in the pasted list.');
+    const totals = {imported: 0, alreadySaved: 0, noMatch: 0, conflict: 0};
+    for (const [month, concepts] of months) {
+      const result = await request('/api/transfer-concept-import', {month, revision: state.lastSync, concepts});
+      for (const key of Object.keys(totals)) totals[key] += result[key];
+      if (result.imported) invalidateReports(month);
+    }
+    await loadMonth();
+    const messages = [`${totals.imported} concepts imported.`];
+    if (totals.alreadySaved) messages.push(`${totals.alreadySaved} already saved.`);
+    if (totals.noMatch) messages.push(`${totals.noMatch} had no matching internal transfer.`);
+    if (totals.conflict) messages.push(`${totals.conflict} had multiple matches or a different saved concept.`);
+    if (!totals.noMatch && !totals.conflict) field.value = '';
+    show(messages.join(' '), false, 'review-status');
+  }, 'review-status');
+});
 
 async function showPaypalSyncResults(targets) {
   const results = byId('paypal-sync-results');

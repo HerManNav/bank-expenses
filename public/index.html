@@ -250,6 +250,15 @@
       <button id="refresh-history" type="button">Refresh recent history</button>
       <button id="check-transfer-concepts" type="button" class="subtle" title="Check archived internal transfers across all imported months" hidden>Check bank concepts</button>
     </div>
+    <details id="transfer-concept-import" hidden>
+      <summary>Import bank concepts</summary>
+      <form id="transfer-concept-form">
+        <label class="field-label" for="transfer-concept-text">Transfer concepts</label>
+        <textarea id="transfer-concept-text" rows="4" required aria-describedby="transfer-concept-format"></textarea>
+        <p id="transfer-concept-format">One transfer per line. Separate the date (YYYY-MM-DD), negative euro amount and concept with tabs.</p>
+        <button id="import-transfer-concepts" type="submit">Import concepts</button>
+      </form>
+    </details>
     <div id="paypal-breakdown" hidden>
       <p id="paypal-status" role="status" aria-live="polite"></p>
       <button id="connect-paypal" class="subtle" type="button" hidden>Connect PayPal</button>

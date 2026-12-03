@@ -7,6 +7,10 @@ const genericMemo = /^(?:traspaso|traspas|transferencia|transfer|pago|pagament|s
 const referenceOnly = /^(?:(?:ref|referencia|id) [a-z0-9 ]+|[a-z]{0,4}\d{5,}[a-z0-9]*|(?:\d+ )+\d+)$/;
 const maximumDetails = 16;
 
+function confirmedTransfer([id, [, cents, party, description, evidence]], decisions) {
+  return cents < 0 && transferStatus(party, description, {...evidence, decision: decisions[id]}).internal;
+}
+
 function providerConcept(values, party, description) {
   const alreadyShown = new Set([party, ...description.split(' | ')].map(normalized));
   for (const value of values) {
@@ -42,8 +46,7 @@ export async function checkTransferConcepts(store, {month, revision, offset = 0}
       notMatched: 0, failures: 0};
     if (!snapshot.payload) return result;
     const entries = await store.decode(month, snapshot.payload);
-    const confirmed = entries.filter(([id, [, cents, party, description, evidence]]) =>
-      cents < 0 && transferStatus(party, description, {...evidence, decision: decisions[id]}).internal);
+    const confirmed = entries.filter(entry => confirmedTransfer(entry, decisions));
     if (offset + maximumDetails < confirmed.length) result.nextOffset = offset + maximumDetails;
     const pending = confirmed.slice(offset, offset + maximumDetails).filter(([, record]) => {
       const evidence = record[4];
@@ -95,6 +98,53 @@ export async function checkTransferConcepts(store, {month, revision, offset = 0}
       saved++;
     }
     if (saved) await store.replaceMonth(month, entries, token);
+    return result;
+  });
+}
+
+export async function importTransferConcepts(store, {month, revision, concepts}) {
+  if (!Array.isArray(concepts) || !concepts.length || concepts.length > 100)
+    throw new AppError('Paste 1 to 100 bank concepts for this month.');
+  const amounts = new Map();
+  for (const item of concepts) {
+    const {date, cents, concept} = item ?? {};
+    if (typeof date !== 'string' || date.length !== 10 || !date.startsWith(month + '-') ||
+        !/^\d{4}-\d{2}-(?:0[1-9]|[12]\d|3[01])$/.test(date) ||
+        new Date(date).toISOString().slice(0, 10) !== date || !Number.isSafeInteger(cents) || cents >= 0 ||
+        typeof concept !== 'string' || !concept.trim() || concept.length > 512 || /\p{Cc}/u.test(concept))
+      throw new AppError('Use a valid date, a negative EUR amount and a bank concept on each line.');
+    const key = date + ':' + cents;
+    if (!amounts.has(key)) amounts.set(key, new Set());
+    amounts.get(key).add(concept.trim());
+  }
+  return store.lease(async token => {
+    const [snapshot, decisions] = await Promise.all([store.snapshot(month), transferDecisions(store, month)]);
+    if (snapshot.last_sync !== revision || !snapshot.payload) throw new AppError('The bank history changed. Reload and import again.');
+    const entries = await store.decode(month, snapshot.payload);
+    const debits = Map.groupBy(entries.filter(([, [, cents]]) => cents < 0), ([, [date, cents]]) => date + ':' + cents);
+    const result = {imported: 0, alreadySaved: 0, noMatch: 0, conflict: 0};
+    for (const [key, values] of amounts) {
+      const matches = debits.get(key) ?? [];
+      if (matches.length > 1 || values.size > 1) {
+        result.conflict++;
+        continue;
+      }
+      if (!matches.length || !confirmedTransfer(matches[0], decisions)) {
+        result.noMatch++;
+        continue;
+      }
+      const [, record] = matches[0];
+      const concept = values.values().next().value;
+      const previous = record[4]?.transferConcept;
+      if (previous) {
+        if (previous === concept) result.alreadySaved++;
+        else result.conflict++;
+      } else {
+        record[4] = {...record[4], transferConcept: concept, transferConceptImported: true};
+        result.imported++;
+      }
+    }
+    if (result.imported) await store.replaceMonth(month, entries, token);
     return result;
   });
 }
