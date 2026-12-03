@@ -62,6 +62,10 @@ test('forwarded receipt formats extract only purchase fields and leave ambiguous
     reference: 'Z3ABC9281P101882C', item: 'YouTube Premium'});
   assert.equal(parseReceiptMail({...mail, subject: 'Reembolso del pago'}, now), null);
   assert.equal(parseReceiptMail({...mail, html: mail.html.replace('EUR', 'USD')}, now), null);
+  const spainMail = {...mail, from: 'servicio@paypal.es', subject: 'Recibo de su pago a Google',
+    text: 'Ha pagado 29,99 € EUR a Google\nVendedor\nGoogle\nFecha de la transacción\n24 sept 2026\nId. de pedido\nGPA.3333-1234-5678-98765\nDescripción: YouTube Premium'};
+  assert.deepEqual(parseReceiptMail(spainMail, now), {...receipt, reference: 'GPA.3333-1234-5678-98765'});
+  assert.equal(parseReceiptMail({...spainMail, subject: 'Autorización de pago'}, now), null);
   const otherwiseEligible = ['2026-09-24', -2999, 'Google Payment Ireland Ltd.', 'General Payment'];
   const archive = [['entry-a', otherwiseEligible], ['entry-b', otherwiseEligible]];
   assert.equal(matchEmailReceipts(archive, [receipt], true).size, 0);

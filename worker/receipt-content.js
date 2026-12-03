@@ -2,7 +2,8 @@ import { normalized } from '../public/transaction-text.js';
 
 const dayMs = 86_400_000;
 const paypalAddress = /@(?:[a-z0-9-]+\.)*paypal\.(?:com|es)$/i;
-const transactionLabels = ['transaction id', 'paypal transaction id', 'id de transaccion', 'identificador de transaccion', 'id de la transaccio', 'identificador de la transaccio'];
+const transactionLabels = ['transaction id', 'paypal transaction id', 'id de transaccion', 'id de la transaccion', 'identificador de transaccion', 'id de la transaccio', 'identificador de la transaccio'];
+const orderLabels = ['order id', 'order number', 'id de pedido', 'id del pedido', 'numero de pedido', 'id de comanda', 'numero de comanda'];
 const merchantLabels = ['payment to', 'paid to', 'merchant', 'seller', 'pago a', 'pagado a', 'comercio', 'vendedor', 'pagament a', 'comerc', 'venedor'];
 const amountLabels = ['total paid', 'payment total', 'payment amount', 'amount paid', 'total amount', 'total', 'importe total', 'importe del pago', 'importe', 'total pagat', 'import total'];
 const itemLabels = ['item title', 'item name', 'item description', 'product name', 'description', 'nombre del articulo', 'nombre del articulo o producto', 'descripcion', 'nom de l article', 'descripcio'];
@@ -28,8 +29,9 @@ function euros(value) {
 }
 
 function paymentTotal(value) {
-  const amount = /^(?:(EUR|€)\s*)?([\d.,\s]+?)(?:\s*(EUR|€))?$/i.exec(value ?? '');
-  return amount && (amount[1] || amount[3]) ? euros(amount[2]) : null;
+  if (typeof value !== 'string' || value.length > 80 || !/(?:EUR|€)/i.test(value)) return null;
+  const amount = /^(?:(?:EUR|€)\s*){0,2}([\d.,\s]+?)(?:\s*(?:EUR|€)){0,2}$/i.exec(value.trim());
+  return amount ? euros(amount[1]) : null;
 }
 
 function decodeHtml(text) {
@@ -104,9 +106,12 @@ function paypalReceipt(mail, now) {
   const text = emailText(mail);
   const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   const payment = [...lines, typeof mail.subject === 'string' ? mail.subject : ''].map(line =>
-    /^(?:you (?:sent (?:a payment of )?|paid )(?<amount>.+?) to |(?:has enviado|has realizado) (?:un pago de )?(?<amountEs>.+?) a |has enviat (?:un pagament de )?(?<amountCa>.+?) a )(?<merchant>.{1,160}?)[.!]?$/iu.exec(line.slice(0, 512)))
+    /^(?:you (?:sent (?:a payment of )?|paid )(?<amount>.+?) to |(?:(?:ha|has) (?:enviado|realizado) (?:un pago de )?|(?:ha|has) pagado )(?<amountEs>.+?) a |(?:(?:has|heu) enviat (?:un pagament de )?|(?:has|heu) pagat )(?<amountCa>.+?) a )(?<merchant>.{1,160}?)[.!]?$/iu.exec(line.slice(0, 512)))
     .find(Boolean)?.groups;
-  const reference = receiptReference(field(lines, transactionLabels));
+  const subject = normalized(typeof mail.subject === 'string' ? mail.subject : '');
+  const orderReference = /\b(?:recibo de su pago a|rebut del pagament|receipt for your paypal payment)\b/.test(subject) ?
+    receiptReference(field(lines, orderLabels)) : '';
+  const reference = receiptReference(field(lines, transactionLabels)) || orderReference;
   const merchant = display(field(lines, merchantLabels) ?? payment?.merchant);
   const cents = paymentTotal(field(lines, amountLabels) ?? payment?.amount ?? payment?.amountEs ?? payment?.amountCa);
   const date = documentDate(mail.date, mail.receivedAt, now);
