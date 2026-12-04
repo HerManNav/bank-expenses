@@ -9,9 +9,11 @@ const SESSION = '__Host-bankexpenses-session';
 const CHALLENGE = '__Host-bankexpenses-challenge';
 const SESSION_SECONDS = 12 * 60 * 60;
 const CHALLENGE_SECONDS = 4 * 60;
-const encoded = /^[A-Za-z0-9_-]{43}$/;
+export const encoded = /^[A-Za-z0-9_-]{43}$/;
 const encoder = new TextEncoder();
 const base64 = {alphabet: 'base64url', omitPadding: true};
+
+export const googleOnly = env => env.GOOGLE_SIGNIN_ONLY === 'true';
 
 export function randomToken() {
   return crypto.getRandomValues(new Uint8Array(32)).toBase64(base64);
@@ -21,12 +23,12 @@ export async function digest(value) {
   return new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(value))).toHex();
 }
 
-function cookieValue(request, name) {
+export function cookieValue(request, name) {
   return (request.headers.get('cookie') ?? '').split(';').map(part => part.trim())
     .find(part => part.startsWith(`${name}=`))?.slice(name.length + 1);
 }
 
-function cookie(name, value, seconds, sameSite) {
+export function cookie(name, value, seconds, sameSite) {
   return `${name}=${value}; Path=/; Secure; HttpOnly; SameSite=${sameSite}; Max-Age=${seconds}`;
 }
 
@@ -75,9 +77,20 @@ async function setupAllowed(env, code) {
 export async function signedIn(request, env) {
   const token = cookieValue(request, SESSION);
   if (!encoded.test(token ?? '')) return undefined;
-  const session = await env.DB.prepare('SELECT user_id FROM auth_sessions WHERE token_hash = ? AND revoked = 0 AND expires > ?')
+  const session = await env.DB.prepare('SELECT user_id, challenge FROM auth_sessions WHERE token_hash = ? AND revoked = 0 AND expires > ?')
     .bind(await digest(token), Date.now()).first();
+  if (googleOnly(env) && (session?.user_id !== 'owner' || !session.challenge.startsWith('google:'))) return;
   return session?.user_id;
+}
+
+export async function openSession(db, userId, challenge, enrollment = []) {
+  const token = randomToken();
+  const now = Date.now();
+  const cleanup = db.prepare('DELETE FROM auth_sessions WHERE expires <= ?').bind(now);
+  const session = db.prepare('INSERT INTO auth_sessions (token_hash, challenge, expires, user_id) VALUES (?, ?, ?, ?)')
+    .bind(await digest(token), challenge, now + SESSION_SECONDS * 1000, userId);
+  await db.batch([...enrollment, cleanup, session]);
+  return cookie(SESSION, token, SESSION_SECONDS, 'Lax');
 }
 
 export async function signInMode(env) {
@@ -188,26 +201,23 @@ async function verify(request, env) {
   }
 
   // The unique challenge constraint consumes it even when a session is signed out.
-  const token = randomToken();
-  const cleanup = env.DB.prepare('DELETE FROM auth_sessions WHERE expires <= ?').bind(Date.now());
-  const session = env.DB.prepare('INSERT INTO auth_sessions (token_hash, challenge, expires, user_id) VALUES (?, ?, ?, ?)')
-    .bind(await digest(token), expectedChallenge, Date.now() + SESSION_SECONDS * 1000, userId);
-  await env.DB.batch([...enrollment, cleanup, session]);
-  return {cookies: [cookie(SESSION, token, SESSION_SECONDS, 'Lax'), cookie(CHALLENGE, '', 0, 'Strict')]};
+  const session = await openSession(env.DB, userId, expectedChallenge, enrollment);
+  return {cookies: [session, cookie(CHALLENGE, '', 0, 'Strict')]};
 }
 
 export async function passkey(request, env, path) {
   if (!env.AUTH_KEY || request.method !== 'POST' || request.headers.get('origin') !== env.APP_ORIGIN)
     return {status: 403};
   try {
-    if (path === '/auth/passkey/options') return await options(request, env);
-    if (path === '/auth/passkey/verify') return await verify(request, env);
-    if (path === '/auth/passkey/logout') {
+    if (path === '/auth/logout' || path === '/auth/passkey/logout') {
       const token = cookieValue(request, SESSION);
       if (encoded.test(token ?? '')) await env.DB.prepare('UPDATE auth_sessions SET revoked = 1 WHERE token_hash = ? AND revoked = 0')
         .bind(await digest(token)).run();
       return {cookies: [cookie(SESSION, '', 0, 'Lax'), cookie(CHALLENGE, '', 0, 'Strict')]};
     }
+    if (googleOnly(env)) return {status: 404};
+    if (path === '/auth/passkey/options') return await options(request, env);
+    if (path === '/auth/passkey/verify') return await verify(request, env);
     return {status: 404};
   } catch {
     return {status: 403};

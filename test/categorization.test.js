@@ -418,10 +418,10 @@ test('classification preserves manual reviews, transfer decisions and refunds fo
     ]);
     assert.deepEqual(transactions.map(row => row.category), [
       automatic, 'Needs review', 'Internal transfer', 'Internal transfer',
-      automatic, 'Groceries', 'Internal transfer', 'Credit or zero', 'Credit or zero',
+      automatic, 'Groceries', 'Groceries', 'Credit or zero', 'Credit or zero',
     ], name);
-    assert.equal(internalTotal, 2025, name);
+    assert.equal(internalTotal, 1350, name);
     assert.equal(possibleTotal, 675, name);
-    assert.equal(categorizedTotal, 2025, name);
+    assert.equal(categorizedTotal, 2700, name);
   }
 });

@@ -89,7 +89,8 @@ function updateButtons() {
   for (const id of ['receipt-enable', 'receipt-copy', 'receipt-check', 'receipt-disable']) byId(id).disabled = busy;
   byId('month').disabled = busy || !state?.months.length;
   byId('trend-hide-excluded').disabled = busy;
-  for (const control of document.querySelectorAll('#review-rows button, #review-rows select, #category-transactions button')) {
+  for (const control of document.querySelectorAll('#review-rows button, #review-rows select, #category-transactions button, ' +
+    '#category-transactions select, #investment-rows select')) {
     if (!control.closest('.paypal-controls')) control.disabled = busy;
   }
   for (const control of byId('review-rows').querySelectorAll('fieldset')) control.disabled = busy;
@@ -109,7 +110,7 @@ async function load(view = chartView) {
   byId('connection').textContent = state.expires ? Date.parse(state.expires) > Date.now()
     ? `${state.bank} approved until ${localDate.format(new Date(state.expires))}` : 'Renew approval' : 'Ready to connect';
   byId('last-sync').textContent = state.lastSync ? localTime.format(new Date(state.lastSync)) : 'No sync yet';
-  byId('open-invite').hidden = !state.owner;
+  byId('open-invite').hidden = !state.owner || state.canInvite === false;
   byId('callback').value = state.callback;
   byId('privacy-url').value = `${location.origin}/privacy.html`;
   selector.replaceChildren();
@@ -399,9 +400,11 @@ function renderCategoryRows(category, rows) {
     byId('category-title').textContent = category;
     byId('category-transactions').replaceChildren(...rows.slice(0, categoryLimit).map(item => {
       const row = transactionRow(item);
-      if (!item.paypal && (item.transfer || item.decision !== undefined)) {
+      const reviewableTransfer = !item.paypal && (item.transfer || item.decision !== undefined);
+      if (item.manualCategory || reviewableTransfer) {
         const controls = element('div', undefined, 'transaction-actions');
-        controls.append(transferReviewButton(item));
+        if (item.manualCategory) controls.append(chargeCategorySelect(item));
+        if (reviewableTransfer) controls.append(transferReviewButton(item));
         row.append(controls);
       }
       return row;
@@ -526,6 +529,26 @@ function transferReviewButton(item) {
   const button = element('button', internal ? 'Count as spending' : 'Mark as internal');
   button.addEventListener('click', () => saveReview('/api/transfer-review', item.index, {decision: !internal}));
   return button;
+}
+
+function chargeCategorySelect(item) {
+  const select = element('select', undefined, 'charge-category');
+  select.setAttribute('aria-label', `Category for ${item.party || item.description || 'bank transaction'}`);
+  const automatic = item.manualCategory ? 'Use automatic category' : `Automatic · ${item.category}`;
+  select.add(new Option(item.kind === 'internal' ? 'Choose a category to include this transfer' : automatic, ''));
+  for (const [group, rules] of categoryOptions) {
+    const options = element('optgroup');
+    options.label = group;
+    for (const {category} of rules) options.append(new Option(category, category));
+    select.append(options);
+  }
+  select.value = item.manualCategory ?? '';
+  select.addEventListener('change', () => {
+    const category = select.value || null;
+    select.value = item.manualCategory ?? '';
+    saveReview('/api/category-review', item.index, {category});
+  });
+  return select;
 }
 
 function monthDay(date) {
@@ -679,23 +702,7 @@ function renderReview() {
     const internal = item.kind === 'internal';
     if (item.category === reviewCategory) controls.append(element('span', 'Needs review', 'review-badge awaiting-category'));
     if (internal || item.possible) controls.append(element('span', internal ? 'Internal transfer' : 'Possible transfer', 'review-badge'));
-    const select = element('select', undefined, 'charge-category');
-    select.setAttribute('aria-label', `${internal ? 'Purpose' : 'Category'} for ${item.party || item.description || 'bank transaction'}`);
-    const automatic = item.manualCategory ? 'Use automatic category' : `Automatic · ${item.category}`;
-    select.add(new Option(internal ? 'No purpose selected' : automatic, ''));
-    for (const [group, rules] of categoryOptions) {
-      const options = element('optgroup');
-      options.label = group;
-      for (const {category} of rules) options.append(new Option(category, category));
-      select.append(options);
-    }
-    select.value = item.manualCategory ?? '';
-    select.addEventListener('change', () => {
-      const category = select.value || null;
-      select.value = item.manualCategory ?? '';
-      saveReview('/api/category-review', item.index, {category});
-    });
-    controls.append(select, transferReviewButton(item));
+    controls.append(chargeCategorySelect(item), transferReviewButton(item));
     if (item.decision !== undefined) {
       const reset = element('button', 'Reset transfer decision', 'subtle');
       reset.addEventListener('click', () => saveReview('/api/transfer-review', item.index, {decision: null}));
@@ -718,7 +725,15 @@ function renderInvestments() {
   byId('invested').textContent = amount(invested);
   byId('investment-returns').textContent = amount(returned);
   byId('investment-details').hidden = !investments.length;
-  byId('investment-rows').replaceChildren(...investments.toSorted(byDate).slice(0, investmentLimit).map(transactionRow));
+  byId('investment-rows').replaceChildren(...investments.toSorted(byDate).slice(0, investmentLimit).map(item => {
+    const row = transactionRow(item);
+    if (item.manualCategory) {
+      const controls = element('div', undefined, 'transaction-actions');
+      controls.append(chargeCategorySelect(item));
+      row.append(controls);
+    }
+    return row;
+  }));
   byId('show-investment-rows').hidden = investments.length <= investmentLimit;
 }
 
@@ -897,7 +912,7 @@ byId('choose-other-bank').addEventListener('click', () => {
   openBankMenu(false);
 });
 byId('sign-out').addEventListener('click', () => work('Signing out…', async () => {
-  const response = await fetch('/auth/passkey/logout', {method: 'POST'});
+  const response = await fetch('/auth/logout', {method: 'POST'});
   if (!response.ok) throw new Error('BankExpenses could not finish signing out. Try again.');
   location.replace('/');
 }));

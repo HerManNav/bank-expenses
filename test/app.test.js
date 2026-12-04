@@ -1298,12 +1298,12 @@ test('checking archived transfer concepts uses exact bank records and preserves 
   const updated = await reportRows(store, month, snapshot.payload);
   assert.deepEqual(updated.map(record => record.slice(0, 4)), entries.map(([, record]) => record.slice(0, 4)));
   const report = summarize(updated);
-  assert.equal(report.internalTotal, 6 * 2649);
-  assert.equal(report.total, 2 * 2649);
+  assert.equal(report.internalTotal, 5 * 2649);
+  assert.equal(report.total, 3 * 2649);
   assert.deepEqual(report.transactions.slice(0, 2).map(item =>
     [item.transferConcept, item.category, item.manualCategory]), [
     ['Alquiler desde listado', 'Internal transfer', undefined],
-    ['Lloguer gener', 'Internal transfer', 'Rent'],
+    ['Lloguer gener', 'Rent', 'Rent'],
   ]);
 });
 
@@ -1343,8 +1343,8 @@ test('importing concepts only updates unique archived internal debits and preser
   assert.deepEqual(archived.slice(1), entries.slice(1));
   assert.deepEqual(await store.read(`transfer-review:${month}`), {'ref:external': false});
   const report = summarize(await reportRows(store, month, snapshot.payload));
-  assert.equal(report.internalTotal, 4 * 53500);
-  assert.equal(report.total, 53500);
+  assert.equal(report.internalTotal, 3 * 53500);
+  assert.equal(report.total, 2 * 53500);
 });
 
 test('PayPal imports retain payment references and leave other account currency checks intact', () => {
@@ -2072,7 +2072,7 @@ test('monthly trend follows Madrid months and separates missing history from zer
   assert.equal(filtered.average, 0);
 });
 
-test('charge review validates input and preserves manual categories across a bank refresh', async () => {
+test('charge review moves a categorized transfer into monthly spending and preserves it across refreshes', async () => {
   const {env, DB} = fixture();
   const key = await vaultKey(env);
   const today = new Date();
@@ -2105,13 +2105,23 @@ test('charge review validates input and preserves manual categories across a ban
   assert.equal((await post('/api/category-review', change)).status, 200);
   assert.equal(summarize(await getMonth()).transactions[0].category, 'Groceries');
   assert.equal((await post('/api/transfer-review', {...target, decision: true})).status, 200);
+  const excluded = summarize(await getMonth());
+  assert.equal(excluded.internalTotal, 2649);
+  assert.equal(excluded.total, 0);
+  assert.equal(excluded.transactions[0].manualCategory, undefined);
   assert.equal((await post('/api/category-review', {...target, category: 'Rent'})).status, 200);
-  const annotated = summarize(await getMonth());
-  assert.equal(annotated.total, 0);
-  assert.equal(annotated.internalTotal, 2649);
-  assert.equal(annotated.transactions[0].category, 'Internal transfer');
-  assert.equal(annotated.transactions[0].manualCategory, 'Rent');
-  assert.deepEqual(annotated.transactions[0].tags, ['Rent']);
+  const categorizedRows = await getMonth();
+  const categorized = summarize(categorizedRows);
+  assert.equal(categorized.total, 2649);
+  assert.equal(categorized.internalTotal, 0);
+  assert.equal(categorized.needsReview.length, 0);
+  assert.equal(categorized.transactions[0].manualCategory, 'Rent');
+  assert.deepEqual(categorized.groups, [{name: 'Housing & bills', cents: 2649,
+    categories: [{name: 'Rent', cents: 2649}]}]);
+  const trend = summarizeTrend([month], new Map([[month, categorized]]), {group: 'Housing & bills'}, today);
+  assert.deepEqual(trend.totals.get('Rent'), {cents: 2649, excludedCents: 0});
+  const exportText = Buffer.from(await new Blob(workbook([[month, categorizedRows]])).arrayBuffer()).toString('utf8');
+  assert.match(exportText, />Rent<\/x:t>[^]*?<x:v>26\.49<\/x:v>/);
 
   const providerRow = row(date, {remittance_information: ['Transferencia emitida'], entry_reference: 'legacy',
     bank_transaction_code: {description: 'Transferència emesa'}, note: 'Lloguer'});
@@ -2124,11 +2134,11 @@ test('charge review validates input and preserves manual categories across a ban
   assert.equal(refreshed[0][4].decision, true);
   assert.equal(refreshed[0][4].category, 'Rent');
   assert.equal(refreshed[0][4].transferConcept, 'Lloguer');
-  assert.equal(summarize(refreshed).total, 0);
+  assert.equal(summarize(refreshed).total, 2649);
   const latest = (await DB.prepare('SELECT last_sync FROM sync_state WHERE id = 1').first()).last_sync;
-  assert.equal((await post('/api/transfer-review', {...target, revision: latest, decision: false})).status, 200);
-  assert.equal(summarize(await getMonth()).categorizedTotal, 2649);
   assert.equal((await post('/api/category-review', {...target, revision: latest, category: null})).status, 200);
+  assert.equal(summarize(await getMonth()).internalTotal, 2649);
+  assert.equal((await post('/api/transfer-review', {...target, revision: latest, decision: false})).status, 200);
   const report = summarize(await getMonth());
   assert.equal(report.reviewTotal, 2649);
   assert.equal(report.transactions[0].decision, false);

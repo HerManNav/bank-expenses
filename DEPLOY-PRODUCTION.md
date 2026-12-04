@@ -44,9 +44,23 @@ Enable Banking describes its free account as personal use and evaluation. Each B
 
 Copy only the tracked source and schema migrations. Exclude database exports, archives, passkey records, bank sessions and signing keys, OAuth settings from the personal project, receipt forwarding addresses, mail data and local launcher files. Start with fresh secrets and separate service accounts or projects where applicable.
 
+## Owner sign-in with Google
+
+For a personal deployment, create a **Web application** OAuth client in [Google Auth Platform Personal mode](https://console.cloud.google.com/auth/overview/personal) with the Google Account the owner will use. Use a separate client for Gmail receipt import. Set the authorized redirect URI to `APP_ORIGIN` followed by `/auth/google/callback`. For the current personal Worker, enter `https://bank-expenses.ge-najim.workers.dev/auth/google/callback`. The login scopes are `openid email`. [Google client setup](https://support.google.com/cloud/answer/15549257?hl=en)
+
+Apply migration `0005_owner_google.sql` with the other D1 migrations, deploy, and add `GOOGLE_SIGNIN_CLIENT_ID` and `GOOGLE_SIGNIN_CLIENT_SECRET` to the Worker’s Variables and Secrets. Use a Cloudflare secret for the client secret. [Cloudflare Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/)
+
+Sign in as the BankExpenses owner with the existing passkey in a regular browser. Select **Link Google sign-in**, choose **Continue to Google**, and authorize the intended Google Account. The link applies to the existing owner account. Leave the passkey available as a backup. Guests use their existing passkeys.
+
+To test Google sign-in, open BankExpenses while signed out and select **Continue with Google**. Choose the linked account on Google’s sign-in page. Google returns you to BankExpenses in the same tab. Check the same workspaces and transaction history.
+
+For an owner-only deployment, set `GOOGLE_SIGNIN_ONLY=true` after verifying that the linked Google account signs in and confirming that there are no passkey-only guest accounts or active invitations. Google-only mode accepts Google owner sessions and disables passkey sign-in, registration, and invitations. Keep the prior Worker version available for rollback.
+
+To disable Google sign-in on a deployment with passkey access enabled, remove `GOOGLE_SIGNIN_CLIENT_SECRET` from the Worker. Existing sessions follow the normal sign-out and expiry rules.
+
 ## Gmail verification
 
-Google shows its unverified warning on the private test client because BankExpenses requests `gmail.readonly`, a restricted scope. BankExpenses sign-in uses a passkey. The Google prompt authorizes the optional receipt import. Removing the warning from the public Gmail flow requires Google to approve the production project for that scope. Publishing the consent screen alone leaves the verification requirement in place. [Gmail scope classification](https://developers.google.com/workspace/gmail/api/auth/scopes) · [Restricted-scope verification](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification)
+Google shows its unverified warning on the private Gmail test client because BankExpenses requests `gmail.readonly`, a restricted scope. This Google prompt authorizes the optional receipt import. Removing the warning from the public Gmail flow requires Google to approve the production project for that scope. Publishing the consent screen alone leaves the verification requirement in place. [Gmail scope classification](https://developers.google.com/workspace/gmail/api/auth/scopes) · [Restricted-scope verification](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification)
 
 1. Set up a separate service-managed Google Cloud production project. Enable the Gmail API, configure an **External** audience and create a **Web application** OAuth client with the exact production HTTPS origin under **Authorized JavaScript origins**. The browser token flow uses the client ID. Keep the generated client secret in Google’s project. [Gmail browser client setup](https://developers.google.com/workspace/gmail/api/quickstart/js)
 2. Verify the owned domain in Google Search Console with a project owner or editor account. Set the app name, public homepage, same-domain privacy policy, support email and developer contacts in Google Auth Platform. Add terms if applicable. Confirm all URLs load without a passkey and show the actual service and applicable policies. [Google brand verification](https://developers.google.com/identity/verification/authentication-verification)

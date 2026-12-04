@@ -3,7 +3,8 @@ import { assignBankAccounts, bankAssignments, finishBankApproval, startBankAppro
 import { bankClient, guestProfile, prepareCertificate, saveApplication } from './bank-profile.js';
 import { AppError, vaultKey } from './vault.js';
 import { madrid, sync, validMonth } from './sync.js';
-import { inviteGuest, passkey, signedIn, signInMode } from './auth.js';
+import { googleOnly, inviteGuest, passkey, signedIn, signInMode } from './auth.js';
+import { googleAuth, googleLinkFailure, googleMode } from './google-auth.js';
 import { assignmentWorkspaces, createWorkspace, guestId, listWorkspaces, otherWorkspaceAccounts, ownedWorkspace, renameWorkspace, workspace } from './workspace.js';
 import { categoryRule } from '../public/categories.js';
 import { isPaypalBank } from '../public/transaction-text.js';
@@ -156,7 +157,8 @@ async function api(request, env, url, userId) {
     ]);
     return json({expires: connection?.uid ? connection.expires : null, bank: connection ? connection.bank ?? 'ING' : null,
       extendedHistory: connection?.extendedHistory === true,
-      lastSync: registry.last_sync, status: registry.status, owner: primary.owner, bankReady: primary.owner || Boolean(profile?.applicationId),
+      lastSync: registry.last_sync, status: registry.status, owner: primary.owner, canInvite: primary.owner && !googleOnly(env),
+      bankReady: primary.owner || Boolean(profile?.applicationId),
       selection: selection ? {nonce: selection.nonce, labels: selection.accounts.map(account => account.label)} : null,
       months, workspaces, callback: `${env.APP_ORIGIN}${primary.callbackPath}`});
   }
@@ -196,7 +198,8 @@ async function api(request, env, url, userId) {
       throw new AppError('Choose a PayPal charge and a match.');
     return json(await reviewPaypal(env, primary, userId, store, input));
   }
-  if (path === '/api/invite' && method === 'POST' && primary.owner) return json(await inviteGuest(env.DB, env.APP_ORIGIN));
+  if (path === '/api/invite' && method === 'POST' && primary.owner && !googleOnly(env))
+    return json(await inviteGuest(env.DB, env.APP_ORIGIN));
   if (path === '/api/bank-certificate' && method === 'POST' && !primary.owner) return json(await prepareCertificate(primary));
   if (path === '/api/bank-application' && method === 'POST' && !primary.owner) {
     const input = await limitedJson(request, 512);
@@ -308,10 +311,24 @@ export default {
         const {status, detail} = method === 'POST' ? await receiveResendEmail(request, env) : {status: 405};
         return detail ? text(detail, status) : new Response(null, {status, headers: security});
       }
-      if (path.startsWith('/auth/passkey/')) {
+      if (path === '/auth/logout' || path.startsWith('/auth/passkey/')) {
         const {status, cookies, body} = await passkey(request, env, path);
-        const response = status ? json({error: 'Passkey sign-in could not be completed.'}, status)
+        const error = path.endsWith('/logout') ? 'Sign-out could not be completed.' : 'Passkey sign-in could not be completed.';
+        const response = status === 404 && googleOnly(env) ? text('Not found.', 404) : status ? json({error}, status)
           : body ? json(body) : new Response(null, {status: 204, headers: security});
+        for (const header of cookies ?? []) response.headers.append('set-cookie', header);
+        return response;
+      }
+      if (path.startsWith('/auth/google/')) {
+        const {status, cookies, body, location, authorizationUrl} = await googleAuth(request, env, url);
+        let response;
+        if (authorizationUrl) {
+          const asset = assets.get('/google-link.html');
+          const content = asset[1].replace('__GOOGLE_URL__', authorizationUrl.replaceAll('&', '&amp;'));
+          response = page(asset, method, content);
+        } else {
+          response = location ? jump(location) : status ? json({error: 'Google sign-in could not be completed.'}, status) : json(body);
+        }
         for (const header of cookies ?? []) response.headers.append('set-cookie', header);
         return response;
       }
@@ -321,7 +338,12 @@ export default {
       if (!userId) {
         if (path !== '/' || !read) return text('Access required.', 403);
         const asset = assets.get('/signin.html');
-        return page(asset, method, asset[1].replace('data-mode="locked"', `data-mode="${await signInMode(env)}"`));
+        const mode = googleOnly(env) ? 'google' : await signInMode(env);
+        let content = asset[1].replace('data-mode="locked"', `data-mode="${mode}"`);
+        if (mode === 'google') content = content.replace(/\s*<form id="passkey" hidden>[\s\S]*?<\/form>/, '');
+        if ((mode === 'login' || mode === 'google') && await googleMode(env) === 'login')
+          content = content.replace('id="google-start" hidden', 'id="google-start"');
+        return page(asset, method, content);
       }
       if (path.startsWith('/api/') || path.startsWith('/auth/')) return await api(request, env, url, userId);
       if (!read) return text('Method not allowed.', 405);
@@ -332,9 +354,22 @@ export default {
         } catch { return jump('/'); }
       }
       const asset = assets.get(path);
+      if (path === '/' && userId === 'owner') {
+        const mode = await googleMode(env);
+        const outcome = url.searchParams.get('google');
+        let content = asset[1];
+        if (mode === 'link') content = content.replace('id="google-link-owner" hidden', 'id="google-link-owner"');
+        if (mode === 'login' && outcome === 'linked')
+          content = content.replace('id="google-linked" hidden', 'id="google-linked"');
+        if (mode === 'link' && outcome === 'retry')
+          content = content.replace('id="google-link-failed" hidden', 'id="google-link-failed"')
+            .replace('Try again in your regular browser.', googleLinkFailure(url.searchParams.get('issue')));
+        // The native linking form needs its Origin header for the same-origin check.
+        return page(asset, method, content, mode === 'link' ? {'referrer-policy': 'same-origin'} : undefined);
+      }
       if (path === '/gmail-connect.html') return gmailClientId(env, userId === 'owner')
         ? page(asset, method, asset[1], gmailPageHeaders) : text('Not found.', 404);
-      return asset && path !== '/signin.html' ? page(asset, method) : text('Not found.', 404);
+      return asset && !['/signin.html', '/google-link.html'].includes(path) ? page(asset, method) : text('Not found.', 404);
     } catch (error) {
       if (url.pathname === '/auth/callback' || url.pathname.startsWith('/auth/bank/')) return jump('/?approval=retry');
       return json({error: error instanceof AppError ? error.message : 'BankExpenses could not finish this action.'}, error instanceof AppError ? 400 : 500);

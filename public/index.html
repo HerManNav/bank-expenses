@@ -16,9 +16,14 @@
       <div class="top-actions">
         <button id="open-connect">Connect bank or wallet</button>
         <button id="open-invite" type="button" hidden disabled>Invite someone</button>
+        <form id="google-link-owner" hidden method="post" action="/auth/google/link">
+          <button type="submit">Link Google sign-in</button>
+        </form>
         <button id="sign-out">Sign out</button>
       </div>
     </header>
+    <p id="google-linked" hidden role="status">Google sign-in is ready for your BankExpenses account.</p>
+    <p id="google-link-failed" hidden role="status">Google sign-in could not be linked. Try again in your regular browser.</p>
 
     <div class="workspace-picker">
       <div class="workspace-controls">

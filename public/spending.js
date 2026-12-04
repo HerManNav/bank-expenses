@@ -160,8 +160,10 @@ function classifyTransaction([date, cents, party, description, evidence], index)
       return hasTerm(term);
     });
   };
-  const {internal, explicitInternal, ambiguousTraspaso} = transferStatus(party, description, evidence);
   const manual = cents < 0 ? categoryRule(evidence?.category) : undefined;
+  const transfer = transferStatus(party, description, evidence);
+  const {explicitInternal, ambiguousTraspaso} = transfer;
+  const internal = transfer.internal && !manual;
   const candidate = Boolean(evidence?.transfer || transferWords.test(text));
   const investmentTransfer = cents < 0 && candidate &&
     (!ambiguousTraspaso || !evidence?.internal || evidence.decision === false) &&
@@ -218,7 +220,7 @@ function classifyTransaction([date, cents, party, description, evidence], index)
     (rule?.category ?? reviewCategory);
   const group = kind === 'spending' || kind === 'investment' || (kind === 'credit' && category !== 'Credit or zero')
     ? (rule?.group ?? reviewCategory) : '';
-  let tags = kind === 'internal' && manual ? [manual.category] : kind === 'spending' ? rule?.tags ?? [] : [];
+  let tags = kind === 'spending' ? rule?.tags ?? [] : [];
   if (category === 'Gyms & fitness' && gymMembershipTerms.some(hasTerm)) tags = [...tags, 'Subscription'];
   if (category === 'Amazon' && amazonPrime.test(text) && !tags.includes('Subscription')) tags = [...tags, 'Subscription'];
   if (kind === 'spending' && paidServicePlans.get(category)?.test(text)) tags = [...tags, 'Subscription'];
@@ -259,7 +261,7 @@ function classifyBankTransaction(record, index) {
   }
   if (cents >= 0 || original.kind === 'internal' || !viaPaypal) return original;
   // Classify the existing debit using PayPal's purchase details.
-  if (manualCategory && manualCategory !== 'PayPal')
+  if (manualCategory)
     return {...original, tags: [...new Set([...original.tags, 'PayPal'])], paypal: true};
 
   const receipt = forwarded?.source === 'PayPal' ? forwarded : null;

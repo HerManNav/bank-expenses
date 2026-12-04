@@ -5,6 +5,7 @@
   "compatibility_date": "2026-11-25",
   "workers_dev": true,
   "preview_urls": false,
+  "vars": {"GOOGLE_SIGNIN_ONLY": "true"},
   "observability": {"enabled": false},
   "build": {"command": "node tools/build-assets.mjs"},
   "assets": {"directory": "./public/static"},
