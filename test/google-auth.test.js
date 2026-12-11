@@ -49,7 +49,9 @@ test('Google links once to the owner and signs in in the same browser without mo
   const rows = [['existing-row', [`${slot}-02`, -4200, '', 'Existing transaction']]];
   const encrypted = await seal(await vaultKey(env), `month:${slot}`, rows);
   sqlite.prepare('INSERT INTO months VALUES (?, ?)').run(slot, new Uint8Array(encrypted));
-  const ownerSession = (await openSession(DB, 'owner', 'existing-owner-session')).split(';', 1)[0];
+  const passkeyCookie = await openSession(DB, 'owner', 'existing-owner-session');
+  assert.match(passkeyCookie, /; Max-Age=43200$/);
+  const ownerSession = passkeyCookie.split(';', 1)[0];
   const guestSession = (await openSession(DB, crypto.randomUUID(), 'existing-guest-session')).split(';', 1)[0];
   const archivePath = `/api/month?month=${slot}`;
   const archive = await request(archivePath, {cookies: [ownerSession]});
@@ -128,6 +130,7 @@ test('Google links once to the owner and signs in in the same browser without mo
     return {authorization, browser: browserCookie(authorization, 'google-request')};
   };
   assert.equal((await post('/auth/google/start', {body: {}, requestOrigin: 'https://other.test'})).status, 403);
+  t.mock.timers.enable({apis: ['Date'], now: Date.now()});
   const intended = await begin();
   const wrongBrowser = await begin();
   const badClaims = [{sub: 'other-google-account'}, {aud: 'another-client'}, {nonce: 'wrong'}, {exp: 1}];
@@ -173,8 +176,20 @@ test('Google links once to the owner and signs in in the same browser without mo
   assert.equal(directResponse.headers.get('location'), `/?workspace=${workspace}`);
   const directSession = browserCookie(directResponse, 'session');
   assert.ok(directSession);
-  assert.equal((await post('/auth/logout', {cookies: [directSession]})).status, 204);
+  const day = 24 * 60 * 60;
+  const directCookie = directResponse.headers.getSetCookie().find(value => value.startsWith(`${directSession};`));
+  assert.equal(directCookie, `${directSession}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${30 * day}`);
+
+  t.mock.timers.tick(29 * day * 1000);
+  assert.deepEqual(await (await request(archivePath, {cookies: [directSession]})).json(), oldArchive);
+  const logout = await post('/auth/logout', {cookies: [directSession]});
+  assert.equal(logout.status, 204);
+  assert.ok(logout.headers.getSetCookie().includes('__Host-bankexpenses-session=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0'));
   assert.equal((await request(archivePath, {cookies: [directSession]})).status, 403);
-  assert.equal((await post('/auth/passkey/logout', {cookies: [owner]})).status, 204);
+
+  t.mock.timers.tick(day * 1000 - 1);
+  assert.equal((await request(archivePath, {cookies: [owner]})).status, 200);
+  t.mock.timers.tick(1);
   assert.equal((await request(archivePath, {cookies: [owner]})).status, 403);
+  assert.equal((await post('/auth/passkey/logout', {cookies: [owner]})).status, 204);
 });

@@ -7,7 +7,8 @@ import { guestId } from './workspace.js';
 
 const SESSION = '__Host-bankexpenses-session';
 const CHALLENGE = '__Host-bankexpenses-challenge';
-const SESSION_SECONDS = 12 * 60 * 60;
+const PASSKEY_SESSION_SECONDS = 12 * 60 * 60;
+const GOOGLE_SESSION_SECONDS = 30 * 24 * 60 * 60;
 const CHALLENGE_SECONDS = 4 * 60;
 export const encoded = /^[A-Za-z0-9_-]{43}$/;
 const encoder = new TextEncoder();
@@ -86,11 +87,12 @@ export async function signedIn(request, env) {
 export async function openSession(db, userId, challenge, enrollment = []) {
   const token = randomToken();
   const now = Date.now();
+  const seconds = userId === 'owner' && challenge.startsWith('google:') ? GOOGLE_SESSION_SECONDS : PASSKEY_SESSION_SECONDS;
   const cleanup = db.prepare('DELETE FROM auth_sessions WHERE expires <= ?').bind(now);
   const session = db.prepare('INSERT INTO auth_sessions (token_hash, challenge, expires, user_id) VALUES (?, ?, ?, ?)')
-    .bind(await digest(token), challenge, now + SESSION_SECONDS * 1000, userId);
+    .bind(await digest(token), challenge, now + seconds * 1000, userId);
   await db.batch([...enrollment, cleanup, session]);
-  return cookie(SESSION, token, SESSION_SECONDS, 'Lax');
+  return cookie(SESSION, token, seconds, 'Lax');
 }
 
 export async function signInMode(env) {
