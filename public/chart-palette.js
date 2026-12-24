@@ -13,8 +13,10 @@ const groups = new Map([
 ]);
 
 const categories = new Map();
-for (const rules of Map.groupBy(DEFAULT_RULES, rule => rule.group).values()) {
-  for (const [index, {category}] of rules.entries()) categories.set(category, colors[index % colors.length]);
+const taxColors = [...colors, '#9b395b', '#396d43', '#453c85'];
+for (const [group, rules] of Map.groupBy(DEFAULT_RULES, rule => rule.group)) {
+  const palette = group === 'Taxes' ? taxColors : colors;
+  for (const [index, {category}] of rules.entries()) categories.set(category, palette[index % palette.length]);
 }
 
 export const chartColor = (name, subgroup = false) => (subgroup ? categories : groups).get(name) ?? colors[7];

@@ -55,7 +55,7 @@ export async function reportRows(store, month, payload, receiptsFor) {
     store.decode(month, payload),
     transferDecisions(store, month),
   ]);
-  const receipts = await receiptsFor?.(entries);
+  const receipts = await receiptsFor?.(entries, decisions);
   return entries.map(([id, record]) => {
     const origin = record[4];
     const flags = {internal: Boolean(origin?.internal), transfer: Boolean(origin?.transfer),

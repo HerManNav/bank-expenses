@@ -2,11 +2,12 @@ import { digest } from './auth.js';
 import { AppError, readVault, vaultKey, vaultWrite } from './vault.js';
 import { workspace } from './workspace.js';
 import { gmailForwardingCode, importedPaypalReceipt, parseReceiptMail } from '../public/receipt-content.js';
+import { importedInsuranceReceipt } from '../public/insurance-receipt.js';
 
 const inboxKey = 'receipt-inbox';
 const receiptPrefix = 'purchase-receipts:';
 const gmailHistoryKey = 'gmail-receipt-history';
-const gmailHistoryVersion = 2;
+const gmailHistoryVersion = 3;
 const encoder = new TextEncoder();
 const emailId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const routeName = async address => `receipt-route:${await digest(address)}`;
@@ -89,7 +90,7 @@ function saveReceipt(records, receipt, verified = false) {
 export function importPurchaseReceipts(env, primary, input) {
   if (!Array.isArray(input) || !input.length || input.length > 250)
     throw new AppError('Gmail returned too many receipts in a single batch.');
-  const receipts = input.map(value => importedPaypalReceipt(value));
+  const receipts = input.map(value => value?.source === 'Insurance' ? importedInsuranceReceipt(value) : importedPaypalReceipt(value));
   if (receipts.some(receipt => !receipt)) throw new AppError('Some receipt details were invalid. No receipts were saved.');
   return primary.lease(async () => {
     const writes = [];
@@ -126,7 +127,7 @@ export function finishGmailHistory(primary, input) {
   if (completed && (!count('matched') || !count('oversized'))) throw new AppError('Gmail returned an invalid receipt count.');
   return primary.lease(async () => {
     const previous = await primary.read(gmailHistoryKey);
-    if (previous?.status === 'complete' && previous.version === gmailHistoryVersion) return previous;
+    if (!completed && previous?.status === 'complete' && previous.version === gmailHistoryVersion) return previous;
     const result = completed ? {status: 'complete', matched: input.matched, oversized: input.oversized, version: gmailHistoryVersion}
       : {status: 'skipped'};
     await primary.write(gmailHistoryKey, result);

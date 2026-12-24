@@ -1,4 +1,5 @@
 import { DEFAULT_RULES, categoryRule, gymMembershipTerms } from './categories.js';
+import { explicitInsuranceCategory, insuranceDescription, isInsuranceCategory, refineInsuranceCategory, standaloneInsuranceCategory } from './insurance.js';
 import { findMerchantCategory } from './merchant-directory.js';
 import { genericGoogleMerchant, isPaypalCharge, normalized, transferStatus, transferWords } from './transaction-text.js';
 import { emptyReport, reviewCategory } from './spending-view.js';
@@ -30,13 +31,13 @@ const paidServicePlans = new Map([
   ['Online courses', /\b(?:domestika plus|coursera plus|super duolingo|duolingo max)\b/],
 ]);
 const hospitalityContext = /\b(?:restaurants?|restaurantes?|bar|cafes?|cafeterias?|cafeteries|(?:ch|x)urreri(?:as?|es)|pizzerias?|taverna|taberna|hotel)\b/;
+const taxCollection = /\b(?:aeat|agencia tributaria|organisme de gestio tributaria|orgt|impuest[oa]s? sobre (?:las )?primas de seguros?|impost(?:os)? sobre (?:les )?primes d asseguranc[ae]s?)\b/;
 // Some statements join the station name directly to the abbreviation.
 const stationAbbreviation = /(?<![\p{L}\p{N}.])e\.\s*s(?:\.(?![\p{L}\p{N}](?:\.|$))|(?![\p{L}\p{N}.]))/iu;
 const stationWords = /\b(?:estacion|estacio|estac|est) ?(?:(?:de|del) ?)?(?:serv(?:icios?|eis?)?|srv)(?= |$)/;
 const repsolStation = /\b(?:repsol cred|cred repsol)\b/;
 const genericFood = /\b(?:food|foods|comida|alimentacio|alimentacion|queviures)\b/;
 const charterTravel = /\b(?:vuelo|voli?|flight|boat|yacht|jet|aereo|bus) charter\b|\bcharter (?:vuelo|voli?|flight|boat|yacht|jet|aereo|bus)\b/;
-const insurerNameOnly = /^(?:(?:recibo|rebut|cargo) (?:de )?)?(?:zurich|reale|pelayo|ocaso|sanitas|santa ?lucia|mgs|amv|imq)(?: (?:es|\d{3,}))*$/;
 const gameMerchantNameOnly = /^(?:steam|valve)(?: (?:es|esp|us|usa|gb|uk|lux|ltd|limited|inc|llc|\d{3,}))*$/;
 const merchantPatterns = new Map([
   ['Groceries', /\b(?:super(?:mercats?|mercados?)? ?charter|bon ?area|corporacio alimentaria (?:de )?guissona)\b/],
@@ -47,7 +48,6 @@ const merchantPatterns = new Map([
   ['Cinema', /\bmooby(?: ?cinem(?:a|as|es))?\b/],
   ['Vehicle maintenance', /\b(?:(?:itv|i t v)\b(?! (?:x|hub|player|studios?)\b)|inspeccion tecnica de vehiculos|inspeccio tecnica de vehicles)\b/],
   ['Wallapop', /\bwalla ?pop\b/],
-  ['Insurance', /\b(?:(?:recibo|rebut|prima|poliza|polissa|cuota|quota|renovacion|renovacio) (?:(?:de|del|d) )?(?:(?:la|l) )?(?:seguros?|asseguranc(?:a|es))|(?:seguros?|asseguranc(?:a|es)) (?:(?:de|del|d) )?(?:(?:la|l) )?(?:auto|automovil|cotxe|coche|moto|hogar|llar|salud|salut|vida|decesos|viatge|viaje|accidents?|accidentes|mascotes|mascotas|dental|caucion|caucio|lloguer|impago|impagament|multirriesgo|multirisc))\b/],
 ]);
 const paymentCategories = new Set(['PayPal', 'Bizum']);
 const paymentMemo = /^(?:(?:general |automatic |recurring )?payment|(?:pago|pagament|compra)(?: automatic[oa])?|direct debit|domiciliacion(?: bancaria)?)$/;
@@ -82,14 +82,14 @@ function findAlias(fields, eligible) {
           if (words < best) continue;
           const label = words === 1 ? key : [key, ...tokens.slice(index + 1, index + words)].join(' ');
           if (label !== term || !eligible(rule, term)) continue;
-          winner = words === best && winner !== rule ? null : rule;
+          winner = words === best && winner?.rule !== rule ? null : {rule, term};
           best = words;
         }
       }
     }
     if (!best) continue;
     if (fieldIndex === 0) return winner;
-    if (!winner || (merchant && merchant !== winner)) return null;
+    if (!winner || (merchant && merchant.rule !== winner.rule)) return null;
     merchant = winner;
   }
   return merchant;
@@ -136,8 +136,8 @@ function classifyTransaction([date, cents, party, description, evidence], index)
   const hasTerm = term => bordered.includes(` ${term} `);
   const fuelStation = stationAbbreviation.test(label) || stationWords.test(text) ||
     (repsolStation.test(text) && !charging.terms.some(hasTerm));
-  const standaloneInsurer = fields.some(part => insurerNameOnly.test(part));
   const eligible = (rule, term) => {
+    if (isInsuranceCategory(rule.category) && hospitalityContext.test(text)) return false;
     if (rule.category === 'Groceries') {
       if (bonpreuServices.test(text) || (term === 'charter' && charterTravel.test(text))) return false;
       if (term === 'consum' && utilityConsumption.test(text)) return false;
@@ -148,7 +148,6 @@ function classifyTransaction([date, cents, party, description, evidence], index)
     return true;
   };
   const matches = ({rule, terms}) => {
-    if (rule.category === 'Insurance' && standaloneInsurer) return true;
     if (rule.category === 'Video games' && fields.some(part => gameMerchantNameOnly.test(part))) return true;
     if (rule.category === 'Electricity & gas' && heatingFuel.test(text)) return true;
     if (eligible(rule) && merchantPatterns.get(rule.category)?.test(text)) return true;
@@ -172,19 +171,33 @@ function classifyTransaction([date, cents, party, description, evidence], index)
   const unresolved = cents < 0 && !internal && !manual && evidence?.decision === undefined && candidate;
   let inferred = manual;
   let merchant;
+  let merchantAlias;
   let descriptionRule;
+  let declaredInsurance;
+  let insuranceText;
   if (!inferred && !internal) {
     const pension = pensionMovement.test(text) ? categoryRule('Pensions') : undefined;
     inferred = authorities.find(matches)?.rule;
+    if (!pension && (!inferred || (inferred.category === 'Taxes' && !taxCollection.test(text)))) {
+      insuranceText = insuranceDescription(fields, text);
+      declaredInsurance = explicitInsuranceCategory(insuranceText);
+      if (declaredInsurance && (!inferred || declaredInsurance !== 'Insurance')) {
+        const provider = declaredInsurance === 'Insurance' ? findAlias(fields, eligible) : undefined;
+        if (isInsuranceCategory(provider?.rule.category)) merchantAlias = provider;
+        inferred = merchantAlias?.rule ?? categoryRule(declaredInsurance);
+      }
+    }
     if (!inferred && investmentTransfer) {
-      const broker = findAlias(fields, eligible);
+      const broker = findAlias(fields, eligible)?.rule;
       inferred = pension ?? investmentProducts.find(matches)?.rule ??
         (broker?.group === 'Investments' ? broker : categoryRule('Investment transfers'));
     }
     inferred ??= (fuelStation ? categoryRule('Gas') : undefined) ?? pension ??
       (matches(charging) ? charging.rule : undefined);
     if (inferred === undefined) {
-      merchant = findAlias(fields, eligible);
+      merchantAlias = findAlias(fields, eligible);
+      merchant = merchantAlias && merchantAlias.rule;
+      if (merchant === undefined && !hospitalityContext.test(text)) merchant = categoryRule(standaloneInsuranceCategory(fields));
       if (merchant === undefined && hasTerm('repsol') && (lightBill.test(text) || gasBill.test(text)))
         merchant = categoryRule('Electricity & gas');
       if (merchant === undefined) descriptionRule = descriptions.find(matches)?.rule;
@@ -213,7 +226,9 @@ function classifyTransaction([date, cents, party, description, evidence], index)
     const property = categoryRule(findMerchantCategory(party, description));
     if (propertyCategories.has(property?.category)) inferred = property;
   }
-  const rule = possible || !inferred ? undefined : manual ?? refineService(inferred, text, Boolean(merchant));
+  const rule = possible || !inferred ? undefined : manual ?? (isInsuranceCategory(inferred.category)
+    ? categoryRule(refineInsuranceCategory(inferred.category, insuranceText ?? insuranceDescription(fields, text), declaredInsurance, merchantAlias?.term))
+    : refineService(inferred, text, Boolean(merchant)));
   const kind = internal ? 'internal' : cents !== 0 && rule?.group === 'Investments' ? 'investment' : cents >= 0 ? 'credit' : 'spending';
   const creditCategory = paymentCategories.has(rule?.category) || rule?.category === 'Taxes' ? rule.category : 'Credit or zero';
   const category = {internal: 'Internal transfer', credit: creditCategory}[kind] ??
@@ -259,6 +274,13 @@ function classifyBankTransaction(record, index) {
   const forwarded = record[4]?.receipt;
   const linked = record[4]?.paypal;
   const viaPaypal = Boolean(linked || forwarded?.source === 'PayPal' || isPaypalCharge(party, description));
+  if (forwarded?.source === 'Insurance') {
+    const category = forwarded.description;
+    if (cents >= 0 || viaPaypal || original.kind !== 'spending' || manualCategory || original.possible ||
+        !['Insurance', reviewCategory].includes(original.category) || category === 'Insurance' || !isInsuranceCategory(category)) return original;
+    const rule = categoryRule(category);
+    return {...original, category, group: rule.group, tags: [...rule.tags]};
+  }
   if (forwarded && !viaPaypal && cents < 0 && original.kind === 'spending' && !manualCategory && !original.possible) {
     const purchase = classifyTransaction([date, cents, forwarded.merchant, forwarded.description], index);
     if (purchase.kind === 'spending' && purchase.category !== reviewCategory && !paymentCategories.has(purchase.category))

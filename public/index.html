@@ -14,12 +14,21 @@
         <h1>BankExpenses</h1>
       </div>
       <div class="top-actions">
-        <button id="open-connect">Connect bank or wallet</button>
+        <button id="export-options" type="button" aria-label="Export options" title="Export options" popovertarget="export-menu">
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <path d="M10 3h4l.6 2.8a7 7 0 0 1 1.6.9l2.7-.9 2 3.4-2.1 1.9a7 7 0 0 1 0 1.8l2.1 1.9-2 3.4-2.7-.9a7 7 0 0 1-1.6.9L14 21h-4l-.6-2.8a7 7 0 0 1-1.6-.9l-2.7.9-2-3.4 2.1-1.9a7 7 0 0 1 0-1.8L3.1 9.2l2-3.4 2.7.9a7 7 0 0 1 1.6-.9z"/>
+            <circle cx="12" cy="12" r="3"/>
+          </svg>
+        </button>
+        <div id="export-menu" popover><button id="download" type="button" disabled>Download Excel</button></div>
+        <div class="session-actions">
+          <button id="open-connect" type="button">Connect bank or wallet</button>
+          <button id="sign-out" type="button">Sign out</button>
+        </div>
         <button id="open-invite" type="button" hidden disabled>Invite someone</button>
         <form id="google-link-owner" hidden method="post" action="/auth/google/link">
           <button type="submit">Link Google sign-in</button>
         </form>
-        <button id="sign-out">Sign out</button>
       </div>
     </header>
     <p id="google-linked" hidden role="status">Google sign-in is ready for your BankExpenses account.</p>
@@ -32,15 +41,18 @@
         <button id="new-workspace" class="workspace-icon" type="button" aria-label="Add account" title="Add account" disabled><span class="workspace-plus" aria-hidden="true"></span></button>
         <span id="workspace-bank"></span>
       </div>
+      <button id="sync" type="button" aria-live="polite" disabled>Sync now</button>
     </div>
 
     <section class="metrics" aria-label="Account sync status">
       <div class="metric"><span>Connection</span><strong id="connection">Loading…</strong></div>
       <div class="metric"><span>Last sync</span><strong id="last-sync">Loading…</strong></div>
     </section>
+    <p id="status" class="status" aria-live="polite" role="status"></p>
+    <div id="paypal-sync-results" class="card paypal-sync-results" aria-live="polite" hidden></div>
 
     <div class="workspace">
-      <section class="card spending" aria-labelledby="spending-title">
+      <section id="spending-panel" class="card spending" aria-labelledby="spending-title">
         <header class="section-title">
           <div>
             <h2 id="spending-title">Spending by category</h2>
@@ -77,29 +89,19 @@
         </div>
       </section>
 
-      <div class="workspace-side">
-        <aside class="card controls" aria-label="Workbook and sync controls">
-          <h2>Excel workbook</h2>
-          <p>Monthly Summary and Transactions</p>
-          <button id="download" class="primary" disabled>Download Excel</button>
-          <button id="sync" type="button" aria-live="polite" disabled>Sync now</button>
-          <p id="status" class="sync-note" aria-live="polite" role="status"></p>
-          <div id="paypal-sync-results" class="paypal-sync-results" aria-live="polite" hidden></div>
-        </aside>
-        <section class="card investments" aria-labelledby="investment-title">
-          <h2 id="investment-title">Investments</h2>
-          <p id="investment-month"></p>
-          <dl class="investment-totals">
-            <div><dt>Money invested</dt><dd id="invested">€0.00</dd></div>
-            <div><dt>Money returned</dt><dd id="investment-returns">€0.00</dd></div>
-          </dl>
-          <details id="investment-details" hidden>
-            <summary>Investment transactions</summary>
-            <ul id="investment-rows" class="transaction-list"></ul>
-            <button id="show-investment-rows" type="button" class="subtle" hidden>Show more transactions</button>
-          </details>
-        </section>
-      </div>
+      <section class="card investments" aria-labelledby="investment-title">
+        <h2 id="investment-title">Investments</h2>
+        <p id="investment-month"></p>
+        <dl class="investment-totals">
+          <div><dt>Money invested</dt><dd id="invested">€0.00</dd></div>
+          <div><dt>Money returned</dt><dd id="investment-returns">€0.00</dd></div>
+        </dl>
+        <details id="investment-details" hidden>
+          <summary>Investment transactions</summary>
+          <ul id="investment-rows" class="transaction-list"></ul>
+          <button id="show-investment-rows" type="button" class="subtle" hidden>Show more transactions</button>
+        </details>
+      </section>
     </div>
     <section class="card trend-panel" id="trend-panel" aria-labelledby="trend-title">
       <header class="trend-heading">
@@ -149,48 +151,68 @@
   </dialog>
 
   <dialog id="connect-dialog" aria-labelledby="connect-title">
-    <h2 id="connect-title">Connect bank or wallet</h2>
+    <header class="connect-heading">
+      <h2 id="connect-title">Connect bank or wallet</h2>
+      <button type="button" class="subtle icon-close connect-close" aria-label="Close bank connection" data-close="connect-dialog"></button>
+    </header>
     <p>Sync your bank, PayPal, or another supported payment account in Spain through your own Enable Banking application.</p>
-    <section id="bank-setup" hidden>
-      <p>Set up your own free Enable Banking application once.</p>
+    <section id="bank-setup" aria-labelledby="bank-setup-title" hidden>
+      <h3 id="bank-setup-title">First-time setup</h3>
       <ol class="connect-steps">
-        <li>Create a public certificate below. Copy it into a plain-text file named <code>bankexpenses.crt</code>.</li>
-        <li>In <a href="https://enablebanking.com/cp/applications" target="_blank" rel="noopener noreferrer">your Enable Banking Control Panel</a>, register a <strong>Production</strong> application. Choose <strong>Generate outside the browser and import public certificate</strong>, upload the file, and enter the redirect URL below. Select <strong>Account Information (AIS)</strong> only.</li>
-        <li>Choose <strong>Activate by linking accounts</strong> and link your own accounts. Paste the application ID here and select <strong>Save application ID</strong>.</li>
+        <li>
+          <p>Generate your public certificate and save it as a plain-text file named <code>bankexpenses.crt</code>.</p>
+          <button id="prepare-certificate" type="button">Create public certificate</button>
+          <div id="certificate-fields" hidden>
+            <label class="field-label" for="public-certificate">Public certificate</label>
+            <textarea id="public-certificate" rows="4" readonly spellcheck="false"></textarea>
+            <button id="copy-certificate" type="button">Copy certificate</button>
+          </div>
+        </li>
+        <li>
+          <p>In the <a href="https://enablebanking.com/cp/applications" target="_blank" rel="noopener noreferrer">Enable Banking Control Panel</a>, register a <strong>Production</strong> application. Choose <strong>Generate outside the browser and import public certificate</strong>, upload your certificate and select <strong>Account Information (AIS)</strong> only.</p>
+          <label for="callback" class="field-label">Allowed redirect URL</label>
+          <div class="field-row"><input id="callback" readonly><button id="copy-callback" type="button">Copy</button></div>
+          <p>Use your own data-protection email. If Enable Banking asks for privacy and terms links, use the URL below for both.</p>
+          <div class="field-row"><input id="privacy-url" readonly aria-label="Privacy and personal-use URL"><button id="copy-privacy" type="button">Copy</button></div>
+        </li>
+        <li>
+          <p>In Enable Banking, choose <strong>Activate by linking accounts</strong> and link your accounts. Then save the application ID here.</p>
+          <label class="field-label" for="application-id">Enable Banking application ID</label>
+          <div class="field-row"><input id="application-id" maxlength="36" autocomplete="off" spellcheck="false"><button id="save-application" type="button" class="primary">Save application ID</button></div>
+        </li>
       </ol>
-      <button id="prepare-certificate" type="button">Create public certificate</button>
-      <div id="certificate-fields" hidden>
-        <label class="field-label" for="public-certificate">Public certificate</label>
-        <textarea id="public-certificate" rows="4" readonly spellcheck="false"></textarea>
-        <button id="copy-certificate" type="button">Copy certificate</button>
-      </div>
-      <label class="field-label" for="application-id">Enable Banking application ID</label>
-      <div class="field-row"><input id="application-id" maxlength="36" autocomplete="off" spellcheck="false"><button id="save-application" type="button" class="primary">Save application ID</button></div>
     </section>
     <section id="bank-choice" hidden>
       <details class="connection-setup" id="bank-setup-guide">
         <summary>Setup guide</summary>
         <ol class="connect-steps">
-          <li>For each new account, open your application in the <a href="https://enablebanking.com/cp/applications" target="_blank" rel="noopener noreferrer">Enable Banking Control Panel</a> and choose <strong>Link accounts</strong>. Keep any accounts you linked before.</li>
-          <li>Come back here, select your provider, and choose <strong>Open approval</strong>. Approve read-only access.</li>
-          <li>Import each bank or wallet into its own account. New accounts import up to 12 months of available transactions.</li>
+          <li>If your bank or wallet is new, add it using <strong>Link accounts</strong> in your existing <a href="https://enablebanking.com/cp/applications" target="_blank" rel="noopener noreferrer">Enable Banking application</a>. Keep any accounts already linked.</li>
+          <li>Select your provider here and choose <strong>Open approval</strong> to approve read-only access.</li>
+          <li>Assign each bank account or wallet to a separate BankExpenses account. New accounts import up to 12 months of available history.</li>
         </ol>
-        <p>Connect both your bank and PayPal. Select a month and click <strong>Sync now</strong> from either account to refresh both and match PayPal purchases to bank charges. In <strong>Review PayPal matches</strong>, save the name from a verified receipt and select <strong>Use for matching monthly payments</strong> for a subscription. YouTube Premium appears under <strong>Entertainment → Streaming &amp; music</strong>.</p>
-        <p>Other payment accounts in the provider list can sync separately. Automatic matching to bank charges is available for PayPal.</p>
       </details>
       <label class="field-label" for="bank-name">Bank or payment provider</label>
-      <select id="bank-name"><option value="">Choose a bank or payment provider</option></select>
+      <div class="field-row bank-provider-controls">
+        <select id="bank-name"><option value="">Choose a bank or payment provider</option></select>
+        <button id="authorize" type="button" class="primary" disabled>Open approval</button>
+      </div>
     </section>
-    <details id="connection-details" class="connection-setup">
-      <summary>Enable Banking registration details</summary>
-      <label for="callback" class="field-label">Allowed redirect URL</label>
-      <div class="field-row"><input id="callback" readonly><button id="copy-callback" type="button">Copy</button></div>
-      <p>Use your own data-protection email. If the registration form asks for privacy and terms links, use the app’s privacy and personal-use page.</p>
-      <div class="field-row"><input id="privacy-url" readonly aria-label="Privacy and personal-use URL"><button id="copy-privacy" type="button">Copy</button></div>
-    </details>
+    <p id="connect-status" role="status" aria-live="polite"></p>
+    <div id="gmail-history-option" hidden>
+      <div class="gmail-import-controls">
+        <button id="gmail-import-info" type="button" aria-label="How BankExpenses uses Gmail receipts"
+          title="How BankExpenses uses Gmail receipts" popovertarget="gmail-import-help">?</button>
+        <iframe id="gmail-import-frame" title="Gmail receipt import"></iframe>
+      </div>
+      <div id="gmail-import-help" popover>
+        <p>BankExpenses uses Gmail to match and categorize bank and wallet charges. With one read-only approval, it searches up to 12 months of supported PayPal receipts and insurance renewals.</p>
+        <p>Emails, PDFs and the access token stay in your browser. BankExpenses stores the receipt details needed for matching, such as the merchant, amount, date and item or policy type.</p>
+      </div>
+      <p id="gmail-import-status" role="status" aria-live="polite"></p>
+    </div>
     <details id="receipt-setup" class="connection-setup">
-      <summary>Forward purchase receipts</summary>
-      <p>Optional. Set up a filter in your email account to forward purchase receipts to your private BankExpenses address. Resend stores forwarded emails in the United States for 30 days on its free plan. BankExpenses uses the purchase fields to identify synced charges.</p>
+      <summary>Forward purchase receipts <span>(optional)</span></summary>
+      <p>Set up an email filter to forward purchase confirmations to your private BankExpenses address. Resend stores forwarded emails in the United States for 30 days on its free plan. BankExpenses uses receipt details to match synced charges.</p>
       <p id="receipt-status" role="status" aria-live="polite"></p>
       <button id="receipt-enable" type="button" hidden>Create receipt address</button>
       <div id="receipt-fields" hidden>
@@ -205,13 +227,7 @@
         <button id="receipt-check" type="button">Check receipts</button>
         <button id="receipt-disable" type="button">Disable receipt address</button>
       </div>
-      <p id="gmail-history-option" hidden><a id="gmail-history-link" href="/gmail-connect.html">Connect Gmail for older PayPal receipts</a></p>
     </details>
-    <p id="connect-status" role="status" aria-live="polite"></p>
-    <div class="dialog-actions">
-      <button data-close="connect-dialog">Close</button>
-      <button id="authorize" class="primary" disabled>Open approval</button>
-    </div>
   </dialog>
 
   <dialog id="bank-assignment-dialog" aria-labelledby="bank-assignment-title">

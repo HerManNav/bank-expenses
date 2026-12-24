@@ -4,6 +4,16 @@ import { gmailScope, importGmailHistory } from './gmail-history.js';
 const approve = document.getElementById('gmail-authorize');
 const skip = document.getElementById('gmail-skip');
 const status = document.getElementById('gmail-status');
+const root = document.documentElement;
+const embedded = window.parent !== window && root.dataset.gmailEmbedded === 'true';
+root.dataset.gmailEmbedded = String(embedded);
+if (embedded) {
+  const content = approve.closest('main');
+  new ResizeObserver(() => {
+    const height = Math.ceil(content.getBoundingClientRect().height);
+    window.parent.postMessage({type: 'bankexpenses:gmail-import', height}, location.origin);
+  }).observe(content);
+}
 const input = new URLSearchParams(location.search);
 const resume = new URL('/', location.origin);
 const id = input.get('workspace');
@@ -13,6 +23,7 @@ if (month && /^\d{4}-(0[1-9]|1[0-2])$/.test(month)) resume.searchParams.set('mon
 resume.searchParams.set('gmailSync', '1');
 
 function message(value, error = false) {
+  if (embedded) window.parent.postMessage({type: 'bankexpenses:gmail-import', message: value, error}, location.origin);
   status.textContent = value;
   status.classList.toggle('error', error);
 }
@@ -33,9 +44,9 @@ function loadGoogle() {
     script.addEventListener('load', () => {
       const client = window.google?.accounts?.oauth2;
       if (client) resolve(client);
-      else reject(new Error('Google could not load. You can still sync PayPal.'));
+      else reject(new Error('Google could not load. You can still sync your accounts.'));
     }, {once: true});
-    script.addEventListener('error', () => reject(new Error('Google could not load. You can still sync PayPal.')), {once: true});
+    script.addEventListener('error', () => reject(new Error('Google could not load. You can still sync your accounts.')), {once: true});
     document.head.append(script);
   });
 }
@@ -67,27 +78,27 @@ approve.addEventListener('click', () => {
 });
 
 try {
-  const {clientId, state} = await historyRequest();
+  const {clientId} = await historyRequest();
   canSave = Boolean(clientId);
-  if (!clientId) { message('Gmail connections are unavailable. You can still sync PayPal.'); }
-  else if (state?.status === 'complete') location.replace(resume.href);
+  if (!clientId) { message('Gmail connections are unavailable. You can still sync your accounts.'); }
   else {
     oauth = await loadGoogle();
     tokenClient = oauth.initTokenClient({client_id: clientId, scope: gmailScope, include_granted_scopes: false,
       error_callback: () => retry('Google did not finish the approval. Try again or sync without Gmail.'),
       callback: async grant => {
         if (grant.error || !grant.access_token || !oauth.hasGrantedAllScopes(grant, gmailScope)) {
-          retry('Gmail access was declined. You can still sync PayPal.');
+          retry('Gmail access was declined. You can still sync your accounts.');
           return;
         }
-        message('Finding PayPal receipts in Gmail…');
+        message('Finding supported receipts in Gmail…');
         try {
           const result = await importGmailHistory(grant.access_token, decodeWords, receipts => historyRequest({action: 'save', receipts}));
           await historyRequest({action: 'complete', ...result});
-          location.replace(resume.href);
+          if (embedded) window.parent.postMessage({type: 'bankexpenses:gmail-import', complete: true}, location.origin);
+          else location.replace(resume.href);
         } catch (error) { retry(error.message); }
       }});
-    message('Choose the Google account that receives your PayPal receipts.');
+    message(embedded ? '' : 'Choose the Gmail account that receives your receipts.');
     approve.disabled = false;
   }
 } catch (error) { retry(error.message); }

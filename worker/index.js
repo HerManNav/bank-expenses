@@ -13,7 +13,7 @@ import { reportRows, reviewCategory, reviewTransfer } from './transfers.js';
 import { checkTransferConcepts, importTransferConcepts } from './transfer-concepts.js';
 import { attachPaypalPurchases, paypalBreakdown, paypalMonthlyRules, paypalWalletReceipts, reviewPaypal } from './paypal.js';
 import { finishGmailHistory, gmailClientId, gmailHistoryStatus, importPurchaseReceipts, readPurchaseReceipts, receiptInbox, receiveResendEmail, setReceiptInbox } from './receipt-inbox.js';
-import { matchEmailReceipts } from './receipt-matches.js';
+import { matchEmailReceipts, matchInsuranceReceipts } from './receipt-matches.js';
 import { assets } from './assets.generated.js';
 
 const security = {
@@ -31,6 +31,12 @@ const gmailPageHeaders = {
     .replace("style-src 'self'", "style-src 'self' https://accounts.google.com/gsi/style")
     .replace("connect-src 'self'", "connect-src 'self' https://accounts.google.com/gsi/ https://gmail.googleapis.com") +
     '; frame-src https://accounts.google.com/gsi/',
+};
+const gmailFrameHeaders = {...gmailPageHeaders,
+  'content-security-policy': gmailPageHeaders['content-security-policy'].replace("frame-ancestors 'none'", "frame-ancestors 'self'")};
+const dashboardFrameHeaders = {
+  'content-security-policy': `${security['content-security-policy']}; frame-src 'self'`,
+  'cross-origin-opener-policy': 'same-origin-allow-popups',
 };
 
 function page(asset, method, content = asset[1], headers = {}) {
@@ -118,10 +124,9 @@ async function api(request, env, url, userId) {
   }
   if (url.pathname === '/api/gmail-history') {
     const configured = gmailClientId(env, primary.owner);
-    const connectedPaypal = configured && (await assignmentWorkspaces(env, primary, userId))
-      .find(slot => slot.connection?.uid && isPaypalBank(slot.connection.bank));
-    if (!connectedPaypal) return method === 'GET' ? json({clientId: null, state: null}) : text('Access required.', 403);
-    if (method === 'GET') return json({...await gmailHistoryStatus(env, primary), workspace: connectedPaypal.id});
+    const connectedAccount = configured && (await assignmentWorkspaces(env, primary, userId)).find(slot => slot.connection?.uid);
+    if (!connectedAccount) return method === 'GET' ? json({clientId: null, state: null}) : text('Access required.', 403);
+    if (method === 'GET') return json({...await gmailHistoryStatus(env, primary), workspace: connectedAccount.id});
     const input = await limitedJson(request, 256_000);
     if (input?.action === 'save') return json(await importPurchaseReceipts(env, primary, input.receipts));
     return json(await finishGmailHistory(primary, input));
@@ -174,9 +179,12 @@ async function api(request, env, url, userId) {
     const [rules, receipts] = await Promise.all([paypalWallet ? store.read(paypalMonthlyRules, []) : [], readPurchaseReceipts(primary, month)]);
     const walletFallback = paypalWallet && receipts.some(receipt => receipt.source === 'PayPal') &&
       (await assignmentWorkspaces(env, primary, userId)).filter(slot => isPaypalBank(slot.connection?.bank)).length === 1;
-    const rows = await reportRows(store, month, stored.payload, async entries => {
+    const rows = await reportRows(store, month, stored.payload, async (entries, decisions) => {
       const emailMatches = matchEmailReceipts(entries, receipts, walletFallback);
       if (paypalWallet) return new Map([...paypalWalletReceipts(entries, rules, emailMatches)].map(([id, paypal]) => [id, {paypal}]));
+      for (const [id, insurance] of await matchInsuranceReceipts(env, primary, userId, store, month, entries, receipts, decisions)) {
+        if (!emailMatches.has(id)) emailMatches.set(id, insurance);
+      }
       const evidence = new Map([...emailMatches].map(([id, {source, merchant, description}]) => [id, {receipt: {source, merchant, description}}]));
       const {matches} = await bizumMatches(store, month, entries);
       for (const [id, {matched, automatic, candidates}] of matches) {
@@ -260,8 +268,7 @@ async function api(request, env, url, userId) {
     if (!current?.connection?.uid) return json({targets: []});
     const currentIsWallet = isPaypalBank(current.connection.bank);
     const related = accounts.filter(account => account.connection?.uid && isPaypalBank(account.connection.bank) !== currentIsWallet);
-    const gmail = currentIsWallet || related.some(account => isPaypalBank(account.connection.bank))
-      ? await gmailHistoryStatus(env, primary) : null;
+    const gmail = await gmailHistoryStatus(env, primary);
     return json({targets: [current, ...related].map(({id, name, history, connection}) => ({
       id, name, bank: connection.bank ?? 'ING', extendedHistory: !history && connection.extendedHistory === true,
     })), ...(gmail?.clientId ? {gmailHistory: gmail.state ?? {status: 'available'}} : {})});
@@ -368,6 +375,7 @@ export default {
         } catch { return jump('/'); }
       }
       const asset = assets.get(path);
+      const dashboardHeaders = path === '/' && gmailClientId(env, userId === 'owner') ? dashboardFrameHeaders : {};
       if (path === '/' && userId === 'owner') {
         const mode = await googleMode(env);
         const outcome = url.searchParams.get('google');
@@ -379,10 +387,15 @@ export default {
           content = content.replace('id="google-link-failed" hidden', 'id="google-link-failed"')
             .replace('Try again in your regular browser.', googleLinkFailure(url.searchParams.get('issue')));
         // The native linking form needs its Origin header for the same-origin check.
-        return page(asset, method, content, mode === 'link' ? {'referrer-policy': 'same-origin'} : undefined);
+        return page(asset, method, content, mode === 'link' ? {...dashboardHeaders, 'referrer-policy': 'same-origin'} : dashboardHeaders);
       }
-      if (path === '/gmail-connect.html') return gmailClientId(env, userId === 'owner')
-        ? page(asset, method, asset[1], gmailPageHeaders) : text('Not found.', 404);
+      if (path === '/gmail-connect.html') {
+        if (!gmailClientId(env, userId === 'owner')) return text('Not found.', 404);
+        const embedded = url.searchParams.get('embedded') === '1';
+        const content = embedded ? asset[1].replace('data-gmail-embedded="false"', 'data-gmail-embedded="true"') : asset[1];
+        return page(asset, method, content, embedded ? gmailFrameHeaders : gmailPageHeaders);
+      }
+      if (path === '/') return page(asset, method, asset[1], dashboardHeaders);
       return asset && !['/signin.html', '/google-link.html'].includes(path) ? page(asset, method) : text('Not found.', 404);
     } catch (error) {
       if (url.pathname === '/auth/callback' || url.pathname.startsWith('/auth/bank/')) return jump('/?approval=retry');

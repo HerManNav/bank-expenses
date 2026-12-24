@@ -42,7 +42,7 @@ function euros(value) {
   return Number.isSafeInteger(cents) && cents > 0 && cents <= 99_999_999_999 ? cents : null;
 }
 
-function paymentTotal(value) {
+export function paymentTotal(value) {
   if (typeof value !== 'string' || value.length > 80 || !/(?:EUR|€)/i.test(value)) return null;
   const amount = /^(?:(?:EUR|€)\s*){0,2}([\d.,\s]+?)(?:\s*(?:EUR|€)){0,2}$/i.exec(value.trim());
   return amount ? euros(amount[1]) : null;
@@ -63,7 +63,7 @@ function htmlText(html) {
     .replace(/<\/?(?:br|p|div|li|tr|th|td|h[1-6])\b[^>]*>/gi, '\n').replace(/<[^>]*>/g, ''));
 }
 
-function emailText(mail) {
+export function emailText(mail) {
   return typeof mail.text === 'string' && mail.text.trim() ? mail.text : htmlText(typeof mail.html === 'string' ? mail.html : '');
 }
 
@@ -75,7 +75,7 @@ function field(lines, labels) {
   }
 }
 
-function mailbox(value) {
+export function mailbox(value) {
   if (typeof value !== 'string' || value.length > 512) return '';
   return (/<([^<>]+)>\s*$/.exec(value)?.[1] ?? value).trim().toLowerCase();
 }
@@ -133,28 +133,36 @@ function paypalItem(mail, lines) {
   return paypalTableItem(html) || compactPaypalItem(lines) || (html ? compactPaypalItem(mailLines(htmlText(html))) : '');
 }
 
-function documentDate(value, receivedAt, now) {
+export function documentDate(value, receivedAt, now) {
   const date = Date.parse(value ?? receivedAt);
   if (!Number.isFinite(date) || date > now + dayMs || date < now - 400 * dayMs) return '';
   return new Date(date).toISOString().slice(0, 10);
 }
 
-function purchaseDate(value, messageDate) {
-  if (!value || !messageDate) return undefined;
+export function receiptCalendarDate(value) {
+  if (!value) return undefined;
   let date = /^\d{4}-\d{2}-\d{2}(?=$|T|\s)/.exec(value)?.[0];
   if (!date) {
-    const text = normalized(value).replace(/\b(?:de|del)\s+/g, '');
+    const numeric = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4})(?=$|\s)/.exec(value);
+    const text = normalized(value).replace(/\b(?:de|del|d)\s+/g, '');
     const parts = /^(?<day>\d{1,2}) (?<month>[a-z]+) (?<year>\d{4})(?: |$)/.exec(text) ??
       /^(?<month>[a-z]+) (?<day>\d{1,2}) (?<year>\d{4})(?: |$)/.exec(text);
-    if (!parts) return undefined;
-    const {day, month, year} = parts.groups;
-    const number = receiptMonths.get(month);
-    if (!number) return undefined;
-    date = `${year}-${String(number).padStart(2, '0')}-${day.padStart(2, '0')}`;
+    if (numeric) {
+      const [, day, month, year] = numeric;
+      date = `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
+    } else if (parts && receiptMonths.has(parts.groups.month)) {
+      const {day, month, year} = parts.groups;
+      date = `${year}-${String(receiptMonths.get(month)).padStart(2, '0')}-${day.padStart(2, '0')}`;
+    }
   }
   const parsed = Date.parse(date);
-  const delay = Date.parse(messageDate) - parsed;
-  return delay >= -dayMs && delay <= 14 * dayMs && new Date(parsed).toISOString().slice(0, 10) === date ? date : undefined;
+  return Number.isFinite(parsed) && new Date(parsed).toISOString().slice(0, 10) === date ? date : undefined;
+}
+
+function purchaseDate(value, messageDate) {
+  const date = receiptCalendarDate(value);
+  const delay = Date.parse(messageDate) - Date.parse(date);
+  return delay >= -dayMs && delay <= 14 * dayMs ? date : undefined;
 }
 
 function paypalReceipt(mail, now) {

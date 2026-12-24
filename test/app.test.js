@@ -322,8 +322,21 @@ test('Resend receipt webhook keeps aliases private and updates existing bank and
   assert.deepEqual((await (await request('/api/sync-targets')).json()).gmailHistory, {status: 'available'});
   assert.equal((await request('/gmail-connect.html', undefined, null)).status, 403);
   assert.equal((await request('/gmail-connect.html', undefined, guestSession)).status, 404);
-  assert.doesNotMatch((await request('/')).headers.get('content-security-policy'), /google/);
-  assert.match((await request('/gmail-connect.html')).headers.get('content-security-policy'), /https:\/\/gmail\.googleapis\.com/);
+  const dashboard = await request('/');
+  assert.doesNotMatch(dashboard.headers.get('content-security-policy'), /google/);
+  assert.match(dashboard.headers.get('content-security-policy'), /frame-src 'self'/);
+  const connectionMenu = await dashboard.text();
+  assert.match(connectionMenu, /id="gmail-import-info"[^>]*popovertarget="gmail-import-help"/);
+  assert.match(connectionMenu, /id="gmail-import-help" popover>\s*<p>BankExpenses uses Gmail to match and categorize bank and wallet charges\./);
+  const gmailPage = await request('/gmail-connect.html');
+  assert.match(gmailPage.headers.get('content-security-policy'), /https:\/\/gmail\.googleapis\.com/);
+  assert.match(gmailPage.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+  const embeddedGmail = await request('/gmail-connect.html?embedded=1');
+  assert.match(embeddedGmail.headers.get('content-security-policy'), /frame-ancestors 'self'/);
+  const embeddedContent = await embeddedGmail.text();
+  assert.match(embeddedContent, /data-gmail-embedded="true"/);
+  assert.match(embeddedContent, /id="gmail-authorize"[^>]*>Import receipts from Gmail<\/button>/);
+  assert.equal((await request('/gmail-connect.html?embedded=1', undefined, guestSession)).status, 404);
   assert.equal((await (await request(gmailUrl)).json()).clientId, env.GMAIL_OAUTH_TEST_CLIENT_ID);
   assert.deepEqual(await (await request(gmailUrl, {action: 'skip'})).json(), {status: 'skipped'});
   assert.deepEqual((await (await request('/api/sync-targets')).json()).gmailHistory, {status: 'skipped'});
@@ -334,7 +347,7 @@ test('Resend receipt webhook keeps aliases private and updates existing bank and
   assert.equal((await oldReport()).needsReview.length, 2);
   assert.deepEqual(await (await request(gmailUrl, {action: 'save', receipts: [item]})).json(), {imported: 1});
   assert.deepEqual(await (await request(gmailUrl, {action: 'save', receipts: [item]})).json(), {imported: 0});
-  const state = {...previous, version: 2};
+  const state = {...previous, version: 3};
   assert.deepEqual(await (await request(gmailUrl, {action: 'complete', matched: 1, oversized: 0})).json(), state);
   assert.deepEqual(await (await request(gmailUrl, {action: 'skip'})).json(), state);
   assert.deepEqual((await (await request('/api/sync-targets')).json()).gmailHistory, state);
@@ -363,6 +376,61 @@ test('Resend receipt webhook keeps aliases private and updates existing bank and
   assert.equal((await oldReport('/api', guestSession)).transactions[0].category, 'Cloud storage');
   assert.equal((await oldReport()).transactions[0].category, 'Streaming & music');
   assert.equal((await (await request(gmailUrl)).json()).state.matched, 1);
+});
+
+test('a bank-only account imports insurance receipts, preserves review decisions and rejects other-account ambiguities', async () => {
+  const {env, DB} = fixture();
+  env.GMAIL_OAUTH_CLIENT_ID = '1234567890-production.apps.googleusercontent.com';
+  const day = new Date(Date.now() - 3 * 86_400_000).toISOString().slice(0, 10);
+  const month = day.slice(0, 7);
+  const bankEntry = ['debit-a', [day, -18647, '', 'Pago en LINEA DIRECTA ASEGURADORAMADRID ES']];
+  const manualEntry = ['debit-b', [day, -8232, 'MAPFRE', '', {category: 'Rent'}]];
+  const guest = crypto.randomUUID();
+  const secondary = crypto.randomUUID();
+  const revision = new Date().toISOString();
+  await DB.prepare('INSERT INTO guest_auth VALUES (?, ?, ?, 0)').bind(guest, token(), 'synthetic').run();
+  await DB.prepare('INSERT INTO guest_sync_state (id, last_sync) VALUES (?, ?)').bind(guest, revision).run();
+  await DB.prepare('UPDATE sync_state SET last_sync = ? WHERE id = 1').bind(revision).run();
+  await DB.prepare('INSERT INTO account_workspaces (id, user_id, name) VALUES (?, ?, ?)').bind(secondary, guest, 'Other bank').run();
+  const cookies = new Map();
+  for (const [user, prefix] of [['owner', ''], [guest, `guest:${guest}:`]]) {
+    const cookie = token();
+    cookies.set(user, cookie);
+    await DB.prepare('INSERT INTO auth_sessions (token_hash, challenge, expires, user_id) VALUES (?, ?, ?, ?)')
+      .bind(hash(cookie).toString('hex'), token(), Date.now() + 60_000, user).run();
+    const key = await vaultKey(env, user);
+    await writeVault(DB, key, `${prefix}connection`, {bank: 'ING', uid: crypto.randomUUID()});
+    await DB.prepare('INSERT INTO months (month, payload) VALUES (?, ?)').bind(`${prefix}${month}`,
+      await seal(key, `month:${prefix}${month}`, [bankEntry, manualEntry])).run();
+  }
+  const request = (path, body, user = guest) => Worker.fetch(new Request(origin + path, {
+    method: body === undefined ? 'GET' : 'POST', headers: {cookie: `${sessionName}=${cookies.get(user)}`, origin},
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }), env);
+  const monthly = async (user, account = '/api') => summarize(await (await request(`${account}/month?month=${month}`, undefined, user)).json());
+  const receipt = {source: 'Insurance', merchant: 'Línea Directa', reference: `INS-${'a'.repeat(64)}`, item: 'Vehicle insurance',
+    cents: 18_647, date: day, estimatedDate: false};
+  const house = {...receipt, merchant: 'MAPFRE', reference: `INS-${'b'.repeat(64)}`, item: 'Home insurance', cents: 8232};
+  assert.equal((await request('/api/gmail-history', undefined)).status, 200);
+  assert.deepEqual((await (await request('/api/sync-targets')).json()).gmailHistory, {status: 'available'});
+  const upload = (receipts) => request('/api/gmail-history', {action: 'save', receipts});
+  assert.equal((await upload([{...receipt, item: 'Rent'}, house])).status, 400);
+  assert.deepEqual(await (await upload([{...receipt, body: 'raw body', policyNumber: 'private'}, house])).json(), {imported: 2});
+  assert.deepEqual(await (await upload([receipt, house])).json(), {imported: 0});
+  const receipts = await readVault(DB, await vaultKey(env, guest), `guest:${guest}:purchase-receipts:${month}`);
+  assert.deepEqual(receipts, [{...receipt, imported: true}, {...house, imported: true}]);
+  const reported = await monthly(guest);
+  assert.deepEqual(reported.transactions.map(row => row.category), ['Vehicle insurance', 'Rent']);
+  assert.equal(reported.categorizedTotal, 26_879);
+  assert.equal(reported.transactions[0].description, bankEntry[1][3]);
+  assert.deepEqual((await monthly('owner')).transactions.map(row => row.category), ['Insurance', 'Rent']);
+
+  const otherScope = `workspace:${secondary}`;
+  const secondaryKey = await vaultKey(env, otherScope);
+  await DB.prepare('INSERT INTO months (month, payload) VALUES (?, ?)').bind(`${otherScope}:${month}`,
+    await seal(secondaryKey, `month:${otherScope}:${month}`, [bankEntry])).run();
+  assert.equal((await monthly(guest)).transactions[0].category, 'Insurance');
+  assert.equal((await monthly(guest, `/api/workspace/${secondary}`)).transactions[0].category, 'Insurance');
 });
 
 test('PayPal categorization uses known merchants and keeps evidence across sources', () => {
@@ -1037,6 +1105,28 @@ test('public passkey signup and existing invitations keep bank credentials and d
   assert.equal(aliceState.bankReady, false);
   assert.equal((await status(ownerCookie)).owner, true);
   assert.equal((await status(bob.cookie)).bankReady, false);
+  const guestDashboard = await (await get('/', alice.cookie)).text();
+  const dashboardHeader = guestDashboard.match(/<header class="top">[\s\S]*?<\/header>/)?.[0];
+  assert.ok(dashboardHeader);
+  assert.match(dashboardHeader, /id="export-options"[^>]*popovertarget="export-menu"/);
+  assert.match(dashboardHeader, /id="export-menu" popover><button id="download"[\s\S]*?class="session-actions">\s*<button id="open-connect"[^>]*>Connect bank or wallet<\/button>\s*<button id="sign-out"/);
+  assert.match(guestDashboard, /class="workspace-picker">\s*<div class="workspace-controls">[\s\S]*?id="active-workspace"[\s\S]*?<\/div>\s*<button id="sync"/);
+  assert.match(guestDashboard, /<section id="spending-panel"[\s\S]*<section[^>]*id="trend-panel"/);
+  assert.doesNotMatch(guestDashboard, /Excel workbook|Monthly Summary and Transactions/);
+  const connectMenu = guestDashboard.match(/<dialog id="connect-dialog"[\s\S]*?<\/dialog>/)?.[0];
+  assert.ok(connectMenu);
+  const firstTimeSetup = connectMenu.match(/<section id="bank-setup"[^>]* hidden>[\s\S]*?<\/section>/)?.[0];
+  assert.ok(firstTimeSetup);
+  const normalMenu = connectMenu.replace(firstTimeSetup, '');
+  for (const id of ['callback', 'copy-callback', 'privacy-url', 'copy-privacy']) {
+    assert.ok(firstTimeSetup.includes(`id="${id}"`));
+    assert.ok(!normalMenu.includes(`id="${id}"`));
+  }
+  assert.match(normalMenu, /<header class="connect-heading">[\s\S]*aria-label="Close bank connection" data-close="connect-dialog"><\/button>\s*<\/header>/);
+  assert.match(normalMenu, /class="field-row bank-provider-controls">\s*<select id="bank-name"[\s\S]*?<\/select>\s*<button id="authorize"/);
+  assert.match(normalMenu, /id="authorize"[\s\S]*class="gmail-import-controls">\s*<button id="gmail-import-info"[^>]*>\?<\/button>\s*<iframe id="gmail-import-frame"/);
+  assert.match(normalMenu, /id="authorize"[\s\S]*id="receipt-setup"[\s\S]*<summary>Forward purchase receipts <span>\(optional\)<\/span><\/summary>/);
+  assert.doesNotMatch(normalMenu, /YouTube Premium|>Close<\/button>/);
   const aliceCallback = new URL((await status(alice.cookie)).callback).pathname;
   assert.equal((await get(aliceCallback, bob.cookie)).status, 403);
   assert.equal((await get(aliceCallback, ownerCookie)).status, 403);
@@ -1100,6 +1190,7 @@ test('public passkey signup and existing invitations keep bank credentials and d
     assert.equal((await post('/api/bank-application', {applicationId: id}, session)).status, 400);
     app.services = ['AIS'];
     assert.equal((await post('/api/bank-application', {applicationId: id}, session)).status, 200);
+    assert.equal((await status(session)).bankReady, true);
     const choices = await get('/api/banks', session);
     assert.deepEqual((await choices.json()).banks, [...banks].sort((a, b) => a.localeCompare(b, 'es')));
     assert.equal((await post('/api/connect', {bank: 'French bank'}, session)).status, 400);
@@ -1758,7 +1849,7 @@ test('spending catalog recognizes Catalan descriptions across the original spend
     ['Fons d’inversió', 'Brokerage & funds'],
     ['Aportació al pla de pensions', 'Pensions'],
     ['Compra de criptomonedes', 'Crypto investments'],
-    ['Rebut de l’assegurança de la llar', 'Insurance'],
+    ['Rebut de l’assegurança de la llar', 'Home insurance'],
   ];
   const result = summarize(examples.map(([label]) => ['2026-11-18', -100, '', label]));
   for (const [index, [label, expected]] of examples.entries()) assert.equal(result.transactions[index].category, expected, label);
@@ -1908,10 +1999,10 @@ test('statement variants recognize the requested merchants, food services, suppl
     ['PHOSH FOOD', 'Meal subscriptions'], ['COMEDIDA', 'Meal subscriptions'], ['MENUDIET', 'Takeaway & delivery'],
     ['NO COCINO MÁS', 'Takeaway & delivery'],
     ['TEMPUS FUGIT STA. COLOMA ES', 'Bars & cafés'],
-    ['RECIBO LINEADIRECTA 28591', 'Insurance'], ['MAPFRE VIDA', 'Insurance'],
-    ['SEGURO HOGAR', 'Insurance'], ['RECIBO D.K.V. SALUD', 'Insurance'], ['BARKIBU', 'Insurance'],
-    ['ARAG DEFENSA JURIDICA', 'Insurance'], ['EUROP ASSISTANCE SEGURO DE VIAJE', 'Insurance'],
-    ['RECIBO ZURICH ES 32981', 'Insurance'], ['SANITAS', 'Insurance'], ['OCASO', 'Insurance'],
+    ['RECIBO LINEADIRECTA 28591', 'Insurance'], ['MAPFRE VIDA', 'Life insurance'],
+    ['SEGURO HOGAR', 'Home insurance'], ['RECIBO D.K.V. SALUD', 'Health & dental insurance'], ['BARKIBU', 'Pet insurance'],
+    ['ARAG DEFENSA JURIDICA', 'Legal protection insurance'], ['EUROP ASSISTANCE SEGURO DE VIAJE', 'Travel insurance'],
+    ['RECIBO ZURICH ES 32981', 'Insurance'], ['SANITAS', 'Health & dental insurance'], ['OCASO', 'Insurance'],
     ['BAR ZURICH BCN', 'Bars & cafés'],
   ];
   const {transactions} = summarize(examples.map(([label]) => ['2026-12-01', -100, '', label]));

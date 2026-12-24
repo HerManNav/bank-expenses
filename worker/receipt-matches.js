@@ -1,5 +1,8 @@
-import { genericGoogleMerchant, normalized, transferLabel } from '../public/transaction-text.js';
+import { genericGoogleMerchant, isPaypalCharge, normalized, transferCandidate, transferLabel, transferStatus } from '../public/transaction-text.js';
 import { receiptReference } from '../public/receipt-content.js';
+import { insuranceChargeInWindow, statementInsuranceIssuer } from '../public/insurance-receipt.js';
+import { listWorkspaces, workspace } from './workspace.js';
+import { vaultKey } from './vault.js';
 
 const labeledReference = /\b(?:payment reference|transaction id|reference(?: id)?|order (?:number|id)|id\.? (?:de |del )(?:pedido|comanda)|id\.? de (?:la )?transacci[oó]n?|n[uú]mero de (?:pedido|comanda))\s*[:#]?\s*([a-z0-9][a-z0-9./_-]{7,79})(?![a-z0-9./_-])/giu;
 const labeledInvoice = /\b(?:invoice (?:number|id)|(?:n[uú]mero|id)(?: de(?: la)?)? factura)\s*[:#]?\s*([a-z0-9][a-z0-9./_-]{7,79})(?![a-z0-9./_-])/giu;
@@ -31,7 +34,7 @@ export function matchEmailReceipts(entries, receipts, paypalWallet = false) {
   if (!receipts.length) return new Map();
   const eligible = [...entries].filter(([, [, cents, party, description, flags]]) =>
     cents < 0 && !flags?.internal && !transferLabel(party, description));
-  const byAmount = Map.groupBy(receipts, receipt => receipt.cents);
+  const byAmount = Map.groupBy(receipts.filter(receipt => receipt.source !== 'Insurance'), receipt => receipt.cents);
   const candidates = [];
   for (const [id, record] of eligible) {
     const [date, cents, party, description, flags] = record;
@@ -72,4 +75,46 @@ export function matchEmailReceipts(entries, receipts, paypalWallet = false) {
     for (const {id, receipt} of choices) { reserved.add(receipt.reference); reservedEntries.add(id); }
   }
   return matches;
+}
+
+export function insuranceReceiptCandidates(entries, byAmount, decisions = {}) {
+  const matches = [];
+  for (const [id, [date, cents, party, description, flags]] of entries) {
+    const receipts = byAmount.get(-cents);
+    if (!receipts || flags?.transfer || isPaypalCharge(party, description) || transferCandidate(`${party} ${description}`) ||
+        transferStatus(party, description, {...flags, decision: decisions[id]}).internal) continue;
+    const issuer = statementInsuranceIssuer(party, description);
+    if (!issuer) continue;
+    for (const receipt of receipts) if (receipt.merchant === issuer && insuranceChargeInWindow(date, receipt)) matches.push({id, receipt});
+  }
+  return matches;
+}
+
+function adjacentMonth(month, offset) {
+  const date = new Date(`${month}-01T00:00:00Z`);
+  date.setUTCMonth(date.getUTCMonth() + offset);
+  return date.toISOString().slice(0, 7);
+}
+
+export async function matchInsuranceReceipts(env, primary, userId, store, month, entries, receipts, decisions) {
+  const byAmount = Map.groupBy(receipts.filter(receipt => receipt.source === 'Insurance'), receipt => receipt.cents);
+  const matches = byAmount.size ? insuranceReceiptCandidates(entries, byAmount, decisions) : [];
+  if (!matches.length) return new Map();
+  const byEntry = Map.groupBy(matches, match => match.id);
+  const byReference = Map.groupBy(matches, match => match.receipt.reference);
+  const unique = matches.filter(({id, receipt}) => byEntry.get(id).length === 1 && byReference.get(receipt.reference).length === 1);
+  if (!unique.length) return new Map();
+  // Only months with a candidate trigger the extra reads. Include adjacent months and the user's other accounts.
+  const neighbors = Map.groupBy(unique.map(({receipt}) => receipt), receipt => receipt.cents);
+  const from = adjacentMonth(month, -1), to = adjacentMonth(month, 1);
+  const accounts = await listWorkspaces(env.DB, userId);
+  const conflicts = new Set((await Promise.all(accounts.map(async ({id}) => {
+    const scope = `workspace:${id}`;
+    const target = id === store.accountId ? store : id ? workspace(env.DB, await vaultKey(env, scope), scope) : primary;
+    const archive = await target.readRange(from, to);
+    if (target === store) archive.delete(month);
+    return [...archive.values()].flatMap(rows => insuranceReceiptCandidates(rows, neighbors).map(match => match.receipt.reference));
+  }))).flat());
+  return new Map(unique.filter(({receipt}) => !conflicts.has(receipt.reference)).map(({id, receipt}) =>
+    [id, {source: receipt.source, merchant: receipt.merchant, description: receipt.item}]));
 }

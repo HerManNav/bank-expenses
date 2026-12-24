@@ -1,0 +1,3 @@
+/pdfjs/*
+  Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'none'
+  X-Content-Type-Options: nosniff

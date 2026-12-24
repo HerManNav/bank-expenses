@@ -1,4 +1,6 @@
-import { parseReceiptMail } from './receipt-content.js';
+import { mailbox, parseReceiptMail } from './receipt-content.js';
+import { insuranceIssuer, insuranceMailReceipt, insuranceReceiptDomains, insuranceReceiptSubjects,
+  isInsuranceReceiptSubject, maxInsurancePdfBytes } from './insurance-receipt.js';
 
 export const gmailScope = 'https://www.googleapis.com/auth/gmail.readonly';
 const messageEndpoint = 'https://gmail.googleapis.com/gmail/v1/users/me/messages';
@@ -18,28 +20,53 @@ function bodyText(part) {
   try { return new TextDecoder(charset).decode(bytes); } catch { return new TextDecoder().decode(bytes); }
 }
 
-function purchaseFromMessage(message, decodeWords, now) {
+async function purchaseFromMessage(message, id, decodeWords, now, fetchAttachment, readPdf) {
   const root = message.payload;
   const from = decodeWords(header(root, 'from'));
-  const sender = (/<([^<>]+)>\s*$/.exec(from)?.[1] ?? from).trim().toLowerCase();
-  if (!supportedSenders.includes(sender)) return null;
+  const sender = mailbox(from);
+  const senderDomain = sender.split('@')[1] ?? '';
+  const issuer = insuranceIssuer(senderDomain);
+  const subject = decodeWords(header(root, 'subject'));
+  if (!supportedSenders.includes(sender) && (!issuer || !isInsuranceReceiptSubject(subject))) return null;
   const authentication = header(root, 'authentication-results');
   const verifiedDomain = /^mx\.google\.com;/i.test(authentication) &&
     /\bdmarc=pass\b[^;]{0,256}\bheader\.from=([a-z0-9.-]+)/i.exec(authentication)?.[1]?.toLowerCase();
-  const senderDomain = sender.split('@')[1];
   const authenticated = verifiedDomain && (senderDomain === verifiedDomain || senderDomain.endsWith(`.${verifiedDomain}`));
+  if (issuer && !authenticated) return null;
   const bodies = {text: '', html: ''};
+  const pdfs = [];
   const addParts = (part, depth) => {
-    if (!part || depth > 12 || part.filename || /attachment/i.test(header(part, 'content-disposition'))) return;
+    if (!part || depth > 12) return;
+    if (issuer && (part.mimeType === 'application/pdf' ||
+        part.mimeType === 'application/octet-stream' && /\.pdf$/i.test(part.filename ?? ''))) {
+      pdfs.push(part.body);
+      return;
+    }
+    if (part.filename || /attachment/i.test(header(part, 'content-disposition'))) return;
     const field = {'text/plain': 'text', 'text/html': 'html'}[part.mimeType];
     if (field && !bodies[field]) bodies[field] = bodyText(part);
     for (const child of part.parts ?? []) addParts(child, depth + 1);
   };
   addParts(root, 0);
   const timestamp = Number(message.internalDate);
-  const receipt = parseReceiptMail({from, subject: decodeWords(header(root, 'subject')),
+  const mail = {from, subject,
     date: header(root, 'date') || undefined, receivedAt: timestamp > 0 && timestamp <= now + 86_400_000 ? new Date(timestamp).toISOString() : undefined,
-    ...bodies}, now);
+    ...bodies};
+  if (issuer) {
+    if (pdfs.length > 3) return null;
+    const documents = [];
+    for (const body of pdfs) {
+      if (!Number.isSafeInteger(body?.size) || body.size < 1 || body.size > maxInsurancePdfBytes) return null;
+      const data = body.data ?? (await fetchAttachment(id, body.attachmentId))?.data;
+      if (typeof data !== 'string' || data.length > Math.ceil(maxInsurancePdfBytes * 4 / 3) + 4) return null;
+      let text;
+      try { text = await readPdf(Uint8Array.fromBase64(data, {alphabet: 'base64url'})); } catch { return null; }
+      if (!text) return null;
+      documents.push(text);
+    }
+    return insuranceMailReceipt(mail, issuer, id, documents, now);
+  }
+  const receipt = parseReceiptMail(mail, now);
   return receipt?.source === 'PayPal' ? {...receipt, ...(!authenticated ? {exactOnly: true} : {})} : null;
 }
 
@@ -65,10 +92,15 @@ async function gmailJson(url, token, fetcher) {
   } finally { await reader.cancel().catch(() => {}); }
 }
 
-export async function importGmailHistory(token, decodeWords, save, {now = Date.now(), fetcher = fetch} = {}) {
+const extractPdf = async bytes => (await import('./insurance-pdf.js')).readInsurancePdf(bytes);
+
+export async function importGmailHistory(token, decodeWords, save, {now = Date.now(), fetcher = fetch, readPdf = extractPdf} = {}) {
   const after = Math.floor((now - 365 * 86_400_000) / 1000);
-  const query = `after:${after} {${supportedSenders.map(sender => `from:${sender}`).join(' ')}} ` +
-    `{${paymentSubjects.map(subject => `subject:"${subject}"`).join(' ')}}`;
+  const receiptQuery = (senders, subjects) => `({${senders.map(sender => `from:${sender}`).join(' ')}} ` +
+    `{${subjects.map(subject => `subject:"${subject}"`).join(' ')}})`;
+  const query = `after:${after} {${receiptQuery(supportedSenders, paymentSubjects)} ${receiptQuery(insuranceReceiptDomains, insuranceReceiptSubjects)}}`;
+  const fetchAttachment = (id, attachment) => typeof attachment === 'string' && /^[a-z0-9_-]{1,2048}={0,2}$/i.test(attachment)
+    ? gmailJson(new URL(`${messageEndpoint}/${id}/attachments/${attachment}`), token, fetcher) : null;
   const seenPages = new Set();
   const seenMessages = new Set();
   let matched = 0;
@@ -93,9 +125,9 @@ export async function importGmailHistory(token, decodeWords, save, {now = Date.n
         url.search = new URLSearchParams({format: 'full', fields: 'internalDate,payload(mimeType,filename,headers,body,parts)'});
         return gmailJson(url, token, fetcher);
       }));
-      for (const message of messages) {
+      for (const [offset, message] of messages.entries()) {
         if (!message) { oversized++; continue; }
-        const receipt = purchaseFromMessage(message, decodeWords, now);
+        const receipt = await purchaseFromMessage(message, ids[index + offset], decodeWords, now, fetchAttachment, readPdf);
         if (receipt) receipts.push(receipt);
       }
     }

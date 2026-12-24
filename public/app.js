@@ -18,6 +18,7 @@ const categoryOptions = Map.groupBy(DEFAULT_RULES.filter(rule => rule.category !
   a.group.localeCompare(b.group) || a.category.localeCompare(b.category)), rule => rule.group);
 const monthRequests = new Map();
 const donut = byId('donut');
+const gmailImportFrame = byId('gmail-import-frame');
 const defaultView = {month: '', group: undefined, category: undefined, selectedCategory: undefined,
   excluded: [], hideExcluded: false, average: true};
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -163,26 +164,37 @@ async function loadMonth(view = chartView, source) {
 
 function keepChartPosition(source, render) {
   cancelAnimationFrame(chartPositionFrame);
-  const trend = byId('trend-panel');
-  const {top, bottom} = trend.getBoundingClientRect();
-  const anchorTrend = source === 'trend' || (!source && top < innerHeight / 2 && bottom > 0);
   const position = scrollY;
-  render();
-  window.scrollTo({top: position + (anchorTrend ? trend.getBoundingClientRect().top - top : 0), behavior: 'instant'});
-  if (anchorTrend && (summaryMotion || categoryMotion)) {
-    let lastY = scrollY;
-    let lastTop = trend.getBoundingClientRect().top + lastY;
-    const move = () => {
-      const max = Math.max(0, document.documentElement.scrollHeight - innerHeight);
-      if (Math.abs(scrollY - Math.min(lastY, max)) > 2) return;
-      const top = trend.getBoundingClientRect().top + scrollY;
-      window.scrollTo({top: lastY + top - lastTop, behavior: 'instant'});
-      lastTop = top;
-      lastY = scrollY;
-      if (summaryMotion || categoryMotion) chartPositionFrame = requestAnimationFrame(move);
-    };
-    chartPositionFrame = requestAnimationFrame(move);
+  if (!position) {
+    render();
+    return;
   }
+  const trend = byId('trend-panel');
+  const trendBounds = trend.getBoundingClientRect();
+  const pie = byId('spending-panel');
+  const pieBounds = pie.getBoundingClientRect();
+  const pieVisible = pieBounds.top < innerHeight && pieBounds.bottom > 0;
+  const trendInView = trendBounds.top < (source === 'trend' ? innerHeight : innerHeight / 2) && trendBounds.bottom > 0;
+  const anchorTrend = trendInView && (source !== 'pie' || !pieVisible);
+  const anchor = anchorTrend ? trend : pie;
+  const {top, bottom} = anchor.getBoundingClientRect();
+  render();
+  const target = top < innerHeight && bottom > 0 ? anchor.getBoundingClientRect().top + scrollY - top : position;
+  window.scrollTo({top: target, behavior: 'instant'});
+  if (!anchorTrend || (!summaryMotion && !categoryMotion)) return;
+
+  let lastY = scrollY;
+  let lastTop = trend.getBoundingClientRect().top + lastY;
+  const followTrend = () => {
+    const maxY = Math.max(0, document.documentElement.scrollHeight - innerHeight);
+    if (Math.abs(scrollY - Math.min(lastY, maxY)) > 2) return;
+    const currentTop = trend.getBoundingClientRect().top + scrollY;
+    window.scrollTo({top: lastY + currentTop - lastTop, behavior: 'instant'});
+    lastTop = currentTop;
+    lastY = scrollY;
+    if (summaryMotion || categoryMotion) chartPositionFrame = requestAnimationFrame(followTrend);
+  };
+  chartPositionFrame = requestAnimationFrame(followTrend);
 }
 
 function workspaceLocation(id = workspaceId, approval) {
@@ -299,7 +311,8 @@ async function updateTrend() {
   const months = lastTwelveMonths();
   const available = months.filter(month => saved.includes(month));
   const reports = new Map();
-  byId('trend-status').textContent = 'Loading spending history…';
+  const status = byId('trend-status');
+  keepChartPosition(undefined, () => { status.textContent = 'Loading spending history…'; });
   try {
     for (let index = 0; index < available.length; index += 4) {
       if (generation !== trendGeneration) return;
@@ -312,10 +325,12 @@ async function updateTrend() {
       byId('trend-chart').hidden = false;
       trendData = {months, reports};
       renderTrendView();
-      byId('trend-status').textContent = '';
+      status.textContent = '';
     });
   } catch (error) {
-    if (generation === trendGeneration) byId('trend-status').textContent = error.message || 'Could not load spending history.';
+    if (generation === trendGeneration) keepChartPosition(undefined, () => {
+      status.textContent = error.message || 'Could not load spending history.';
+    });
   }
 }
 
@@ -593,7 +608,7 @@ function paypalMatchCounts({matched, pending, unmatched}) {
 function savePaypalMatch(index, choice, receipt) {
   work('Saving PayPal review…', async () => {
     await request('/api/paypal-review', {month: chartView.month, revision: state.lastSync, index, choice, ...receipt});
-    byId('paypal-sync-results').hidden = true;
+    keepChartPosition(undefined, () => { byId('paypal-sync-results').hidden = true; });
     invalidateReports();
     await loadMonth();
     updateTrend();
@@ -917,12 +932,18 @@ function showBankAssignment(assignment) {
 function openBankMenu(resume = true, preferPaypal = false) {
   byId('bank-setup').hidden = state.bankReady;
   byId('bank-choice').hidden = !state.bankReady;
-  byId('authorize').hidden = !state.bankReady;
-  byId('connection-details').open = !state.bankReady;
   byId('bank-setup-guide').open = preferPaypal || !state.bank;
   show('', false, 'connect-status');
   const dialog = byId('connect-dialog');
   dialog.showModal();
+  request('/api/gmail-history', undefined, '').then(({clientId, workspace}) => {
+    byId('gmail-history-option').hidden = !clientId;
+    if (clientId && !gmailImportFrame.hasAttribute('src')) {
+      const url = gmailSetupUrl(state.bank ? workspaceId : workspace);
+      url.searchParams.set('embedded', '1');
+      gmailImportFrame.src = url.href;
+    }
+  }).catch(() => { byId('gmail-history-option').hidden = true; });
   if (state.bankReady) work('Loading supported providers…', async () => {
     show('', false, 'connect-status');
     if (resume) {
@@ -985,13 +1006,23 @@ function gmailSetupUrl(id = workspaceId) {
   return url;
 }
 
+window.addEventListener('message', event => {
+  if (event.origin !== location.origin || event.source !== gmailImportFrame.contentWindow || event.data?.type !== 'bankexpenses:gmail-import') return;
+  if (event.data.complete === true) {
+    const account = new URL(gmailImportFrame.src).searchParams.get('workspace') ?? '';
+    const resume = new URL(workspaceLocation(account), location.origin);
+    if (chartView.month) resume.searchParams.set('month', chartView.month);
+    resume.searchParams.set('gmailSync', '1');
+    location.replace(resume.href);
+  } else if (Number.isSafeInteger(event.data.height) && event.data.height > 0 && event.data.height <= 1024) {
+    gmailImportFrame.style.height = `${event.data.height}px`;
+  } else if (typeof event.data.message === 'string') {
+    show(event.data.message, event.data.error === true, 'gmail-import-status');
+  }
+});
+
 byId('receipt-setup').addEventListener('toggle', event => {
-  if (!event.currentTarget.open) return;
-  checkReceipts();
-  request('/api/gmail-history', undefined, '').then(({clientId, state: historyState, workspace}) => {
-    byId('gmail-history-option').hidden = !clientId || historyState?.status === 'complete';
-    byId('gmail-history-link').href = gmailSetupUrl(state.bank ? workspaceId : workspace).href;
-  }).catch(() => { byId('gmail-history-option').hidden = true; });
+  if (event.currentTarget.open) checkReceipts();
 });
 byId('receipt-check').addEventListener('click', checkReceipts);
 byId('receipt-copy').addEventListener('click', () => copyField('receipt-address', 'receipt-status', 'Receipt address'));
@@ -1028,8 +1059,6 @@ byId('save-application').addEventListener('click', () => work('Checking your Ena
   state.bankReady = ready;
   byId('bank-setup').hidden = true;
   byId('bank-choice').hidden = false;
-  byId('authorize').hidden = false;
-  byId('connection-details').open = false;
   show('', false, 'connect-status');
   await loadBankOptions();
 }, 'connect-status'));
@@ -1050,7 +1079,7 @@ byId('save-bank-assignments').addEventListener('click', () => work('Saving accou
     catch { failed = true; }
   }
   const destination = assigned.some(slot => slot.id === workspaceId) ? workspaceId : assigned[0].id;
-  if (!failed && isPaypalBank(bankAssignment.bank)) {
+  if (!failed) {
     const gmail = await request('/api/gmail-history', undefined, '').catch(() => null);
     if (gmail?.clientId && !gmail.state) {
       location.replace(gmailSetupUrl(destination).href);
@@ -1232,8 +1261,10 @@ async function showPaypalSyncResults(targets) {
   }
   if (!entries.length && wallets)
     entries.push(element('p', banks.length ? 'No bank PayPal charges in this month.' : 'Connect a bank account to compare PayPal payments.'));
-  results.replaceChildren(...entries);
-  results.hidden = !entries.length;
+  keepChartPosition(undefined, () => {
+    results.replaceChildren(...entries);
+    results.hidden = !entries.length;
+  });
 }
 
 async function syncFromBank({extendedHistory = false, includePaypal = false, resumeGmail = false} = {}) {
@@ -1276,7 +1307,7 @@ async function syncFromBank({extendedHistory = false, includePaypal = false, res
     await paypalBreakdown?.pending;
     if (includePaypal) await showPaypalSyncResults(targets);
     if (resumeGmail && gmailHistory?.status === 'complete') {
-      notices.unshift(`${gmailHistory.matched} PayPal receipts found in Gmail.${gmailHistory.oversized ?
+      notices.unshift(`${gmailHistory.matched} receipts found in Gmail.${gmailHistory.oversized ?
         ` ${gmailHistory.oversized} messages exceeded the size limit.` : ''}`);
       show(notices.join(' '), notices.length > 1 || gmailHistory.oversized > 0);
     } else if (notices.length) show(notices.join(' '), true);
@@ -1287,7 +1318,8 @@ async function syncFromBank({extendedHistory = false, includePaypal = false, res
   }
 }
 byId('sync').addEventListener('click', () => work('', () => syncFromBank({includePaypal: true})));
-byId('download').addEventListener('click', () => work('Preparing your Excel workbook…', async () => {
+byId('download').addEventListener('click', () => work('Preparing your Excel download…', async () => {
+  byId('export-menu').hidePopover();
   const months = [];
   for (let index = 0; index < state.months.length; index += 4) {
     months.push(...await Promise.all(state.months.slice(index, index + 4).map(async month =>

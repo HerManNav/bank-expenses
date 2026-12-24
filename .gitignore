@@ -8,6 +8,7 @@ __pycache__/
 wrangler.production.local.jsonc
 node_modules/
 worker/assets.generated.js
+public/static/pdfjs/
 *.dpapi
 *.pem
 *.key
