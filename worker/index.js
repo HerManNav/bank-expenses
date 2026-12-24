@@ -5,6 +5,7 @@ import { AppError, vaultKey } from './vault.js';
 import { madrid, sync, validMonth } from './sync.js';
 import { googleOnly, inviteGuest, passkey, signedIn, signInMode } from './auth.js';
 import { googleAuth, googleLinkFailure, googleMode } from './google-auth.js';
+import { bizumMatches, reviewBizum } from './bizum.js';
 import { assignmentWorkspaces, createWorkspace, guestId, listWorkspaces, otherWorkspaceAccounts, ownedWorkspace, renameWorkspace, workspace } from './workspace.js';
 import { categoryRule } from '../public/categories.js';
 import { isPaypalBank } from '../public/transaction-text.js';
@@ -173,10 +174,15 @@ async function api(request, env, url, userId) {
     const [rules, receipts] = await Promise.all([paypalWallet ? store.read(paypalMonthlyRules, []) : [], readPurchaseReceipts(primary, month)]);
     const walletFallback = paypalWallet && receipts.some(receipt => receipt.source === 'PayPal') &&
       (await assignmentWorkspaces(env, primary, userId)).filter(slot => isPaypalBank(slot.connection?.bank)).length === 1;
-    const rows = await reportRows(store, month, stored.payload, entries => {
+    const rows = await reportRows(store, month, stored.payload, async entries => {
       const emailMatches = matchEmailReceipts(entries, receipts, walletFallback);
       if (paypalWallet) return new Map([...paypalWalletReceipts(entries, rules, emailMatches)].map(([id, paypal]) => [id, {paypal}]));
-      return new Map([...emailMatches].map(([id, {source, merchant, description}]) => [id, {receipt: {source, merchant, description}}]));
+      const evidence = new Map([...emailMatches].map(([id, {source, merchant, description}]) => [id, {receipt: {source, merchant, description}}]));
+      const {matches} = await bizumMatches(store, month, entries);
+      for (const [id, {matched, automatic, candidates}] of matches) {
+        evidence.set(id, {...evidence.get(id), reimbursement: {matched, automatic, candidates: matched ? [] : candidates}});
+      }
+      return evidence;
     });
     return json(paypalWallet ? rows : await attachPaypalPurchases(env, primary, userId, store, month, stored, rows, receipts));
   }
@@ -185,6 +191,14 @@ async function api(request, env, url, userId) {
     const revision = url.searchParams.get('revision') ?? undefined;
     if (!validMonth(month)) throw new AppError('Choose a valid month.');
     return json(await paypalBreakdown(env, primary, userId, store, month, revision, url.searchParams.get('summary') === '1'));
+  }
+  if (path === '/api/bizum-review' && method === 'POST') {
+    const input = await limitedJson(request, 512);
+    if (!validMonth(input?.month) || typeof input.revision !== 'string' || input.revision.length > 32 ||
+        !Number.isSafeInteger(input.index) || input.index < 0 || typeof input.token !== 'string' || !/^[a-f0-9]{64}$/.test(input.token) ||
+        !['confirm', 'dismiss', 'undo'].includes(input.action) || isPaypalBank((await store.read('connection'))?.bank))
+      throw new AppError('Choose a Bizum reimbursement to review.');
+    return json(await reviewBizum(store, input));
   }
   if (path === '/api/paypal-review' && method === 'POST') {
     const input = await limitedJson(request, 1024);

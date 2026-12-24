@@ -223,6 +223,7 @@ async function mergeTransactions(store, token, collected, months, day, extendedH
     const previousRecord = entries.get(id);
     const previousEvidence = previousRecord?.[4];
     if (previousEvidence && JSON.stringify(previousRecord.slice(0, 4)) === JSON.stringify(record.slice(0, 4))) {
+      if (!record[4]?.bizum && previousEvidence.bizum) record[4] = {...record[4], bizum: true};
       if (record[4]?.transfer === undefined && (previousEvidence.internal || previousEvidence.transfer))
         record[4] = {...record[4], internal: previousEvidence.internal, transfer: previousEvidence.transfer};
       if (!record[4]?.paypalReferences && previousEvidence.paypalReferences)

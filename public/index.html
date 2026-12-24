@@ -71,6 +71,8 @@
         <div class="review-actions">
           <button id="open-review" type="button" class="subtle" aria-haspopup="dialog" disabled>Charges pending review <span id="review-count">0</span> · <strong id="review-amount">€0.00</strong></button>
           <button id="open-paypal-review" type="button" class="subtle" aria-haspopup="dialog" hidden>Review PayPal matches</button>
+          <button id="open-bizum-review" type="button" class="subtle" aria-haspopup="dialog" hidden>Review Bizum reimbursements</button>
+          <p id="bizum-total" hidden></p>
           <p id="internal-transfer-total"></p>
         </div>
       </section>
@@ -251,6 +253,7 @@
         <option value="uncategorized">Needs review</option>
         <option value="internal">Internal transfers</option>
         <option value="paypal" id="paypal-review-option" hidden>PayPal payments</option>
+        <option value="bizum" id="bizum-review-option" hidden>Bizum reimbursements</option>
       </select>
       <button id="refresh-history" type="button">Refresh bank history</button>
       <button id="check-transfer-concepts" type="button" class="subtle" title="Check archived internal transfers across all imported months" hidden>Check bank concepts</button>

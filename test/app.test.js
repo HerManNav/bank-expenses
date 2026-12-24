@@ -2072,6 +2072,68 @@ test('monthly trend follows Madrid months and separates missing history from zer
   assert.equal(filtered.average, 0);
 });
 
+test('Bizum reimbursements exclude unique same-day purchases and let the owner review later or ambiguous credits', async () => {
+  const {env, DB} = fixture();
+  const key = await vaultKey(env);
+  const month = '2026-09';
+  const revision = '2026-10-04T00:00:00.000Z';
+  const entries = [
+    ['a', ['2026-09-10', -1200, 'Mercadona', 'Card purchase']],
+    ['b', ['2026-09-10', 1200, 'Friend', 'Bizum recibido']],
+    ['c', ['2026-09-29', -1800, 'Mercadona', 'Card purchase']],
+    ['d', ['2026-09-30', -1800, 'Lidl', 'Card purchase']],
+    ['e', ['2026-09-10', 1800, 'Someone', 'Bizum recibido']],
+    ['f', ['2026-09-10', -2200, '', 'Transferencia emitida']],
+    ['g', ['2026-09-10', 2200, 'Friend', 'Bizum recibido']],
+    ['h', ['2026-09-12', -3100, 'Mercadona', 'Card purchase']],
+    ['i', ['2026-09-12', 3100, 'Someone', 'Bank transfer']],
+    ['k', ['2026-09-15', -4200, 'Mercadona', 'Card purchase']],
+    ['l', ['2026-09-15', -4200, 'Lidl', 'Card purchase']],
+    ['m', ['2026-09-15', 4200, 'Another friend', 'Bizum recibido']],
+  ];
+  const next = [['j', ['2026-10-02', 1800, 'Friend', 'Repayment', {bizum: true}]]];
+  for (const [slot, rows] of [[month, entries], ['2026-10', next]])
+    await DB.prepare('INSERT INTO months (month, payload) VALUES (?, ?)').bind(slot, await seal(key, `month:${slot}`, rows)).run();
+  await DB.prepare('UPDATE sync_state SET last_sync = ? WHERE id = 1').bind(revision).run();
+  const session = token();
+  await DB.prepare('INSERT INTO auth_sessions (token_hash, challenge, expires) VALUES (?, ?, ?)')
+    .bind(hash(session).toString('hex'), token(), Date.now() + 60_000).run();
+  const cookie = `${sessionName}=${session}`;
+  const read = async () => {
+    const response = await Worker.fetch(new Request(`${origin}/api/month?month=${month}`, {headers: {cookie}}), env);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const review = (index, token, action, changes) => Worker.fetch(new Request(`${origin}/api/bizum-review`, {
+    method: 'POST', headers: {cookie, origin}, body: JSON.stringify({month, revision, index, token, action, ...changes}),
+  }), env);
+  let report = summarize(await read());
+  const automatic = report.transactions[0].reimbursement;
+  assert.equal(report.transactions[0].kind, 'reimbursed');
+  assert.equal(automatic.automatic, true);
+  assert.equal(report.transactions[4].kind, 'credit');
+  assert.equal(report.transactions[5].reimbursement, undefined);
+  assert.equal(report.transactions[7].reimbursement, undefined);
+  assert.equal(report.transactions[9].reimbursement.matched, undefined);
+  assert.equal(report.transactions[10].reimbursement.candidates[0].label, 'Another friend');
+  const [candidate] = report.transactions[2].reimbursement.candidates;
+  assert.equal(candidate.date, '2026-10-02');
+  assert.equal(candidate.label, 'Friend');
+  assert.equal(report.transactions[3].reimbursement.candidates[0].token, candidate.token);
+  assert.equal((await review(2, candidate.token, 'confirm', {revision: 'stale'})).status, 400);
+  assert.equal((await review(2, candidate.token, 'confirm')).status, 200);
+  assert.equal((await review(3, candidate.token, 'confirm')).status, 400);
+  const rows = await read();
+  const updated = summarize(rows);
+  assert.equal(updated.total, report.total - 1800);
+  assert.equal(updated.transactions[2].kind, 'reimbursed');
+  assert.match(Buffer.from(await new Blob(workbook([[month, rows]])).arrayBuffer()).toString('utf8'), /Bizum reimbursement/);
+  assert.equal((await review(0, automatic.matched.token, 'undo')).status, 200);
+  report = summarize(await read());
+  assert.equal(report.transactions[0].reimbursement, undefined);
+  assert.equal(report.total, updated.total + 1200);
+});
+
 test('charge review moves a categorized transfer into monthly spending and preserves it across refreshes', async () => {
   const {env, DB} = fixture();
   const key = await vaultKey(env);

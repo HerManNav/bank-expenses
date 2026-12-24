@@ -95,6 +95,7 @@ function updateButtons() {
   }
   for (const control of byId('review-rows').querySelectorAll('fieldset')) control.disabled = busy;
   byId('open-paypal-review').disabled = busy;
+  byId('open-bizum-review').disabled = busy;
   byId('connect-paypal').disabled = busy;
 }
 
@@ -682,21 +683,47 @@ function paypalRow(item) {
   return row;
 }
 
+function bizumRow(item) {
+  const row = transactionRow(item);
+  const controls = element('div', undefined, 'transaction-actions');
+  const {matched, automatic, candidates} = item.reimbursement;
+  for (const credit of matched ? [matched] : candidates) {
+    const details = element('div');
+    const description = [monthDay(credit.date), amount(credit.cents), credit.label].filter(Boolean).join(' · ');
+    details.append(element('p', `${matched ? (automatic ? 'Automatically matched' : 'Confirmed reimbursement') : 'Possible reimbursement'} · ${description}`));
+    for (const [action, label] of matched ? [['undo', 'Undo match']] : [['confirm', 'Confirm match'], ['dismiss', 'Dismiss match']]) {
+      const button = element('button', label, 'subtle');
+      button.type = 'button';
+      button.setAttribute('aria-label', `${label} for ${description}`);
+      button.addEventListener('click', () => saveReview('/api/bizum-review', item.index, {token: credit.token, action}));
+      details.append(button);
+    }
+    controls.append(details);
+  }
+  row.append(controls);
+  return row;
+}
+
 function renderReview() {
   const selected = byId('review-filter').value;
   const paypal = selected === 'paypal';
+  const bizum = selected === 'bizum';
   renderPaypalBreakdown(paypal);
   byId('check-transfer-concepts').hidden = (selected !== 'all' && selected !== 'internal') ||
     !state.bank || isPaypalBank(state.bank);
   byId('transfer-concept-import').hidden = byId('check-transfer-concepts').hidden;
   const rows = report.transactions.filter(item => item.cents < 0 && (
-    paypal ? item.paypal : (item.category === reviewCategory && selected !== 'internal') ||
+    bizum ? item.reimbursement : paypal ? item.paypal : (item.category === reviewCategory && selected !== 'internal') ||
       (item.kind === 'internal' && selected !== 'uncategorized')
   )).sort((a, b) => Number(b.category === reviewCategory) - Number(a.category === reviewCategory) ||
     a.cents - b.cents || byDate(a, b));
   const list = byId('review-rows');
   list.replaceChildren();
   for (const item of rows.slice(0, reviewLimit)) {
+    if (bizum) {
+      list.append(bizumRow(item));
+      continue;
+    }
     const row = paypal ? paypalRow(item) : transactionRow(item);
     const controls = element('div', undefined, 'transaction-actions');
     const internal = item.kind === 'internal';
@@ -712,7 +739,7 @@ function renderReview() {
     list.append(row);
   }
   byId('review-empty').hidden = rows.length > 0;
-  byId('review-empty').textContent = paypal ? 'No PayPal payments this month.'
+  byId('review-empty').textContent = bizum ? 'No Bizum reimbursements to review this month.' : paypal ? 'No PayPal payments this month.'
     : selected === 'uncategorized' ? 'No charges need categorizing this month.'
     : selected === 'internal' ? 'No internal transfers this month.' : 'No uncategorized charges or internal transfers this month.';
   byId('show-review-rows').hidden = rows.length <= reviewLimit;
@@ -740,6 +767,14 @@ function renderInvestments() {
 function render(monthChanged) {
   const hasPaypal = !isPaypalBank(state.bank) && report.transactions.some(item => item.paypal);
   byId('open-paypal-review').hidden = byId('paypal-review-option').hidden = !hasPaypal;
+  const reimbursements = report.transactions.filter(item => item.reimbursement);
+  const pending = reimbursements.filter(item => !item.reimbursement.matched).length;
+  const reimbursed = reimbursements.reduce((sum, item) => item.reimbursement.matched ? sum - item.cents : sum, 0);
+  const bizumButton = byId('open-bizum-review');
+  bizumButton.hidden = byId('bizum-review-option').hidden = !reimbursements.length;
+  bizumButton.textContent = pending ? `Review Bizum reimbursements (${pending})` : 'Review Bizum reimbursements';
+  byId('bizum-total').hidden = !reimbursed;
+  byId('bizum-total').textContent = `${amount(reimbursed)} reimbursed via Bizum and excluded from spending.`;
   if (monthChanged) byId('paypal-sync-results').hidden = true;
   renderCharts(monthChanged);
   renderInvestments();
@@ -763,7 +798,7 @@ function saveReview(path, index, change) {
   const status = byId('review-dialog').open ? 'review-status' : 'status';
   return work('Saving charge review…', async () => {
     const result = await request(path, {month, revision: state.lastSync, index, ...change});
-    invalidateReports(month);
+    invalidateReports(path === '/api/bizum-review' ? undefined : month);
     await loadMonth();
     show(result.message, false, status);
     updateTrend();
@@ -1109,6 +1144,7 @@ function openReview(filter = 'all') {
 reviewDialog.addEventListener('close', () => { paypalBreakdown = undefined; });
 byId('open-review').addEventListener('click', () => openReview());
 byId('open-paypal-review').addEventListener('click', () => openReview('paypal'));
+byId('open-bizum-review').addEventListener('click', () => openReview('bizum'));
 byId('review-filter').addEventListener('change', () => { reviewLimit = pageSize; renderReview(); });
 byId('show-review-rows').addEventListener('click', () => { reviewLimit += pageSize; renderReview(); });
 byId('refresh-history').addEventListener('click', () => work('Refreshing bank history…', async () => {

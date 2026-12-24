@@ -40,9 +40,11 @@ export function transferConceptFromDetails(detail, [date, cents, party, descript
 export function transferEvidence(row) {
   const {code, sub_code: subCode, description} = row.bank_transaction_code ?? {};
   const internal = typeof description === 'string' && transferLabel('', description);
+  const bizum = [code, subCode, description, row.note].some(value =>
+    typeof value === 'string' && /\bbizums?\b/.test(normalized(value)));
   const transfer = [code, subCode, description].some(value =>
     typeof value === 'string' && (/\b(?:ICDT|RCDT)\b/i.test(value) || transferCandidate(value)));
-  return internal || transfer ? {internal, transfer} : undefined;
+  return internal || transfer || bizum ? {internal, transfer, ...(bizum ? {bizum} : {})} : undefined;
 }
 
 const reviewKey = month => `transfer-review:${month}`;
@@ -53,7 +55,7 @@ export async function reportRows(store, month, payload, receiptsFor) {
     store.decode(month, payload),
     transferDecisions(store, month),
   ]);
-  const receipts = receiptsFor?.(entries);
+  const receipts = await receiptsFor?.(entries);
   return entries.map(([id, record]) => {
     const origin = record[4];
     const flags = {internal: Boolean(origin?.internal), transfer: Boolean(origin?.transfer),

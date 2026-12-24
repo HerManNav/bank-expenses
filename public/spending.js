@@ -251,13 +251,18 @@ function classifyPaypalPurchase(date, cents, index, evidence) {
 
 function classifyBankTransaction(record, index) {
   const original = classifyTransaction(record, index);
+  const reimbursement = record[4]?.reimbursement;
+  if (reimbursement?.matched) return {...original, reimbursement, kind: 'reimbursed',
+    category: 'Bizum reimbursement', group: '', tags: [], possible: false};
+  if (reimbursement) original.reimbursement = reimbursement;
   const {date, cents, party, description, manualCategory} = original;
   const forwarded = record[4]?.receipt;
   const linked = record[4]?.paypal;
   const viaPaypal = Boolean(linked || forwarded?.source === 'PayPal' || isPaypalCharge(party, description));
   if (forwarded && !viaPaypal && cents < 0 && original.kind === 'spending' && !manualCategory && !original.possible) {
     const purchase = classifyTransaction([date, cents, forwarded.merchant, forwarded.description], index);
-    if (purchase.kind === 'spending' && purchase.category !== reviewCategory && !paymentCategories.has(purchase.category)) return purchase;
+    if (purchase.kind === 'spending' && purchase.category !== reviewCategory && !paymentCategories.has(purchase.category))
+      return {...purchase, reimbursement};
   }
   if (cents >= 0 || original.kind === 'internal' || !viaPaypal) return original;
   // Classify the existing debit using PayPal's purchase details.
