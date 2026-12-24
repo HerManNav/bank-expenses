@@ -524,13 +524,13 @@ function transactionRow(item) {
   const description = element('div', undefined, 'transaction-description');
   if (!item.paypal && item.cents < 0 && (item.transfer || item.kind === 'internal')) {
     description.append(element('strong', item.party ? `Recipient: ${item.party}` : 'Bank transfer'));
-    if (item.transferConcept) description.append(element('p', `Concept: ${item.transferConcept}`));
     if (item.description && item.description !== item.party)
       description.append(element('p', `Bank description: ${item.description}`));
   } else {
     description.append(element('strong', item.party || item.description || 'Bank transaction'));
     if (item.party && item.description && item.description !== item.party) description.append(element('p', item.description));
   }
+  if (item.transferConcept) description.append(element('p', `Concept: ${item.transferConcept}`));
   const secondary = element('div', undefined, 'transaction-meta');
   secondary.append(element('span', monthDay(item.date)));
   for (const tag of item.tags) secondary.append(element('span', tag, 'tag'));
@@ -1199,7 +1199,7 @@ byId('check-transfer-concepts').addEventListener('click', () => work('Checking b
     } while (offset !== undefined);
   }
   await loadMonth();
-  const details = [`${totals.available} concepts available for ${totals.checked} internal transfers across ${months.length} months.`];
+  const details = [`${totals.available} concepts available for ${totals.checked} internal transfers and outgoing Bizums across ${months.length} months.`];
   if (totals.detailReads) details.push(`${totals.fromDetails} found in ${totals.detailReads} detail requests.`);
   if (totals.noDetailId) details.push(`${totals.noDetailId} transfers had no detail ID.`);
   if (totals.notMatched) details.push(`${totals.notMatched} transfers were missing from the bank’s current history.`);

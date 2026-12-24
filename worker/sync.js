@@ -1,7 +1,7 @@
 import { banking } from './banking.js';
 import { AppError } from './vault.js';
 import { workspace } from './workspace.js';
-import { bankTransferConcept, transferConceptFromDetails, transferEvidence } from './transfers.js';
+import { bankTransferConcept, isOutgoingBizum, savedTransferConcept, transferConceptFromDetails, transferEvidence } from './transfers.js';
 import { paypalReferences } from './paypal.js';
 import { collectReceiptReferences } from './receipt-matches.js';
 import { isPaypalBank, transferCandidate, transferStatus } from '../public/transaction-text.js';
@@ -46,7 +46,7 @@ export function collect(pages, start, end, collected = new Map(), repeated = new
     const references = paypalReferences(row, record, paypalWallet);
     const extraPaypalNote = paypalWallet && typeof row.note === 'string' && !description.includes(row.note) ?
       row.note.slice(0, 512) : undefined;
-    const transfer = !paypalWallet && (flags || transferCandidate(description));
+    const transfer = !paypalWallet && (flags || transferCandidate(description) || isOutgoingBizum(record));
     const transferConcept = transfer ? bankTransferConcept(row, party) : undefined;
     const receiptReferences = captureReceipts && amount < 0 ? collectReceiptReferences(row, description) : [];
     const evidence = references.length || extraPaypalNote || receiptReferences.length || transferConcept ?
@@ -145,9 +145,10 @@ async function fillBankTransferConcepts(client, uid, details, collected, months)
   for (const [id, detailId] of details) {
     const record = collected.get(id);
     const [date, amount, party, description, evidence] = record;
-    if (!transferStatus(party, description, evidence).internal || evidence?.transferConcept) continue;
+    if ((!transferStatus(party, description, evidence).internal && !isOutgoingBizum(record)) ||
+        savedTransferConcept(record)) continue;
     const saved = months.get(date.slice(0, 7))?.get(id);
-    if (saved?.[1] === amount && saved[4]?.transferConcept) continue;
+    if (saved?.[1] === amount && savedTransferConcept(saved)) continue;
     lookups.push({record, detailId});
     if (lookups.length === 8) break;
   }

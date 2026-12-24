@@ -1,6 +1,6 @@
 import { isPaypalBank, transferStatus } from '../public/transaction-text.js';
 import { collect } from './sync.js';
-import { bankTransferConcept, transferConceptFromDetails, transferDecisions } from './transfers.js';
+import { bankTransferConcept, isOutgoingBizum, savedTransferConcept, transferConceptFromDetails, transferDecisions } from './transfers.js';
 import { AppError } from './vault.js';
 
 const maximumDetails = 16;
@@ -21,13 +21,13 @@ export async function checkTransferConcepts(store, {month, revision, offset = 0}
       notMatched: 0, failures: 0};
     if (!snapshot.payload) return result;
     const entries = await store.decode(month, snapshot.payload);
-    const confirmed = entries.filter(entry => confirmedTransfer(entry, decisions));
-    if (offset + maximumDetails < confirmed.length) result.nextOffset = offset + maximumDetails;
-    const pending = confirmed.slice(offset, offset + maximumDetails).filter(([, record]) => {
-      const evidence = record[4];
+    const transfers = entries.filter(entry => confirmedTransfer(entry, decisions) || isOutgoingBizum(entry[1]));
+    if (offset + maximumDetails < transfers.length) result.nextOffset = offset + maximumDetails;
+    const pending = transfers.slice(offset, offset + maximumDetails).filter(([, record]) => {
+      const concept = savedTransferConcept(record);
       result.checked++;
-      if (evidence?.transferConcept) result.available++;
-      return !evidence?.transferConcept;
+      if (concept) result.available++;
+      return !concept;
     });
     if (!pending.length) return result;
 

@@ -4,7 +4,19 @@ import { normalized, transferCandidate, transferLabel } from '../public/transact
 const genericTransfer = /^(?:traspaso|traspas|transferencia|transfer|pago|pagament|sepa|bizum)(?: (?:intern[oa]?|emitid[oa]|recibid[oa]|enviad[oa]|enviat|emes[ao]?|rebut|rebuda|sent|received|sepa))*$/;
 const transferWithRecipient = /^(?:traspaso|traspas|transferencia|transfer|bizum) (?:intern[oa] )?(?:emitid[oa]|recibid[oa]|enviad[oa]|enviat|emes|rebut|sent|received) (?:a|al|de|desde|from|to) /;
 const referenceOnly = /^(?:(?:ref|referencia|id) [a-z0-9 ]+|[a-z]{0,4}\d{5,}[a-z0-9]*|(?:\d+ )+\d+)$/;
-const conceptLabel = /(?:^|[|\n:–—-]\s*)(?:concepto|concepte|purpose|memo)\s*:\s*/iu;
+const conceptLabel = /(?:^|[|\n:.;–—-]\s*)(?:concepto|concepte|purpose|memo)\s*:\s*/iu;
+const bizumLabel = /\bbizums?\b/;
+
+export function isOutgoingBizum([, cents, party, description, evidence]) {
+  return cents < 0 && (evidence?.bizum || bizumLabel.test(normalized(`${party} ${description}`)));
+}
+
+export function savedTransferConcept(record) {
+  const [, , party, description, evidence] = record;
+  if (evidence?.transferConcept || !isOutgoingBizum(record)) return evidence?.transferConcept;
+  const remittance = conceptLabel.test(description) ? [description] : description.split(' | ');
+  return bankTransferConcept({remittance_information: remittance}, party);
+}
 
 export function bankTransferConcept(row, party, alreadyShown = []) {
   const remittance = Array.isArray(row.remittance_information) ? row.remittance_information : [];
@@ -41,7 +53,7 @@ export function transferEvidence(row) {
   const {code, sub_code: subCode, description} = row.bank_transaction_code ?? {};
   const internal = typeof description === 'string' && transferLabel('', description);
   const bizum = [code, subCode, description, row.note].some(value =>
-    typeof value === 'string' && /\bbizums?\b/.test(normalized(value)));
+    typeof value === 'string' && bizumLabel.test(normalized(value)));
   const transfer = [code, subCode, description].some(value =>
     typeof value === 'string' && (/\b(?:ICDT|RCDT)\b/i.test(value) || transferCandidate(value)));
   return internal || transfer || bizum ? {internal, transfer, ...(bizum ? {bizum} : {})} : undefined;
@@ -59,7 +71,7 @@ export async function reportRows(store, month, payload, receiptsFor) {
   return entries.map(([id, record]) => {
     const origin = record[4];
     const flags = {internal: Boolean(origin?.internal), transfer: Boolean(origin?.transfer),
-      category: origin?.category, decision: decisions[id], transferConcept: origin?.transferConcept};
+      category: origin?.category, decision: decisions[id], transferConcept: savedTransferConcept(record)};
     const receipt = receipts?.get(id);
     if (receipt) Object.assign(flags, receipt);
     const row = record.slice(0, 4);

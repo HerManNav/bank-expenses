@@ -1296,7 +1296,9 @@ test('bank sync reads exact transfer memos from the list or verified details and
     transfer(recent, 'unavailable', {transaction_id: 'unavailable'}),
     transfer(recent, 'labeled', {remittance_information: [`${label} | Concepto: Ático | plaza 4`], note: 'Sin concepto'}),
     transfer(recent, 'conflicting', {remittance_information: [label, 'Texto uno'], note: 'Texto dos'}),
-    transfer(recent, 'ref-only', {remittance_information: [label, 'ABCD-123-456'], reference_number: 'ABCD-123-456'})];
+    transfer(recent, 'ref-only', {remittance_information: [label, 'ABCD-123-456'], reference_number: 'ABCD-123-456'}),
+    transfer(recent, 'bizum', {transaction_id: 'bizum-sync', creditor: {name: 'Friend'},
+      remittance_information: ['Bizum enviado a Friend']})];
   await store.write('connection', {uid: 'test', bank: 'ING', extendedHistory: true, expires: '9998-12-31T23:59:59Z'});
   let limited = false;
   const windows = [];
@@ -1311,6 +1313,7 @@ test('bank sync reads exact transfer memos from the list or verified details and
     async transactionDetails(_uid, id) {
       details.push(id);
       if (id === 'unavailable') throw new Error('Bank has no details');
+      if (id === 'bizum-sync') return {booking_date: recent, credit_debit_indicator: 'DBIT', note: 'Concepto: Entrada concierto'};
       return {booking_date: recent, credit_debit_indicator: 'DBIT', remittance_information: [label, 'Concepte:  Lloguer — àtic'],
         transaction_amount: {currency: 'EUR', amount: '26.49'}};
     },
@@ -1324,15 +1327,15 @@ test('bank sync reads exact transfer memos from the list or verified details and
     return reportRows(store, month, snapshot.payload);
   };
   assert.deepEqual((await monthly(recent)).map(record => record[4]?.transferConcept),
-    ['Lloguer — àtic', undefined, undefined, 'Ático | plaza 4', undefined, undefined]);
+    ['Lloguer — àtic', undefined, undefined, 'Ático | plaza 4', undefined, undefined, 'Entrada concierto']);
   assert.equal((await monthly(older))[0][4].transferConcept, 'Lloguer d’agost | plaça 2');
-  assert.deepEqual(details, ['details', 'unavailable']);
+  assert.deepEqual(details, ['details', 'unavailable', 'bizum-sync']);
   limited = true;
   const fallback = await sync(env, key, null, client, {refreshHistory: true});
   assert.match(fallback.message, /limited the refresh to recent history/);
   assert.equal(windows.at(-1).from, day(90));
   assert.equal((await monthly(older))[0][4].transferConcept, 'Lloguer d’agost | plaça 2');
-  assert.deepEqual(details, ['details', 'unavailable', 'unavailable']);
+  assert.deepEqual(details, ['details', 'unavailable', 'bizum-sync', 'unavailable']);
   assert.equal(summarize(await monthly(recent)).internalTotal, 6 * 2649);
 });
 
@@ -1355,6 +1358,9 @@ test('checking archived transfer concepts uses exact bank records and preserves 
     ['ref:archived', [date, -2649, 'Cuenta destino', memo]],
     ['ref:count-spending', [date, -2649, 'Cuenta destino', memo, {category: 'Rent'}]],
     ['ref:external', [date, -2649, 'Landlord', 'Transferencia emitida', {category: 'Rent'}]],
+    ['ref:bizum', [date, -2649, 'Friend', 'Bizum enviado a Friend']],
+    ['ref:bizum-archived', [date, -2649, 'Friend', 'Bizum enviado a Friend. Concepto: Cena | postre']],
+    ['ref:bizum-credit', [date, 2649, 'Friend', 'Bizum recibido de Friend']],
   ];
   await DB.prepare('INSERT INTO months (month, payload) VALUES (?, ?)')
     .bind(month, await seal(key, `month:${month}`, entries)).run();
@@ -1369,20 +1375,22 @@ test('checking archived transfer concepts uses exact bank records and preserves 
       yield [bankRow('list', {note: 'Alquiler desde listado'}),
         bankRow('details', {transaction_id: 'details'}), bankRow('no-id'),
         bankRow('generic', {transaction_id: 'generic'}), bankRow('wrong', {transaction_id: 'wrong'}),
-        bankRow('external', {transaction_id: 'external'}), bankRow('count-spending', {transaction_id: 'count-spending'})];
+        bankRow('external', {transaction_id: 'external'}), bankRow('count-spending', {transaction_id: 'count-spending'}),
+        bankRow('bizum', {transaction_id: 'bizum-detail', creditor: {name: 'Friend'}, remittance_information: ['Bizum enviado a Friend']})];
     },
     async transactionDetails(_uid, id) {
       requests.push(id);
       if (id === 'generic') return {remittance_information: [memo, 'REF 123456789']};
       if (id === 'wrong') return {transaction_amount: {currency: 'EUR', amount: '1.00'}, note: 'Wrong transfer'};
+      if (id === 'bizum-detail') return {note: 'Concepto: Restaurante'};
       return {remittance_information: [memo, 'Concepto: Lloguer gener']};
     },
   });
   await assert.rejects(checkTransferConcepts(store, {month, revision: 'stale'}, clientFactory), /history changed/);
   const result = await checkTransferConcepts(store, {month, revision}, clientFactory);
-  assert.deepEqual(result, {checked: 6, available: 2, fromDetails: 1, detailReads: 3, noDetailId: 1,
+  assert.deepEqual(result, {checked: 8, available: 4, fromDetails: 2, detailReads: 4, noDetailId: 1,
     notMatched: 1, failures: 0});
-  assert.deepEqual(requests, ['details', 'generic', 'wrong']);
+  assert.deepEqual(requests, ['details', 'generic', 'wrong', 'bizum-detail']);
   const snapshot = await store.snapshot(month);
   assert.equal(snapshot.last_sync, revision);
   assert.deepEqual(await store.read(`transfer-review:${month}`), decisions);
@@ -1390,7 +1398,8 @@ test('checking archived transfer concepts uses exact bank records and preserves 
   assert.deepEqual(updated.map(record => record.slice(0, 4)), entries.map(([, record]) => record.slice(0, 4)));
   const report = summarize(updated);
   assert.equal(report.internalTotal, 5 * 2649);
-  assert.equal(report.total, 3 * 2649);
+  assert.equal(report.total, 5 * 2649);
+  assert.deepEqual(report.transactions.slice(-3).map(item => item.transferConcept), ['Restaurante', 'Cena | postre', undefined]);
   assert.deepEqual(report.transactions.slice(0, 2).map(item =>
     [item.transferConcept, item.category, item.manualCategory]), [
     ['Alquiler desde listado', 'Internal transfer', undefined],
