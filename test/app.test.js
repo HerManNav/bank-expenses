@@ -2163,7 +2163,7 @@ test('monthly trend follows Madrid months and separates missing history from zer
   assert.equal(filtered.average, 0);
 });
 
-test('Bizum review handles later, ambiguous and near-amount credits while reserving exact automatic matches', async () => {
+test('Bizum review lists eligible earlier, later and near-amount credits while reserving exact automatic matches', async () => {
   const {env, DB} = fixture();
   const key = await vaultKey(env);
   const month = '2026-09';
@@ -2176,8 +2176,8 @@ test('Bizum review handles later, ambiguous and near-amount credits while reserv
     ['e', ['2026-09-10', 1800, 'Someone', 'Bizum recibido']],
     ['f', ['2026-09-10', -2200, '', 'Transferencia emitida']],
     ['g', ['2026-09-10', 2200, 'Friend', 'Bizum recibido']],
-    ['h', ['2026-09-12', -3100, 'Mercadona', 'Card purchase']],
-    ['i', ['2026-09-12', 3100, 'Someone', 'Bank transfer']],
+    ['h', ['2026-09-12', -5000, 'Mercadona', 'Card purchase']],
+    ['i', ['2026-09-12', 5000, 'Someone', 'Bank transfer']],
     ['k', ['2026-09-15', -4200, 'Mercadona', 'Card purchase']],
     ['l', ['2026-09-15', -4200, 'Lidl', 'Card purchase']],
     ['m', ['2026-09-15', 4200, 'Another friend', 'Bizum recibido']],
@@ -2188,9 +2188,13 @@ test('Bizum review handles later, ambiguous and near-amount credits while reserv
     ['too-low', ['2026-09-21', 3099, 'Friend', 'Bizum recibido']],
     ['too-high', ['2026-09-21', 3701, 'Friend', 'Bizum recibido']],
     ['too-late', ['2026-09-28', 3400, 'Friend', 'Bizum recibido']],
+    ['earlier', ['2026-09-13', 3500, 'Early repayment', 'Bizum recibido']],
+    ['too-early', ['2026-09-12', 3400, 'Friend', 'Bizum recibido']],
+    ['month-boundary', ['2026-09-01', -5800, 'Amazon', 'Card purchase']],
   ];
+  const previous = [['previous-month', ['2026-08-25', 5800, 'Early repayment', 'Bizum recibido']]];
   const next = [['j', ['2026-10-02', 1800, 'Friend', 'Repayment', {bizum: true}]]];
-  for (const [slot, rows] of [[month, entries], ['2026-10', next]])
+  for (const [slot, rows] of [['2026-08', previous], [month, entries], ['2026-10', next]])
     await DB.prepare('INSERT INTO months (month, payload) VALUES (?, ?)').bind(slot, await seal(key, `month:${slot}`, rows)).run();
   await DB.prepare('UPDATE sync_state SET last_sync = ? WHERE id = 1').bind(revision).run();
   const session = token();
@@ -2219,7 +2223,9 @@ test('Bizum review handles later, ambiguous and near-amount credits while reserv
   assert.equal(pharmacy.kind, 'spending');
   assert.equal(pharmacy.reimbursement.matched, undefined);
   assert.deepEqual(pharmacy.reimbursement.candidates.map(({cents, label}) => [cents, label]),
-    [[3100, 'Pharmacy friend'], [3700, 'Shopping friend']]);
+    [[3500, 'Early repayment'], [3100, 'Pharmacy friend'], [3700, 'Shopping friend']]);
+  assert.equal(report.transactions[21].reimbursement.matched, undefined);
+  assert.deepEqual(report.transactions[21].reimbursement.candidates.map(({date}) => date), ['2026-08-25']);
   const [candidate] = report.transactions[2].reimbursement.candidates;
   assert.equal(candidate.date, '2026-10-02');
   assert.equal(candidate.label, 'Friend');
@@ -2236,7 +2242,7 @@ test('Bizum review handles later, ambiguous and near-amount credits while reserv
   report = summarize(await read());
   assert.equal(report.transactions[0].reimbursement, undefined);
   assert.equal(report.total, updated.total + 1200);
-  const [near] = pharmacy.reimbursement.candidates;
+  const [, near] = pharmacy.reimbursement.candidates;
   assert.equal((await review(13, near.token, 'confirm')).status, 200);
   const confirmed = summarize(await read());
   assert.equal(confirmed.transactions[13].reimbursement.matched.cents, 3100);
@@ -2244,7 +2250,7 @@ test('Bizum review handles later, ambiguous and near-amount credits while reserv
   assert.equal((await review(13, near.token, 'undo')).status, 200);
   const undone = summarize(await read());
   assert.equal(undone.total, report.total);
-  assert.deepEqual(undone.transactions[13].reimbursement.candidates.map(({cents}) => cents), [3700]);
+  assert.deepEqual(undone.transactions[13].reimbursement.candidates.map(({cents}) => cents), [3500, 3700]);
 });
 
 test('charge review moves a categorized transfer into monthly spending and preserves it across refreshes', async () => {

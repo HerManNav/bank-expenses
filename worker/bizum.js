@@ -47,7 +47,7 @@ export async function bizumMatches(store, month, entries) {
   const links = await Promise.all(debits.map(async debit => {
     const date = dateTime(debit.date);
     const options = [];
-    for (let offset = 0; offset <= matchDays; offset++) {
+    for (let offset = -matchDays; offset <= matchDays; offset++) {
       for (const credit of credits.get(date + offset * day) ?? []) {
         if (Math.abs(credit.cents + debit.cents) <= amountTolerance) options.push(credit);
       }
@@ -76,7 +76,8 @@ export async function bizumMatches(store, month, entries) {
     const matched = debit.confirmed ?? exact;
     const candidates = matched ? [] : debit.available.filter(credit =>
       !automatic.has(credit.token) && !debit.review?.dismissed?.includes(credit.token))
-      .sort((a, b) => Math.abs(a.cents + debit.cents) - Math.abs(b.cents + debit.cents) || a.date.localeCompare(b.date));
+      .sort((a, b) => Math.abs(a.cents + debit.cents) - Math.abs(b.cents + debit.cents) ||
+        Math.abs(dateTime(a.date) - dateTime(debit.date)) - Math.abs(dateTime(b.date) - dateTime(debit.date)));
     if (matched || candidates.length) matches.set(debit.id, {key: debit.key, matched, automatic: Boolean(exact), candidates});
   }
   return {reviews, matches};
