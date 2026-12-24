@@ -2163,7 +2163,7 @@ test('monthly trend follows Madrid months and separates missing history from zer
   assert.equal(filtered.average, 0);
 });
 
-test('Bizum reimbursements exclude unique same-day purchases and let the owner review later or ambiguous credits', async () => {
+test('Bizum review handles later, ambiguous and near-amount credits while reserving exact automatic matches', async () => {
   const {env, DB} = fixture();
   const key = await vaultKey(env);
   const month = '2026-09';
@@ -2181,6 +2181,13 @@ test('Bizum reimbursements exclude unique same-day purchases and let the owner r
     ['k', ['2026-09-15', -4200, 'Mercadona', 'Card purchase']],
     ['l', ['2026-09-15', -4200, 'Lidl', 'Card purchase']],
     ['m', ['2026-09-15', 4200, 'Another friend', 'Bizum recibido']],
+    ['near-exact', ['2026-09-10', -1400, 'Shop', 'Card purchase']],
+    ['pharmacy', ['2026-09-20', -3400, 'Farmacia Central', 'Card purchase']],
+    ['lower-limit', ['2026-09-20', 3100, 'Pharmacy friend', 'Bizum recibido']],
+    ['upper-limit', ['2026-09-23', 3700, 'Shopping friend', 'Bizum recibido']],
+    ['too-low', ['2026-09-21', 3099, 'Friend', 'Bizum recibido']],
+    ['too-high', ['2026-09-21', 3701, 'Friend', 'Bizum recibido']],
+    ['too-late', ['2026-09-28', 3400, 'Friend', 'Bizum recibido']],
   ];
   const next = [['j', ['2026-10-02', 1800, 'Friend', 'Repayment', {bizum: true}]]];
   for (const [slot, rows] of [[month, entries], ['2026-10', next]])
@@ -2207,6 +2214,12 @@ test('Bizum reimbursements exclude unique same-day purchases and let the owner r
   assert.equal(report.transactions[7].reimbursement, undefined);
   assert.equal(report.transactions[9].reimbursement.matched, undefined);
   assert.equal(report.transactions[10].reimbursement.candidates[0].label, 'Another friend');
+  assert.equal(report.transactions[12].reimbursement, undefined);
+  const pharmacy = report.transactions[13];
+  assert.equal(pharmacy.kind, 'spending');
+  assert.equal(pharmacy.reimbursement.matched, undefined);
+  assert.deepEqual(pharmacy.reimbursement.candidates.map(({cents, label}) => [cents, label]),
+    [[3100, 'Pharmacy friend'], [3700, 'Shopping friend']]);
   const [candidate] = report.transactions[2].reimbursement.candidates;
   assert.equal(candidate.date, '2026-10-02');
   assert.equal(candidate.label, 'Friend');
@@ -2223,6 +2236,15 @@ test('Bizum reimbursements exclude unique same-day purchases and let the owner r
   report = summarize(await read());
   assert.equal(report.transactions[0].reimbursement, undefined);
   assert.equal(report.total, updated.total + 1200);
+  const [near] = pharmacy.reimbursement.candidates;
+  assert.equal((await review(13, near.token, 'confirm')).status, 200);
+  const confirmed = summarize(await read());
+  assert.equal(confirmed.transactions[13].reimbursement.matched.cents, 3100);
+  assert.equal(confirmed.total, report.total - 3400);
+  assert.equal((await review(13, near.token, 'undo')).status, 200);
+  const undone = summarize(await read());
+  assert.equal(undone.total, report.total);
+  assert.deepEqual(undone.transactions[13].reimbursement.candidates.map(({cents}) => cents), [3700]);
 });
 
 test('charge review moves a categorized transfer into monthly spending and preserves it across refreshes', async () => {

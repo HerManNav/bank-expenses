@@ -704,7 +704,10 @@ function bizumRow(item) {
   const {matched, automatic, candidates} = item.reimbursement;
   for (const credit of matched ? [matched] : candidates) {
     const details = element('div');
-    const description = [monthDay(credit.date), amount(credit.cents), credit.label].filter(Boolean).join(' · ');
+    const difference = credit.cents + item.cents;
+    const amountDifference = difference
+      ? `${amount(Math.abs(difference))} ${difference < 0 ? 'less' : 'more'} than the purchase` : '';
+    const description = [monthDay(credit.date), amount(credit.cents), credit.label, amountDifference].filter(Boolean).join(' · ');
     details.append(element('p', `${matched ? (automatic ? 'Automatically matched' : 'Confirmed reimbursement') : 'Possible reimbursement'} · ${description}`));
     for (const [action, label] of matched ? [['undo', 'Undo match']] : [['confirm', 'Confirm match'], ['dismiss', 'Dismiss match']]) {
       const button = element('button', label, 'subtle');

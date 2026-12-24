@@ -5,6 +5,8 @@ import { isPaypalCharge, normalized, transferCandidate } from '../public/transac
 
 const reviewKey = 'bizum-reviews';
 const day = 86_400_000;
+const amountTolerance = 300;
+const matchDays = 7;
 const dateTime = date => Date.parse(`${date}T00:00:00Z`);
 const bizum = /\bbizums?\b/;
 
@@ -27,9 +29,10 @@ export async function bizumMatches(store, month, entries) {
     const text = normalized(`${party} ${description}`);
     const key = JSON.stringify([date, id]);
     if (cents > 0 && (flags?.bizum || bizum.test(text))) {
-      const list = credits.get(cents) ?? [];
-      list.push({key, date, cents, label: party || description});
-      credits.set(cents, list);
+      const time = dateTime(date);
+      const list = credits.get(time) ?? [];
+      list.push({date, cents, label: party || description, token: digest(key)});
+      credits.set(time, list);
     }
     if (cents < 0 && text && !decisions[id] && !flags?.internal && !flags?.transfer &&
         !transferCandidate(text) && !isPaypalCharge(party, description) &&
@@ -41,28 +44,40 @@ export async function bizumMatches(store, month, entries) {
 
   const reserved = new Map(Object.entries(reviews).filter(([, review]) => review.accepted)
     .map(([key, review]) => [review.accepted, key]));
-  const tokens = new Map();
-  for (const credit of [...credits.values()].flat()) tokens.set(credit.key, digest(credit.key));
   const links = await Promise.all(debits.map(async debit => {
-    const options = await Promise.all((credits.get(-debit.cents) ?? []).filter(credit => {
-      const delay = dateTime(credit.date) - dateTime(debit.date);
-      return delay >= 0 && delay <= 7 * day;
-    }).map(async ({key, ...credit}) => ({...credit, token: await tokens.get(key)})));
-    const available = options.filter(credit => !reserved.has(credit.token) || reserved.get(credit.token) === debit.key);
-    return {...debit, available};
+    const date = dateTime(debit.date);
+    const options = [];
+    for (let offset = 0; offset <= matchDays; offset++) {
+      for (const credit of credits.get(date + offset * day) ?? []) {
+        if (Math.abs(credit.cents + debit.cents) <= amountTolerance) options.push(credit);
+      }
+    }
+    const available = (await Promise.all(options.map(async credit => ({...credit, token: await credit.token}))))
+      .filter(credit => !reserved.has(credit.token) || reserved.get(credit.token) === debit.key);
+    const review = reviews[debit.key];
+    const confirmed = available.find(credit => credit.token === review?.accepted);
+    const exact = confirmed ? [] : available.filter(credit => credit.date === debit.date && credit.cents === -debit.cents);
+    return {...debit, available, review, confirmed, exact};
   }));
+
+  // Reserve unique exact pairs before surfacing nearby amounts for review.
   const counts = new Map();
-  for (const debit of links) for (const {token} of debit.available) counts.set(token, (counts.get(token) ?? 0) + 1);
+  for (const debit of links) for (const {token} of debit.exact) counts.set(token, (counts.get(token) ?? 0) + 1);
+  const automatic = new Map();
+  for (const {key, exact, review} of links) {
+    if (exact.length === 1 && counts.get(exact[0].token) === 1 && !review?.dismissed?.includes(exact[0].token))
+      automatic.set(exact[0].token, key);
+  }
+
   const matches = new Map();
   for (const debit of links) {
     if (!debit.date.startsWith(month)) continue;
-    const review = reviews[debit.key];
-    const candidates = debit.available.filter(credit => !review?.dismissed?.includes(credit.token));
-    const exact = candidates[0];
-    const confirmed = candidates.find(credit => credit.token === review?.accepted);
-    const automatic = !confirmed && debit.available.length === 1 && exact?.date === debit.date && counts.get(exact.token) === 1;
-    const matched = confirmed ?? (automatic ? exact : undefined);
-    if (matched || candidates.length) matches.set(debit.id, {key: debit.key, matched, automatic, candidates});
+    const exact = debit.exact.find(credit => automatic.get(credit.token) === debit.key);
+    const matched = debit.confirmed ?? exact;
+    const candidates = matched ? [] : debit.available.filter(credit =>
+      !automatic.has(credit.token) && !debit.review?.dismissed?.includes(credit.token))
+      .sort((a, b) => Math.abs(a.cents + debit.cents) - Math.abs(b.cents + debit.cents) || a.date.localeCompare(b.date));
+    if (matched || candidates.length) matches.set(debit.id, {key: debit.key, matched, automatic: Boolean(exact), candidates});
   }
   return {reviews, matches};
 }
